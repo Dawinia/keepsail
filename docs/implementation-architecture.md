@@ -72,7 +72,7 @@ The lifecycle is **plain-mode complete via the CLI** (`change start`, `plan read
 `review import`, `implementation start|record`, `done`, `attest write`, and
 `on-merge`). Review execution is outside the core: an owner-recognized external
 process produces a structured conclusion, and keepsail imports the exact
-subject, conclusion, provenance, and original evidence. There is no active
+subject, conclusion, and provenance; no retained original is required. There is no active
 producer, model profile, round, retry, or TTY reviewer executor. A skipped
 review is disclosure only; it is not a plan authority or review approval.
 
@@ -122,8 +122,8 @@ Adapters keep the core framework- and agent-agnostic:
   `.harness/review-profiles.local.yaml` remain historical configuration for old
   streams; new Changes do not load them to choose producers or models. Once an
   owner enables a concrete recognition policy, `review import` validates the
-  immutable plan/code subject, explicit approve/reject conclusion, provenance,
-  and retained original evidence. Failed, empty, stale, or unrecognized output
+  immutable plan/code subject, explicit approve/reject conclusion, and
+  provenance. Failed, empty, stale, or unrecognized output
   cannot become authority.
 
 ## 6. Verification

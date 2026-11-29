@@ -365,7 +365,9 @@ def test_agents_md_subsection_has_review_protocol() -> None:
     assert ".harness/review-governance.yaml" in block
     assert ".harness/review-profiles.local.yaml" in block
     assert "explicit model" in block
-    assert "original evidence" in block
+    assert "original evidence" not in block
+    assert "copy review transcripts" in block
+    assert "repo-relative path" in block
     assert "supporting context" in block
 
 

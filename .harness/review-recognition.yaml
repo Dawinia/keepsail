@@ -6,6 +6,10 @@
 # reviewer (`dsh-subagent-review`) in place of `codex-subagent-review`, because
 # the Codex CLI on this machine cannot reach its backend. The owner made this
 # decision in the delivery task for change 2026-11-07-product-architecture-alignment.
+#
+# 2026-11-29: the owner removed the retention requirement for original evidence;
+# review evidence records subject, decision, process, issuer and provenance only.
+# Decided in change 2026-11-29-reject-local-paths (#144).
 version: review-recognition/v1
 enabled: true
 process:
@@ -26,7 +30,6 @@ process:
     subject: exact-frozen-plan-or-code-subject
     retention:
       object_identifier: required
-      original_evidence: required
       provenance: required
       explicit_decision:
         - approve
@@ -48,4 +51,4 @@ process:
         - code-review
       historical_effect: no-retroactive-change-to-prior-skips
       scope_boundary: no-expansion-beyond-this-process
-  policy_digest: a1252a5daa13211a06c28bae75494dcd93a73baa66aa9ca4aa930849b8ceb6a9
+  policy_digest: c8372417519184afc2917342ae600984fde4aa0fabc4b84f6eb539736f46c03c

@@ -139,7 +139,7 @@ def test_recognition_can_be_loaded_from_a_trusted_git_ref(tmp_path: Path) -> Non
         load_recognition(tmp_path)
 
 
-def test_evidence_rejects_empty_original_and_unknown_version() -> None:
+def test_evidence_accepts_missing_original_and_rejects_unknown_version() -> None:
     base = {
         "version": "review-evidence/v1",
         "evidence_id": "e1",
@@ -153,8 +153,9 @@ def test_evidence_rejects_empty_original_and_unknown_version() -> None:
     }
     assert validate_evidence(base, change_id="c")["evidence_id"] == "e1"
     empty = {**base, "original_evidence": {}}
-    with pytest.raises(ApprovalError, match="original evidence"):
-        validate_evidence(empty)
+    assert validate_evidence(empty, change_id="c")["original_evidence"] == {}
+    missing = {k: v for k, v in base.items() if k != "original_evidence"}
+    assert "original_evidence" not in validate_evidence(missing, change_id="c")
     unknown = {**base, "version": "review-evidence/v0"}
     with pytest.raises(ApprovalError, match="version"):
         validate_evidence(unknown)

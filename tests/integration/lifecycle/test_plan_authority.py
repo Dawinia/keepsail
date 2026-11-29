@@ -324,7 +324,7 @@ def test_added_fixture_completes_real_verification_under_same_approval(
                     if defect == "missing-evidence":
                         evidence["evidence_id"] = "unreferenced-code-evidence"
                     elif defect == "malformed-evidence":
-                        evidence.pop("original_evidence")
+                        evidence.pop("provenance")
                     elif defect == "unrecognized-evidence":
                         evidence["issuer"] = "unrecognized"
                     elif defect == "wrong-subject-evidence":
