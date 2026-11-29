@@ -353,7 +353,8 @@ starts editing. The hot-path gate enforces lifecycle rules:
   TTY workflow for a new Change.
 
   The imported record must name the exact subject, contain an explicit
-  `approve` or `reject`, carry provenance (without local paths), and use the
+  `approve` or `reject`, carry provenance (by guidance, without local paths;
+  keepsail does not check this), and use the
   recognized process. Empty output, a failed producer, an old skip, or a stale
   subject is not approval. A rejected or superseded revision must be withdrawn
   explicitly before the previously approved plan can reach completion:

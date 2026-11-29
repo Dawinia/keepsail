@@ -152,6 +152,7 @@ def test_evidence_accepts_missing_original_and_rejects_unknown_version() -> None
         "provenance": {"change_id": "c"},
     }
     assert validate_evidence(base, change_id="c")["evidence_id"] == "e1"
+    assert validate_evidence(base, change_id="c")["original_evidence"] == {"verdict": "approve"}
     empty = {**base, "original_evidence": {}}
     assert validate_evidence(empty, change_id="c")["original_evidence"] == {}
     missing = {k: v for k, v in base.items() if k != "original_evidence"}

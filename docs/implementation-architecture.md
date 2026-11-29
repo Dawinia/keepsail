@@ -213,8 +213,8 @@ unless every changed file is covered by such an attestation. For a new-contract
 Change, the attestation must also carry an applicable plan approval, complete
 Git code subject, implementation coverage, and verification bound to that same
 subject. Code review or a no-review decision is required according to the active
-delivery policy. `review import` evidence must be recognized by the owner policy and
-retain its original object; an empty result, failure to produce evidence, or old
+delivery policy. `review import` evidence must be recognized by the owner policy;
+no retained original is required. An empty result, failure to produce evidence, or old
 skip record is never treated as approval. This is a trail and floor, not
 cryptographic proof of the external process; see §11.
 
@@ -284,8 +284,7 @@ keepsail deliberately does not claim more than it can guarantee
   against a determined owner. The hard guarantees are strongest **across actors**
   (a second contributor is bound by gates they didn't author).
 - **External-evidence ceiling.** Imported evidence proves only the exact subject,
-  conclusion, provenance, and original object accepted by the owner-recognized
-  process. It cannot prove an undeclared context was never read or cryptographically
+  conclusion, and provenance accepted by the owner-recognized process. It cannot prove an undeclared context was never read or cryptographically
   attest the physical producer. Explicit contradictions fail; absent evidence is
   not approval.
 - **AI-written checks can be shallow.** An executable check + counterexample is
