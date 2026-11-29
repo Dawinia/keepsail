@@ -44,14 +44,17 @@ stage: plan
 ### DETECT 本机路径判定
 
 新增 `src/keepsail/core/evidence_references.py`，提供一个纯函数，遍历 JSON 值中的每个字符串（含对象的键），
-返回发现的位置（JSON pointer）和类别，不返回字符串本身。
+返回发现的位置和类别，不返回字符串本身。值中的发现报告该值的 JSON pointer；键中的发现报告所在对象的
+JSON pointer 加一个固定的"键"标记，不包含键的文字。
 
 下面的"路径段字符"指 ASCII 字母、数字、点、下划线、波浪号、连字符。边界规则统一为"前一个字符不是路径段字符
 （对斜杠类规则，也不是斜杠或反斜杠）"，而不是列举允许的前导字符，因此中文、全角标点、Markdown 和引号包裹
 都按边界处理。类别：
 
 1. 盘符路径：一个 ASCII 字母、冒号、正斜杠或反斜杠，且前一个字符不是 ASCII 字母或数字。
-2. UNC 路径：两个反斜杠、至少一个非空白非反斜杠字符、再一个反斜杠，且前一个字符不是反斜杠。
+2. UNC 路径：两个反斜杠、至少一个非空白非反斜杠字符、再一个反斜杠，且前一个字符不是反斜杠；
+   或者两个正斜杠、至少一个路径段字符、再一个正斜杠，且前一个字符不是路径段字符、冒号或斜杠
+   （URL 中协议后的两个斜杠前面是冒号，因此不会命中）。
 3. file URL：大小写不敏感的协议名 file 后跟冒号和斜杠，且前一个字符不是字母、数字、加号、点或连字符。
    只提到协议名而后面没有冒号加斜杠的文字不算。
 4. home 目录：前一个字符不是路径段字符的波浪号后直接跟分隔符；或 HOME、USERPROFILE、HOMEPATH 的
@@ -103,8 +106,10 @@ implementation record 理由中的路径；下文 TESTS 的命中与不命中用
 
 两处例外，只在 ATTEST 中生效，按精确位置判断，不按数组名或内容：
 
-1. 计划文档正文：位置以 `plan_subject/artifacts/<序号>/content` 或 `subject/artifacts/<序号>/content` 结尾，
-   且持有该 `artifacts` 的对象的 `subject_id` 以 `plan:` 开头（即 approval subject 与 plan subject 中复制的计划原文）。
+1. 计划文档内容：位置以 `plan_subject/artifacts/<序号>/content`、`subject/artifacts/<序号>/content`、
+   `plan_subject/commitments/<序号>/text` 或 `subject/commitments/<序号>/text` 结尾，且持有该数组的对象的
+   `subject_id` 以 `plan:` 开头（即 approval subject 与 plan subject 中复制的计划原文和承诺文字，
+   承诺文字的复制见 `src/keepsail/core/approval.py`）。
    计划文档内容按 issue 不在本 Change 内，留给后续的仓库级检查。
 2. keepsail 生成的 JSON pointer：位置以 `acceptance/obligation_changes/<序号>/path` 结尾
    （由 `src/keepsail/core/policy_obligations.py` 的 `_pointer` 生成）。同一元素中的 `before`、`after` 不例外。
@@ -153,16 +158,27 @@ Git 历史仍保留旧字节且仓库已公开）。
     中文字符后越出仓库的相对路径；多级返回越出仓库的相对路径；键名中的路径。
   - 不命中：普通 URL；只提到 file 协议名的文字；空设备路径；仓库相对路径；先进入子目录再返回、仍在仓库内的写法；
     Git 范围写法；省略号；提交 OID；反引号标识符之间的斜杠；单词之间的斜杠。
-  - 返回值不含原字符串；SHAPE 的合法形式、多出键、缺键、`retained_in_repo` 为真、摘要格式错误。
+  - 正斜杠 UNC 写法命中，URL 不命中；
+  - 值中的发现不含原字符串；键中的发现只报告所在对象的 pointer 和键标记，不含键的文字；
+  - SHAPE 的合法形式、多出键、缺键、`retained_in_repo` 为真、摘要格式错误。
 - `review import` 的 CLI 测试（`tests/integration/cli/test_review_import_local_paths.py`）：含路径的证据被拒绝且不写事件；
   按模型第 3 项记录外部原件的证据被接受；形式不合法的外部原件被拒绝。
 - `tests/unit/engineering/test_attestation.py`：
   - 新增的含路径 attestation 被阻断；同一 diff 中其他已有 attestation 不被读取；
-  - 一条记录中 plan subject 的 `artifacts` 正文和 `acceptance/obligation_changes` 的 `path` 含命中写法时不阻断；
+  - 一条记录中 plan subject 的 `artifacts` 正文、`commitments` 文字和 `acceptance/obligation_changes` 的 `path`
+    含命中写法时不阻断；
     同一记录中 `obligation_changes` 的 `after`、以及一个不属于 plan subject 的同名 `artifacts` 数组中的同样写法仍阻断。
 - `tests/unit/sensors/test_verification_runner.py`：失败事件的 `output_path` 是仓库相对路径。
 
 测试夹具中的路径使用明显虚构的值，不使用本机路径或用户名。
+
+### IDENTITY 本 Change 的事件身份
+
+负责人要求提交内容中不出现邮箱。keepsail 默认以 git 配置的邮箱作为事件 actor（`src/keepsail/core/identity.py`
+的 `resolve_identity`），而 attestation 会复制 actor。本 Change 的所有生命周期命令都在 `KEEPSAIL_ACTOR` 设为
+非邮箱值的环境下运行；为此，最初以默认身份创建的同一任务的 change 已放弃，本 Change 从头以非邮箱身份开始。
+`attest write` 之前检查本 Change 的全部事件和生成的 attestation 不含邮箱形式的字符串和 DETECT 的发现。
+这是本 Change 的执行步骤，不改变产品行为；默认身份写入提交证据这一产品问题不在本 Change 内（见 OUT）。
 
 ### OUT 不在本 Change 内
 
@@ -171,7 +187,8 @@ Git 历史仍保留旧字节且仓库已公开）。
 - knowledge 证据和回执（`knowledge import`、`callbacks[].tool_response`）；
 - B37；
 - 开放决策 1 的 (b)（脱敏文本加原文摘要）；
-- 不改变认可策略、必需检查或 `verification.yaml`，因此不需要 RISK-BOUNDARY。
+- 不改变认可策略、必需检查或 `verification.yaml`，因此不需要 RISK-BOUNDARY；
+- 默认 actor 为 git 邮箱、并被复制进提交证据的产品行为（与 #158 相关）。
 
 ## 生效方式与风险
 
