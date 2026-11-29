@@ -1,0 +1,134 @@
+---
+change: 2026-11-29-reject-local-paths
+stage: plan
+---
+
+# 拒绝在导入的评审证据和新 attestation 中出现本机路径
+
+关联：#144（G4）的"第一个 Change"。B37（未合入 main 的提交引用）不在本 Change 内。
+
+## 复现（2026-11-29，基线 `e68db79`）
+
+- 在临时仓库中用 `tests/integration/lifecycle/policy_repo.py` 的 `PolicyRepo` 走到 `AWAITING_PLAN_REVIEW`，
+  导入一条 plan 评审证据：`original_evidence` 里放了盘符绝对路径、home 目录路径、UNC 路径、波浪号路径、
+  越出仓库的 `../` 相对路径，`provenance.subject_manifest` 里放了另一个盘符路径。
+  `review import` 返回 0，`review_evidence_imported` 事件原样保存了全部字符串。
+  原因与 issue 一致：`src/keepsail/core/approval.py` 的 `validate_evidence` 只要求 `original_evidence` 非空。
+- 对当前 main 做一次性盘点（脚本未入库）：`.harness/attestations/` 共 87 个文件，47 个含本机绝对路径，
+  其中 42 个含带用户名的 home 目录路径；其他已提交文件中 25 个含 home 目录路径
+  （`docs/evidence/knowledge-cli-pilot/`、`docs/evidence/stable-knowledge-impact/`、`docs/knowledge-pilot/acceptance.md`、
+  4 个计划文档）。issue 记录的是 86 个中 37 个；差异来自本次匹配更宽（含 POSIX 临时目录等）和新增的一个文件。
+- 仍在产生路径的来源：
+  1. 外部评审证据：最近一次 attestation（`v3/2026-11-29-restore-serial-pytest.jsonl`）的评审原文里仍有工作目录的盘符路径；
+  2. `verification_failed` 事件：`src/keepsail/sensors/verification_runner.py` 的 `make_verification_event`
+     把 `failed_checks[].output_path` 写成绝对路径（`--json` 数据块已经用 `_repo_relative` 转成相对路径，事件没有）；
+  3. 计划正文被原样复制进 approval subject。
+  旧的内置 reviewer 运行记录（`runs[].invocation.*`、`contract_path`）已无写入方：`src/` 中只有
+  `engineering/review_runs.py` 读取历史记录。
+
+## 证据引用模型
+
+提交进仓库的证据中，每个引用只能是以下之一：
+
+1. 仓库相对路径；
+2. Git 对象（提交或 blob OID）；
+3. 未保留在仓库中的外部对象，只记标识和摘要，不记位置：
+   `{"kind": ..., "identifier": ..., "sha256": ..., "retained_in_repo": false}`。
+   负责人 2026-11-26 已确认这种形式满足 `retention.original_evidence: required`。
+
+## 承诺
+
+### DETECT 本机路径判定
+
+新增 `src/keepsail/core/evidence_references.py`，提供一个纯函数，遍历 JSON 值中的每个字符串（含对象的键），
+返回发现的位置（JSON pointer）和类别，不返回字符串本身。判定的类别：
+
+- 盘符路径：一个字母、冒号、正斜杠或反斜杠，且前面不是字母或数字（因此 URL 的协议部分不会命中）；
+- UNC 路径：两个反斜杠后跟主机名和反斜杠；
+- `file:` URL；
+- home 目录：波浪号后直接跟分隔符，或 HOME、USERPROFILE、HOMEPATH 环境变量写法后跟分隔符；
+- POSIX 绝对路径：在字符串开头或空白、引号、括号、等号、逗号、冒号之后，以斜杠开头且至少有两段。
+  单段的斜杠命令（例如 Codex 的 hooks 命令）和 `/dev/null` 不算；
+- 越出仓库：含分隔符的片段按 POSIX 规范化后以 `..` 开头。
+
+这是有意偏向误报的字符串规则，不做语义判断；它的上限（例如不认识相对于其他根目录的路径）写进文档。
+
+### IMPORT 导入时拒绝
+
+`keepsail review import` 在现有 `validate_evidence` 之后，对整条证据记录（顶层字段、`provenance`、
+`original_evidence` 及任何其他字段）运行 DETECT。有发现时以 `EXIT_VALIDATION` 失败，不写任何事件，
+错误信息列出 JSON pointer 和类别，并提示外部对象应按模型第 3 项记录。
+
+检查只放在导入命令里，不放进 `validate_evidence`：后者也被回放、恢复和 attestation 校验用于历史证据
+（`attestation_replay.py`、`recovery.py`、`emit_validation.py` 等），放进去会让已有历史无法校验。
+
+评审原文中的绝对路径按 issue 开放决策 1 的 (a) 处理：拒绝导入，用相对路径的输入重新评审。
+
+### SHAPE 外部原件的形式
+
+任何含 `retained_in_repo` 键的对象都必须满足：`retained_in_repo` 为 `false`，`kind` 和 `identifier` 是非空字符串，
+`sha256` 是 64 位小写十六进制。不满足时导入失败。keepsail 只检查形式，不获取也不核对该对象。
+
+### ATTEST 新 attestation 不得含本机路径
+
+`src/keepsail/engineering/attestation.py` 的 `verify_attestations` 对本次 diff 中新增的每个 attestation
+（v1、v2、v3 都算）逐行解析 JSON 并运行 DETECT；有发现时加入阻断项，列出 slug、JSON pointer 和类别。
+
+偏离 issue 的地方：issue 要求用已有文件的摘要清单做豁免。现有规则已经只允许新增 attestation，
+修改、删除、重命名都会被阻断（`verify_attestations` 中 status 不为 `A` 的分支）。
+因此已有文件既不会被本检查读取，也无法被编辑后通过，摘要清单不增加任何保护。本 Change 不加摘要清单，
+改为在文档中披露已有文件的情况（见 DOC）。
+
+### RUNNER 验证事件使用相对路径
+
+`make_verification_event` 写入 `failed_checks[].output_path` 时，使用与 `--json` 数据块相同的
+`_repo_relative` 转换。否则任何经历过一次失败验证的 Change，其新 attestation 都会被 ATTEST 阻断。
+`CheckResult.output_path` 本身和终端输出不变。
+
+### GUIDE 智能体指引
+
+`src/keepsail/adapters/agent/claude_code.py` 和 `codex.py` 中 Review protocol 一节各加一段：评审提示词使用
+仓库相对路径；仓库外保留的原件按模型第 3 项记录，不记位置；`review import` 会拒绝本机路径。
+仓库根的 `AGENTS.md` 用 `keepsail sync --agents-md` 重新渲染。`review import --evidence` 的帮助文字说明这一规则，
+`docs/cli-reference.md` 用 `.harness/derived-docs.yaml` 中的生成命令重新生成。
+
+### DOC 文档与披露
+
+新增 `docs/evidence-references.md`：引用模型、判定规则及其上限、外部原件形式、导入和 attestation 两处的行为，
+以及对已有文件的披露：本次盘点数字、来源分类、不改写的理由（事件只追加、attestation 是快照、
+Git 历史仍保留旧字节且仓库已公开）。
+
+### TESTS 测试
+
+- `tests/unit/core/test_evidence_references.py`：每个类别的命中；URL、单段斜杠命令、`/dev/null`、
+  仓库相对路径、Git 范围写法、省略号、提交 OID 不命中；键名命中；返回值不含原字符串；SHAPE 的合法与非法形式。
+- `review import` 的 CLI 测试：含路径的证据被拒绝且不写事件；按模型第 3 项记录外部原件的证据被接受；
+  形式不合法的外部原件被拒绝。
+- `tests/unit/engineering/test_attestation.py`：新增的含路径 attestation 被阻断；同一 diff 中其他已有 attestation 不被读取。
+- `tests/unit/sensors/test_verification_runner.py`：失败事件的 `output_path` 是仓库相对路径。
+
+测试夹具中的路径使用明显虚构的值，不使用本机路径或用户名。
+
+### OUT 不在本 Change 内
+
+- 改写已有 attestation 或其他已提交文件；
+- 计划文档内容和 `docs/evidence/**` 的仓库级检查（计划正文只会在进入新 attestation 时被 ATTEST 间接检查）；
+- knowledge 证据和回执（`knowledge import`、`callbacks[].tool_response`）；
+- B37；
+- 开放决策 1 的 (b)（脱敏文本加原文摘要）；
+- 不改变认可策略、必需检查或 `verification.yaml`，因此不需要 RISK-BOUNDARY。
+
+## 生效方式与风险
+
+- 合并门禁使用从基线安装的校验器，ATTEST 从本 Change 合并之后的下一个 Change 起生效；本 Change 自身的
+  attestation 仍由旧校验器检查。本 Change 仍会让自己的证据满足新规则：评审提示词只用相对路径，
+  评审会话日志按模型第 3 项记录。
+- 误报会让导入或合并失败（fail-closed）。缓解：规则在文档中写明，错误信息给出 JSON pointer；
+  误报的修正方式是调整措辞或改用相对路径，而不是绕过检查。
+- 计划正文中出现绝对路径的 Change，其新 attestation 会被 ATTEST 阻断。这是有意的：计划正文会被复制进提交的证据。
+
+## 验证
+
+- 上述测试；
+- `keepsail decision check --changed`、`keepsail doc check`；
+- 完整 `keepsail verify`（运行前先向负责人确认没有其他 verify 在跑）。
