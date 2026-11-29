@@ -49,8 +49,11 @@ stage: plan
 
 本 Change 修改已启用的认可策略：唯一的差异是 `dsh-subagent-review` 的
 `requirements.retention.original_evidence`（`required` → 删除），以及随之变化的 `policy_digest`。
-必需检查和 `verification.yaml` 不变。负责人看过逐项差异后执行
-`keepsail policy accept 2026-11-29-reject-local-paths`；作者不代为执行。
+必需检查和 `verification.yaml` 不变。v1 的义务按 kind 展开，因此 `policy accept` 会列出 plan 和 code 两行
+retention 差异。负责人看过逐项差异后，在设置了 `KEEPSAIL_ACTOR=maintainer` 的环境中执行
+`keepsail policy accept 2026-11-29-reject-local-paths`；作者不代为执行。必须先设置这个变量：acceptance 事件的
+actor 来自 `resolve_identity`（未设置时取 git 邮箱），会复制进提交的 v3 attestation；重复执行同一 acceptance
+是幂等的，复用已有事件，事后无法替换。
 
 ### GUIDE 评审协议
 
@@ -62,7 +65,7 @@ stage: plan
 ### DOC 文档
 
 `docs/concepts.md`、`docs/getting-started.md`、`docs/implementation-architecture.md`、
-`docs/adapters/claude-code.md` 中"保留原件"的表述改为与 EVIDENCE、GUIDE 一致。
+`docs/adapters/claude-code.md`、`docs/adapters/codex.md` 中"保留原件"的表述改为与 EVIDENCE、GUIDE 一致。
 
 ### TESTS 测试
 
@@ -71,16 +74,20 @@ stage: plan
   （仍应被判为格式错误）；新增一个用例：不带 `original_evidence` 的评审证据经 `review import` 后计划获批。
 - `tests/unit/adapters/test_claude_code.py`：断言评审协议含"不复制本机位置"的指引，不再断言 "original evidence"；
   codex 模板有对应测试时同样更新。
+- 新增 `tests/integration/lifecycle/test_evidence_without_original.py`：用 `PolicyRepo` 走完整交付，计划评审和
+  代码评审证据都不带 `original_evidence`，`done` 写出 attestation 后 `attest verify` 通过。需要时给
+  `tests/integration/lifecycle/policy_repo.py` 的证据构造加一个省略原件的参数，默认行为不变。
 
 ### IDENTITY 身份与发布内容
 
-本 Change 的事件 actor 使用 `KEEPSAIL_ACTOR=maintainer`。提交、PR 描述和 issue 评论在发布前人工检查，
+本 Change 的事件 actor 使用 `KEEPSAIL_ACTOR=maintainer`，包括负责人执行的 `policy accept`（见 RISK-BOUNDARY）；
+`done` 之后检查 attestation 中所有 actor 都不是邮箱。提交、PR 描述和 issue 评论在发布前人工检查，
 不含本机路径、用户名或邮箱。
 
 ### OUT 不做
 
 - 不做本机路径检测、拒绝或脱敏；不加 verify、CI 或 attestation 检查；
-- 不改写已有 attestation 和其他已提交文件，只在 issue 评论中说明；
+- 不改写已有 attestation 和其他历史证据文件（`docs/evidence/`、`docs/knowledge-pilot/` 等）中的本机路径，只在 issue 评论中说明；
 - 不改 `verification_runner.py` 的 `output_path`；
 - 不改知识证据格式；
 - B37。
@@ -103,16 +110,17 @@ stage: plan
 - `.harness/review-recognition.yaml`
 - `AGENTS.md`、`examples/demo-openspec-claude/AGENTS.md`
 - `docs/plans/2026-11-29-reject-local-paths.md`
-- `docs/concepts.md`、`docs/getting-started.md`、`docs/implementation-architecture.md`、`docs/adapters/claude-code.md`
+- `docs/concepts.md`、`docs/getting-started.md`、`docs/implementation-architecture.md`、`docs/adapters/claude-code.md`、`docs/adapters/codex.md`
 - `src/keepsail/core/approval.py`
 - `src/keepsail/adapters/agent/claude_code.py`、`src/keepsail/adapters/agent/codex.py`
 - `tests/unit/core/test_approval.py`、`tests/integration/lifecycle/test_plan_authority.py`、
-  `tests/unit/adapters/test_claude_code.py`、`tests/unit/adapters/test_codex.py`
+  `tests/unit/adapters/test_claude_code.py`、`tests/unit/adapters/test_codex.py`、
+  `tests/integration/lifecycle/test_evidence_without_original.py`、`tests/integration/lifecycle/policy_repo.py`
 
 ## 验证
 
 - 从可信基线到候选的策略差异只有 `requirements.retention.original_evidence` 和 `policy_digest`；必需检查无差异。
 - 上述测试通过；`keepsail decision check`、`keepsail doc check` 通过。
 - `keepsail verify`（旧必需检查，运行前征得负责人确认没有其他 verify 在跑）通过；认可的代码评审批准冻结的代码对象。
-- 负责人 `policy accept` 之后 `done` 通过，`attest verify --base origin/main --head HEAD` 通过。
+- 负责人在 `KEEPSAIL_ACTOR=maintainer` 下 `policy accept` 之后 `done` 通过，attestation 中没有邮箱形式的 actor，`attest verify --base origin/main --head HEAD` 通过。
 - 开 PR，不合并。
