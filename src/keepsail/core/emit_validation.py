@@ -12,8 +12,8 @@ the same change_id per spec §3.4). The transition table alone can't express
 "event X requires event Y to have happened before" — only "state S accepts
 event X" — so we layer `_HARD_PREREQ_EVENTS` on top.
 
-Cost note: validate_preconditions reads events.jsonl on every emit (O(N) per
-emit where N = total event count). v0.1 accepts this. v0.2 may add in-memory
+Cost note: emit-time validation replays prior events (O(N) per emit where
+N = total event count). v0.1 accepts this. v0.2 may add in-memory
 state cache + per-change_id seen-events bitmask for O(1) emit if it shows up
 in profiling.
 """
@@ -101,6 +101,10 @@ _HARD_PREREQ_EVENTS: dict[str, list[str]] = {
 def ledger_snapshot(events_file: Path) -> tuple[bytes, tuple[str, ...]]:
     """Read one byte snapshot and expand it once; callers pass both downstream."""
     content = events_file.read_bytes() if events_file.exists() else b""
+    return snapshot_from_prefix(content)
+
+
+def snapshot_from_prefix(content: bytes) -> tuple[bytes, tuple[str, ...]]:
     lines = tuple(effective_event_lines(content.decode("utf-8").splitlines(keepends=True)))
     return content, lines
 
@@ -159,6 +163,7 @@ def _change_event_types(events_file: Path, change_id: str, *,
 def validate_preconditions(
     events_file: Path, new_event: Event, *,
     snapshot: tuple[bytes, tuple[str, ...]] | None = None,
+    use_live_ledger_for_git: bool = False,
 ) -> None:
     """Raise EmitPreconditionError if the new event violates strict emit-time rules.
 
@@ -170,13 +175,14 @@ def validate_preconditions(
 
     One validation reads the ledger bytes once and expands them once
     (``snapshot`` lets the writer hand over a snapshot it already holds); the
-    whole precondition path then uses those lines.
+    preconditions use those lines. The Git subject can use the live ledger
+    when the snapshot contains preceding, unappended candidates.
     """
     if new_event.type == "historical_change_recovered":
         from keepsail.core.recovery import validate_recovery
 
         try:
-            validate_recovery(events_file, new_event)
+            validate_recovery(events_file, new_event, prefix=snapshot[0] if snapshot else None)
         except (ValueError, KeyError, TypeError) as exc:
             raise EmitPreconditionError(str(exc)) from exc
         return
@@ -192,10 +198,7 @@ def validate_preconditions(
                                     snapshot=(content, lines)))
         return held[0]
 
-    # A writer-supplied snapshot is the live ledger's bytes, which the knowledge
-    # report inside a code-subject recomputation reads; a self-read staged
-    # snapshot is not, so that report keeps reading the live ledger as before.
-    ledger_inputs = staged_inputs if snapshot is not None else None
+    ledger_inputs = staged_inputs if snapshot is not None and not use_live_ledger_for_git else None
     current = _current_state(events_file, new_event.change_id, lines=lines)
     target = compute_target_state(current, new_event.type)
     if target == INVALID:
