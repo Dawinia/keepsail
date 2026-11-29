@@ -26,8 +26,8 @@ stage: plan
   2. `verification_failed` 事件：`src/keepsail/sensors/verification_runner.py` 的 `make_verification_event`
      把 `failed_checks[].output_path` 写成绝对路径（`--json` 数据块已经用 `_repo_relative` 转成相对路径，事件没有）；
   3. 计划正文被原样复制进 approval subject。
-  旧的内置 reviewer 运行记录（`runs[].invocation.*`、`contract_path`）已无写入方：`src/` 中只有
-  `engineering/review_runs.py` 读取历史记录。
+  旧的内置 reviewer 运行记录（`runs[].invocation.*`、`contract_path`）已无写入方：`src/` 中只有读取方，
+  `engineering/review_runs.py` 读取 `invocation`，`engineering/value_report.py` 遍历 `runs` 但不读 `invocation`。
 
 ## 证据引用模型
 
@@ -44,25 +44,24 @@ stage: plan
 ### DETECT 本机路径判定
 
 新增 `src/keepsail/core/evidence_references.py`，提供一个纯函数，遍历 JSON 值中的每个字符串（含对象的键），
-返回发现的位置（JSON pointer）和类别，不返回字符串本身。判定的类别：
+返回发现的位置（JSON pointer）和类别，不返回字符串本身。规则是 fail-closed 的：凡是写法上是绝对路径或越出仓库的
+相对路径都算，不按根目录清单放行。类别：
 
-- 盘符路径：一个字母、冒号、正斜杠或反斜杠，且前面不是字母或数字（因此 URL 的协议部分不会命中）；
+- 盘符路径：一个字母、冒号、正斜杠或反斜杠，且前面不是字母或数字（URL 的协议部分因此不会命中）；
 - UNC 路径：两个反斜杠后跟主机名和反斜杠；
-- `file:` URL；
+- file URL：协议名 file、冒号、斜杠，且协议名前面不是字母、数字或协议名允许的符号。只提到协议名而后面没有
+  冒号加斜杠的文字不算；
 - home 目录：波浪号后直接跟分隔符，或 HOME、USERPROFILE、HOMEPATH 环境变量写法后跟分隔符；
-- POSIX 绝对路径：在字符串开头或空白、引号、反引号、括号、等号、逗号、冒号之后，一个斜杠后紧跟一个已知的
-  本机根目录名再跟分隔符或结尾。根目录名是固定清单：Users、home、root、tmp、var、private、mnt、opt、usr、etc、
-  Volumes、media、srv、run，以及 Git Bash 的单字母盘符挂载（斜杠、一个字母、斜杠）。
-  只认清单而不认"以斜杠开头的任意多段"，是因为 keepsail 自己生成以斜杠开头的 JSON pointer：v3 attestation 的
-  `authorization.acceptance.obligation_changes[].path`（由 `src/keepsail/core/policy_obligations.py` 的 `_pointer` 生成，
-  例如指向 `checks/user/pytest/command` 的 pointer）。URL 不会命中：协议后的冒号之后是第二个斜杠，不是根目录名；
-  主机名之后的斜杠前面是普通字符，不在允许的前导字符中。单段斜杠命令和空设备也不在清单中；
-- 越出仓库：只对整个字符串就是一个路径（不含空白）的值检查：反斜杠换成斜杠、按 POSIX 规范化后以上级目录开头即命中。
-  正文中的相对链接（例如计划文档里指向上级目录的 Markdown 链接）不检查，因为它相对的是所在文档，
-  不是仓库根，按仓库根判断会误报。
+- POSIX 绝对路径：在字符串开头或空白、引号、反引号、括号、等号、逗号、冒号、分号、竖线之后，一个斜杠后紧跟
+  路径段字符（字母、数字、点、下划线、波浪号、连字符）。不限根目录，单段也算（例如斜杠命令）。
+  唯一的固定例外是空设备 `/dev/null`。URL 不会命中：协议后的冒号之后是第二个斜杠；主机名后的斜杠前面是普通字符。
+  反引号包住的两个标识符之间的斜杠不会命中，因为斜杠后紧跟的是反引号而不是路径段字符；
+- 越出仓库：字符串中任何不含空白的片段，反斜杠换成斜杠、按 POSIX 规范化后以上级目录开头即命中，
+  正文中的片段也算。
 
-这是字符串规则，不做语义判断。它的上限写进文档：清单之外的根目录（例如自定义挂载点）不会被发现；
-正文中越出仓库的相对路径不会被发现。
+这是字符串规则，不做语义判断，会有误报：例如 Codex 风格的子代理名（斜杠开头的多段名字）与 POSIX 路径无法区分，
+会被拒绝；对于人写的文字，修正方式是改写措辞。机器生成的字段不能改写，由 ATTEST 中的两处结构性例外处理。
+文档写明这些规则和误报类别。
 
 ### IMPORT 导入时拒绝
 
@@ -87,6 +86,16 @@ stage: plan
 `src/keepsail/engineering/attestation.py` 的 `verify_attestations` 对本次 diff 中新增的每个 attestation
 （v1、v2、v3 都算）逐行解析 JSON 并运行 DETECT；有发现时加入阻断项，列出 slug、JSON pointer 和类别。
 
+两处结构性例外，只在 ATTEST 中生效，按位置而不是按内容判断：
+
+1. 计划文档正文：数组 `artifacts` 中元素的 `content` 字符串（approval subject 与 plan subject 中复制的计划原文）。
+   计划文档内容按 issue 不在本 Change 内，留给后续的仓库级检查；正文中常见的指向上级目录的相对链接和
+   对 shell 路径的文字说明在这里不判定。
+2. keepsail 生成的 JSON pointer：数组 `obligation_changes` 中元素的 `path` 字符串
+   （由 `src/keepsail/core/policy_obligations.py` 的 `_pointer` 生成）。
+
+IMPORT 没有任何例外：评审证据中的每个字符串都按 DETECT 判定。
+
 偏离 issue 的地方：issue 要求用已有文件的摘要清单做豁免。现有规则已经只允许新增 attestation，
 修改、删除、重命名都会被阻断（`verify_attestations` 中 status 不为 `A` 的分支）。
 因此已有文件既不会被本检查读取，也无法被编辑后通过，摘要清单不增加任何保护。本 Change 不加摘要清单，
@@ -97,6 +106,12 @@ stage: plan
 `make_verification_event` 写入 `failed_checks[].output_path` 时，使用与 `--json` 数据块相同的
 `_repo_relative` 转换。否则任何经历过一次失败验证的 Change，其新 attestation 都会被 ATTEST 阻断。
 `CheckResult.output_path` 本身和终端输出不变。
+
+同一事件中的 `failed_checks[].command` 是 `verification.yaml` 中配置的命令（插值只替换允许列表中的 `\${NAME}` 变量），
+不做转换。负责人若在检查命令中配置了绝对路径，验证失败的 Change 的新 attestation 会被 ATTEST 阻断；
+文档写明这一点，修正方式是使用经 PATH 解析的命令名。
+
+实现顺序：先完成 RUNNER，再运行任何 `keepsail verify`，避免本 Change 的事件中先留下修正前的绝对路径。
 
 ### GUIDE 智能体指引
 
@@ -114,13 +129,14 @@ Git 历史仍保留旧字节且仓库已公开）。
 ### TESTS 测试
 
 - `tests/unit/core/test_evidence_references.py`：每个类别的命中；URL、单段斜杠命令、空设备、
-  仓库相对路径、Git 范围写法、省略号、提交 OID、keepsail 生成的 JSON pointer、正文中指向上级目录的相对链接不命中；
+  仓库相对路径、Git 范围写法、省略号、提交 OID、反引号标识符之间的斜杠、只提到 file 协议名的文字不命中；
+  任意根目录下的 POSIX 绝对路径和单段斜杠命令命中；正文中越出仓库的相对路径命中；
   键名命中；返回值不含原字符串；SHAPE 的合法与非法形式。
 - `review import` 的 CLI 测试：含路径的证据被拒绝且不写事件；按模型第 3 项记录外部原件的证据被接受；
   形式不合法的外部原件被拒绝。
 - `tests/unit/engineering/test_attestation.py`：新增的含路径 attestation 被阻断；同一 diff 中其他已有 attestation 不被读取；
-  一条带 `obligation_changes[].path` pointer 的 v3 记录不产生本机路径阻断项（回归测试，直接对该记录运行 DETECT，
-  并经 `verify_attestations` 的扫描入口）。
+  一条带 `obligation_changes[].path` pointer 和带上级目录链接的计划正文的记录不产生阻断项；
+  同一记录中其他字段里的绝对路径仍产生阻断项（两处例外只按位置生效的回归测试）。
 - `tests/unit/sensors/test_verification_runner.py`：失败事件的 `output_path` 是仓库相对路径。
 
 测试夹具中的路径使用明显虚构的值，不使用本机路径或用户名。
@@ -128,7 +144,7 @@ Git 历史仍保留旧字节且仓库已公开）。
 ### OUT 不在本 Change 内
 
 - 改写已有 attestation 或其他已提交文件；
-- 计划文档内容和 `docs/evidence/**` 的仓库级检查（计划正文只会在进入新 attestation 时被 ATTEST 间接检查）；
+- 计划文档内容和 `docs/evidence/**` 的仓库级检查（ATTEST 不判定 attestation 中复制的计划正文）；
 - knowledge 证据和回执（`knowledge import`、`callbacks[].tool_response`）；
 - B37；
 - 开放决策 1 的 (b)（脱敏文本加原文摘要）；
@@ -140,9 +156,11 @@ Git 历史仍保留旧字节且仓库已公开）。
   attestation 仍由旧校验器检查。本 Change 仍会让自己的证据满足新规则：评审提示词只用相对路径，
   评审会话日志按模型第 3 项记录；`attest write` 之前用新的 DETECT 扫描本 Change 的全部事件，有发现就先处理。
 - 误报会让导入或合并失败（fail-closed）。缓解：规则在文档中写明，错误信息给出 JSON pointer；
-  人写的文字可以改措辞或改用相对路径。keepsail 自己生成的字段不能改措辞，因此根目录用固定清单，
-  并对已知的生成字段（v3 的 obligation pointer）加回归测试。
-- 计划正文中出现绝对路径的 Change，其新 attestation 会被 ATTEST 阻断。这是有意的：计划正文会被复制进提交的证据。
+  人写的文字可以改措辞或改用相对路径。keepsail 自己生成且不能改写的字段只有 ATTEST 的两处结构性例外，
+  并有回归测试；以后新增的生成字段如果含有这类写法，需要在同一处登记。
+- 未覆盖的已知缺口：计划正文中的绝对路径仍会随 attestation 提交，直到后续 Change 加入计划文档检查。
+- 误报的已知类别：评审原文中的斜杠命令、Codex 风格的子代理名、指向上级目录的相对路径。导入被拒绝时按开放决策 1 的 (a)
+  重新评审（评审提示词要求只用仓库相对路径、不写这类写法）。
 
 ## 验证
 
