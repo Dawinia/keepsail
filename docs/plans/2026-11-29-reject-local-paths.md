@@ -11,13 +11,16 @@ stage: plan
 
 - 在临时仓库中用 `tests/integration/lifecycle/policy_repo.py` 的 `PolicyRepo` 走到 `AWAITING_PLAN_REVIEW`，
   导入一条 plan 评审证据：`original_evidence` 里放了盘符绝对路径、home 目录路径、UNC 路径、波浪号路径、
-  越出仓库的 `../` 相对路径，`provenance.subject_manifest` 里放了另一个盘符路径。
+  以上级目录开头、越出仓库的相对路径，`provenance.subject_manifest` 里放了另一个盘符路径。
   `review import` 返回 0，`review_evidence_imported` 事件原样保存了全部字符串。
   原因与 issue 一致：`src/keepsail/core/approval.py` 的 `validate_evidence` 只要求 `original_evidence` 非空。
 - 对当前 main 做一次性盘点（脚本未入库）：`.harness/attestations/` 共 87 个文件，47 个含本机绝对路径，
   其中 42 个含带用户名的 home 目录路径；其他已提交文件中 25 个含 home 目录路径
   （`docs/evidence/knowledge-cli-pilot/`、`docs/evidence/stable-knowledge-impact/`、`docs/knowledge-pilot/acceptance.md`、
-  4 个计划文档）。issue 记录的是 86 个中 37 个；差异来自本次匹配更宽（含 POSIX 临时目录等）和新增的一个文件。
+  4 个计划文档）。issue 记录的是 attestation 86 个中 37 个、其他文件 29 个且含 2 个计划文档。issue 的盘点脚本
+  没有保留，两次的匹配定义不同（本次 attestation 一侧更宽，含 POSIX 临时目录等；其他文件一侧只数 home 目录路径），
+  attestation 总数的差异来自之后新增的一个文件，其余差异无法逐项对账。DOC 会写明本次使用的定义和数字，
+  不沿用 issue 的数字。
 - 仍在产生路径的来源：
   1. 外部评审证据：最近一次 attestation（`v3/2026-11-29-restore-serial-pytest.jsonl`）的评审原文里仍有工作目录的盘符路径；
   2. `verification_failed` 事件：`src/keepsail/sensors/verification_runner.py` 的 `make_verification_event`
@@ -47,11 +50,19 @@ stage: plan
 - UNC 路径：两个反斜杠后跟主机名和反斜杠；
 - `file:` URL；
 - home 目录：波浪号后直接跟分隔符，或 HOME、USERPROFILE、HOMEPATH 环境变量写法后跟分隔符；
-- POSIX 绝对路径：在字符串开头或空白、引号、括号、等号、逗号、冒号之后，以斜杠开头且至少有两段。
-  单段的斜杠命令（例如 Codex 的 hooks 命令）和 `/dev/null` 不算；
-- 越出仓库：含分隔符的片段按 POSIX 规范化后以 `..` 开头。
+- POSIX 绝对路径：在字符串开头或空白、引号、反引号、括号、等号、逗号、冒号之后，一个斜杠后紧跟一个已知的
+  本机根目录名再跟分隔符或结尾。根目录名是固定清单：Users、home、root、tmp、var、private、mnt、opt、usr、etc、
+  Volumes、media、srv、run，以及 Git Bash 的单字母盘符挂载（斜杠、一个字母、斜杠）。
+  只认清单而不认"以斜杠开头的任意多段"，是因为 keepsail 自己生成以斜杠开头的 JSON pointer：v3 attestation 的
+  `authorization.acceptance.obligation_changes[].path`（由 `src/keepsail/core/policy_obligations.py` 的 `_pointer` 生成，
+  例如指向 `checks/user/pytest/command` 的 pointer）。URL 不会命中：协议后的冒号之后是第二个斜杠，不是根目录名；
+  主机名之后的斜杠前面是普通字符，不在允许的前导字符中。单段斜杠命令和空设备也不在清单中；
+- 越出仓库：只对整个字符串就是一个路径（不含空白）的值检查：反斜杠换成斜杠、按 POSIX 规范化后以上级目录开头即命中。
+  正文中的相对链接（例如计划文档里指向上级目录的 Markdown 链接）不检查，因为它相对的是所在文档，
+  不是仓库根，按仓库根判断会误报。
 
-这是有意偏向误报的字符串规则，不做语义判断；它的上限（例如不认识相对于其他根目录的路径）写进文档。
+这是字符串规则，不做语义判断。它的上限写进文档：清单之外的根目录（例如自定义挂载点）不会被发现；
+正文中越出仓库的相对路径不会被发现。
 
 ### IMPORT 导入时拒绝
 
@@ -68,6 +79,8 @@ stage: plan
 
 任何含 `retained_in_repo` 键的对象都必须满足：`retained_in_repo` 为 `false`，`kind` 和 `identifier` 是非空字符串，
 `sha256` 是 64 位小写十六进制。不满足时导入失败。keepsail 只检查形式，不获取也不核对该对象。
+`retained_in_repo` 键就是外部引用的标记：没有这个键的对象不被当作外部引用，SHAPE 不检查它；
+其中的位置字符串仍由 DETECT 检查。keepsail 无法从其他形状推断"这本来是一个外部引用"。
 
 ### ATTEST 新 attestation 不得含本机路径
 
@@ -100,11 +113,14 @@ Git 历史仍保留旧字节且仓库已公开）。
 
 ### TESTS 测试
 
-- `tests/unit/core/test_evidence_references.py`：每个类别的命中；URL、单段斜杠命令、`/dev/null`、
-  仓库相对路径、Git 范围写法、省略号、提交 OID 不命中；键名命中；返回值不含原字符串；SHAPE 的合法与非法形式。
+- `tests/unit/core/test_evidence_references.py`：每个类别的命中；URL、单段斜杠命令、空设备、
+  仓库相对路径、Git 范围写法、省略号、提交 OID、keepsail 生成的 JSON pointer、正文中指向上级目录的相对链接不命中；
+  键名命中；返回值不含原字符串；SHAPE 的合法与非法形式。
 - `review import` 的 CLI 测试：含路径的证据被拒绝且不写事件；按模型第 3 项记录外部原件的证据被接受；
   形式不合法的外部原件被拒绝。
-- `tests/unit/engineering/test_attestation.py`：新增的含路径 attestation 被阻断；同一 diff 中其他已有 attestation 不被读取。
+- `tests/unit/engineering/test_attestation.py`：新增的含路径 attestation 被阻断；同一 diff 中其他已有 attestation 不被读取；
+  一条带 `obligation_changes[].path` pointer 的 v3 记录不产生本机路径阻断项（回归测试，直接对该记录运行 DETECT，
+  并经 `verify_attestations` 的扫描入口）。
 - `tests/unit/sensors/test_verification_runner.py`：失败事件的 `output_path` 是仓库相对路径。
 
 测试夹具中的路径使用明显虚构的值，不使用本机路径或用户名。
@@ -122,9 +138,10 @@ Git 历史仍保留旧字节且仓库已公开）。
 
 - 合并门禁使用从基线安装的校验器，ATTEST 从本 Change 合并之后的下一个 Change 起生效；本 Change 自身的
   attestation 仍由旧校验器检查。本 Change 仍会让自己的证据满足新规则：评审提示词只用相对路径，
-  评审会话日志按模型第 3 项记录。
+  评审会话日志按模型第 3 项记录；`attest write` 之前用新的 DETECT 扫描本 Change 的全部事件，有发现就先处理。
 - 误报会让导入或合并失败（fail-closed）。缓解：规则在文档中写明，错误信息给出 JSON pointer；
-  误报的修正方式是调整措辞或改用相对路径，而不是绕过检查。
+  人写的文字可以改措辞或改用相对路径。keepsail 自己生成的字段不能改措辞，因此根目录用固定清单，
+  并对已知的生成字段（v3 的 obligation pointer）加回归测试。
 - 计划正文中出现绝对路径的 Change，其新 attestation 会被 ATTEST 阻断。这是有意的：计划正文会被复制进提交的证据。
 
 ## 验证
