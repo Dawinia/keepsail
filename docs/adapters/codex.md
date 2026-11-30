@@ -113,8 +113,9 @@ the merge gate); recognized external plan/code evidence; approval-bound
 implementation assessments/coverage; and the turn-end authoring check.
 
 The owner configures `.harness/review-recognition.yaml`. An external process
-produces a conclusion with exact subject, explicit approve/reject, original
-evidence and provenance. Import JSON directly using
+produces a conclusion with exact subject, explicit approve/reject and
+provenance; do not copy review transcripts, session logs or local locations into
+the evidence. Import JSON directly using
 `review import <change> --evidence -`, or use a workspace file.
 The core does not spawn Codex, select models, prepare invocations, authorize
 retries or confirm human nonces. Failure, empty output and skip do not approve.

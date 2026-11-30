@@ -517,9 +517,6 @@ def validate_evidence(value: object, *, change_id: str | None = None) -> dict[st
         raise ApprovalError("review evidence needs a process id and version")
     if not isinstance(value.get("issuer"), str) or not value["issuer"]:
         raise ApprovalError("review evidence needs an issuer")
-    original = value.get("original_evidence")
-    if not original:
-        raise ApprovalError("review evidence must retain original evidence")
     provenance = value.get("provenance")
     if not isinstance(provenance, dict):
         raise ApprovalError("review evidence needs provenance")

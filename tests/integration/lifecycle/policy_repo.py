@@ -151,7 +151,8 @@ class PolicyRepo:
 
     def evidence(self, change: str, kind: str, subject_id: str, process: dict[str, str],
                  policy: dict[str, Any], *, evidence_id: str | None = None,
-                 decision: str = "approve", supersedes: str | None = None) -> dict[str, Any]:
+                 decision: str = "approve", supersedes: str | None = None,
+                 original: bool = True) -> dict[str, Any]:
         item = {"version": "review-evidence/v1",
                 "evidence_id": evidence_id or f"{kind}-{change}-{process['id']}",
                 "kind": kind, "subject_id": subject_id, "decision": decision,
@@ -159,6 +160,8 @@ class PolicyRepo:
                 "issuer": process["issuer"], "form": "json",
                 "original_evidence": {"decision": decision},
                 "provenance": {"policy_digest": policy_digest(policy)}}
+        if not original:
+            del item["original_evidence"]
         if supersedes is not None:
             item["supersedes"] = supersedes
         return item
@@ -184,10 +187,11 @@ class PolicyRepo:
         return str(self.state(change).pending_revision["subject"]["subject_id"])
 
     def approve(self, change: str, process: dict[str, str], policy: dict[str, Any], *,
-                risk_boundary: str | None = None, start: bool = True) -> str:
+                risk_boundary: str | None = None, start: bool = True,
+                original: bool = True) -> str:
         subject = self.plan(change, risk_boundary=risk_boundary)
         self.ok("review", "import", change, "--evidence", "-",
-                data=self.evidence(change, "plan", subject, process, policy))
+                data=self.evidence(change, "plan", subject, process, policy, original=original))
         if start:
             self.ok("implementation", "start", change)
         return subject
@@ -197,10 +201,11 @@ class PolicyRepo:
             "affected_commitments": ["goal"], "conclusion": "within_approval",
             "reasons": ["Implement the approved change."], "references": references})
 
-    def code_review(self, change: str, process: dict[str, str], policy: dict[str, Any]) -> None:
+    def code_review(self, change: str, process: dict[str, str], policy: dict[str, Any], *,
+                    original: bool = True) -> None:
         subject = self.state(change).current_code_subject["subject_id"]
         self.ok("review", "import", change, "--evidence", "-",
-                data=self.evidence(change, "code", subject, process, policy))
+                data=self.evidence(change, "code", subject, process, policy, original=original))
 
     def attest(self, change: str) -> dict[str, Any]:
         from keepsail.core.attestation_v3 import parse_v3_line

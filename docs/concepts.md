@@ -74,7 +74,9 @@ changes.
 The core checks recognized external evidence before implementation and merge.
 The owner enables `.harness/review-recognition.yaml` for a process, issuer,
 version and evidence form. The external process supplies an explicit approve or
-reject conclusion, original evidence and provenance for the exact frozen subject;
+reject conclusion and provenance for the exact frozen subject (the reviewer's
+original output need not be retained; by guidance, not enforcement, evidence
+should not copy local locations);
 `review import` validates and records that conclusion. Execution, retry policy and
 substantive judgment belong to the external process. Failure, empty output and
 skip are not approval. The core does not mechanically prove reviewer quality or
