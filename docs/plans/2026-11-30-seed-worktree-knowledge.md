@@ -7,6 +7,36 @@ stage: plan
 
 关联：#162；受阻的 PR #163（`2026-11-29-reject-local-paths`）。
 
+## 修订说明（修订 2）
+
+第 1 版计划获批后，认可的代码评审（`dsh-code-8d27c0c2025f-8e95b2d-20261130`）拒绝了实现，两个阻塞问题都已核实：
+
+1. SEED 承诺写了“任何状态均可”，但状态机在 ARCHIVED/ABANDONED 下拒绝一切事件，终态 Change 无法作为 governing Change。
+   文档中“主检出用它补齐别处合并来的 Change”的说法也有误导。
+2. 可信基线闭包 `knowledge_checkpoint._checkpoints` 只读 v2 attestation 和 `knowledge_checkpointed` 事件，不读 v3 attestation
+   的 `snapshot.knowledge_checkpoint`。基线 `e68db79` 中 `.harness/attestations/v3/2026-11-29-restore-serial-pytest.jsonl`
+   有 1 条增量事实，现有读取器读到 0 条。seed 会因此漏掉 v3 中保留的知识。
+
+两项修复都改变已批准的承诺（SEED 的状态条件；GATE 原称合并门禁读取路径完全不变），所以提交本修订并重新评审。
+其余承诺不变。
+
+## 产品依据
+
+本方案只从 `docs/product-architecture.md` 与 `docs/product-foundations.md` 已确认的内容推出，不引入新的产品权限或信任假设：
+
+- **C3 适用与有界交付**：显式选择的有效约束必须交付；“未交付显式匹配的约束”是可识别的失败。新 worktree 的空视图会产生这种失败，
+  所以实时视图必须包含可信基线已认可的知识。同理，可信基线闭包不能漏读已提交的 v3 checkpoint（BASELINE）。
+- **F2 / C1 连续性**：记录下的知识、批准和未决事项要跨会话、跨执行者保留。新 worktree 是另一个执行检出，它的知识从已提交的可信证据恢复。
+- **F1**：不得静默偏离。所以缺失、不一致或会改变视图的初始化一律拒绝，不做部分接受。
+- **C4 知识演进 / 认可权**：seed 只复制可信基线中已按认可政策形成的事实，不认可、不升级任何知识，也不给 agent 新的认可权限。
+  写入一条 seed 事件不等于认可了什么。
+- **C6 追溯**：保留事实的来源身份和当时版本。seed 本身是一条记录下来的、绑定前缀的操作，可以追查是何时、从哪个基线初始化的。
+- **职责与信任**：合并门禁仍只凭 Git 中已提交的证据校验；本地环境是负责人自己的环境，不增加防伪造机制。写入时按 Git 重算，
+  是为了保证内容与可信基线一致，不是身份校验。
+- **Change 是工作与授权单位**：seed 服务于即将交付、attest 的那个活跃 Change。已结束的 Change 不再交付，不需要也不应该为它在
+  固定状态矩阵中开例外。
+- **基础 3**：承诺变化需要新的计划评审，所以本修订走计划评审，而不是作为实现细节处理。
+
 ## 复现（本计划之前完成）
 
 - 测试夹具（`tests.unit.core.test_knowledge.Workspace`，真实 `git worktree`）：主检出中 change-a
@@ -66,12 +96,24 @@ CAS 参数）：
 - 本地事件记录里已有的基线事实（原生事件压缩后或此前初始化的事实）必须与基线逐字节相等，
   否则拒绝，报 `live knowledge changes trusted baseline facts`，不写事件。
 - 只追加缺失的事实，按基线顺序。没有缺失时不写事件，返回 `seeded: 0`（主检出就是这种情况）。
-- 有缺失时追加一条 `knowledge_baseline_seeded` 事件，governing Change 为 `<change>`（必须已存在，
-  任何状态均可）。payload 包含 `policy_digest`、`request`（`schema_version: knowledge-baseline-seed/v1`、
+- 有缺失时追加一条 `knowledge_baseline_seeded` 事件，governing Change 为 `<change>`：即将在本检出交付并
+  attest 的 Change，必须已存在且未结束（非 ARCHIVED/ABANDONED）。终态 Change 由状态矩阵按原规则拒绝，CLI 给出明确提示；
+  不修改 `transitions.py` 的终态规则。payload 包含 `policy_digest`、`request`（`schema_version: knowledge-baseline-seed/v1`、
   `operation_id`、`expected_revision`、`change_id`、`baseline: {commit, checkpoints}`、`facts`）和 `result`
   （补齐条数）。
-- 可以重复执行。基线前进后（例如另一个 worktree 交付的 Change 合并进 main），再执行一次只补新增
-  事实，主检出也用它补齐别处合并进来的事实。
+- 可以重复执行。基线前进后（例如另一个 worktree 交付的 Change 合并进 main），再执行一次只补新增事实。
+  主检出也一样：在本检出要交付的活跃 Change 下执行，补齐别处合并进来的事实。
+- 没有缺失时返回的 `baseline` 与写入时形状相同（`{commit, checkpoints}`）。
+
+### BASELINE 可信基线闭包包含 v3 checkpoint
+
+`knowledge_checkpoint._checkpoints` 同时读取 `attestation/v3` 记录：先用已有的 `attestation_v3.validate_v3` 校验信封与快照摘要，
+再用 `expand_attestation(snapshot, for_v3=True)` 校验快照结构，然后取 `snapshot.knowledge_checkpoint`。知识未激活时的占位记录
+（`knowledge-inactive/v1`）不含事实，跳过。seed、attest write 和 attest verify 共用这一闭包。
+
+对已有证据的影响：基线 `e68db79` 中已提交的 8 个 v2 checkpoint，其 `baseline.commit` 都不含 v3 文件，所以它们记录的 checkpoint
+引用与重放结果不变。此后以含 v3 文件的提交为基线的 checkpoint 会把 v3 引用记入 `baseline.checkpoints`。主检出中已原生存在的
+v3 增量事实从此属于基线，不再被重复导出为新增量。
 
 ### LEDGER 事件记录读取
 
@@ -97,16 +139,19 @@ CAS 参数）：
 - v1 checkpoint（`knowledge.checkpoint`）与 `legacy_bootstrap_checkpoint` 遇到含初始化事实的账本时拒绝，
   它们无法表示派生事实。
 
-### GATE 合并门禁不变
+### GATE 合并门禁只读 Git，校验代码不变
 
-不改 `attest verify`、`attestation_replay`、`validate_checkpoint` 及 attestation 格式。初始化事件不会写进
+合并门禁仍只凭 Git 中已提交的证据校验。除 BASELINE 让共用的可信闭包读取器读到已提交的 v3 checkpoint 外，不改 `attest verify`、
+`attestation_replay`、`validate_checkpoint` 及 attestation 格式。初始化事件不会写进
 attestation：v2/v3 attestation 只投影指定的生命周期事件和 checkpoint；v1 在知识策略激活时不可用于
 含初始化事实的账本（见 CHECKPOINT）。认可策略与必需检查不变，本 Change 没有风险边界。
 
 ### DOCS 文档
 
 `docs/knowledge.md` 写明：v2 导出仍是离线校验格式，不会被隐式导入；在 worktree 中交付前先运行
-`knowledge seed`；初始化之前已交付的 Change 需要重新交付。`docs/cli-reference.md` 增加该命令。
+`knowledge seed`；governing Change 是要交付的活跃 Change；可信闭包包含 v1/v2/v3 已提交 checkpoint；初始化之前已交付的 Change
+需要按 reopen → 重新交付 → `done` → 代码审查 → attest 的顺序重来。`docs/cli-reference.md` 增加该命令，退出码与其他 knowledge
+命令一致（在 `scripts/gen_cli_reference.py` 的退出码表中登记 `seed`）。
 
 ### TESTS 测试
 
@@ -121,6 +166,10 @@ attestation：v2/v3 attestation 只投影指定的生命周期事件和 checkpoi
 4. 事件记录已含全部基线事实时 `seed` 不写事件。
 5. 本地原生事实与基线不同时 `seed` 拒绝；篡改、挪位的初始化事件读取时报 `knowledge_corrupt`；
    payload 与 Git 基线不符的初始化事件被写入校验拒绝。
+6. 基线前进后再次 `seed` 只补新增事实；同一 operation ID 与 revision 重放返回原结果。
+7. 以终态 Change 为 governing Change 的 `seed` 被拒绝且不写事件。
+8. v3 基线：main 上提交一个带 knowledge checkpoint 的 v3 attestation，新 worktree 的 `seed` 包含其中的事实，之后 change 能
+   attest write 并通过 attest verify；改动 v3 快照会被闭包读取拒绝。
 
 ## PR #163 的后续路径（不在本 Change 内执行）
 
@@ -128,8 +177,8 @@ attestation：v2/v3 attestation 只投影指定的生命周期事件和 checkpoi
 
 1. `keepsail knowledge seed 2026-11-29-reject-local-paths ...`；
 2. 它原有的交付是在空视图上做的（`evaluated: []`），代码对象绑定的 `knowledge_basis` 也来自空视图。
-   这两项与可信基线不一致，必须重来：`implementation reopen`，重新 `knowledge deliver`，重新生成代码对象，
-   对新代码对象做认可的代码审查，`done`，再 `attest write`。代码差异本身不需要改。
+   这两项与可信基线不一致，必须重来：`implementation reopen`，重新 `knowledge deliver`，`done`（verify 并冻结新代码对象），
+   对新代码对象做认可的代码审查，再 `attest write`。代码差异本身不需要改。
 
 这是有意的：接受它原来的空视图 basis，就等于认可一次没有评估可信基线已认可知识的交付。
 
@@ -138,14 +187,19 @@ attestation：v2/v3 attestation 只投影指定的生命周期事件和 checkpoi
 - 初始化事件较大：本仓库约 2.4 MB 一行（主检出事件记录约 51 MB）。只在 worktree 中写一次，之后增量补齐。
 - `seed` 写入时解析两次基线（命令计算一次，写入校验在锁内再算一次），本仓库约 2 × 68 s，与 attest write
   现有开销同量级。本 Change 不优化 `baseline()` 的耗时。
-- 修改 `core/events.py` 会触及 `d-events-append-only` 的锚点：只新增一个事件类型，不改写、不重排已有事件，
-  按决策要求核对后 `decision reconcile`，并写明理由。
+- 修改 `core/events.py`、`core/transitions.py` 会触及 `d-events-append-only`、`d-fixed-transition-matrix` 的锚点：
+  只把新事件登记为已知的信息性事件，不改写、不重排已有事件，不改状态矩阵，按决策要求核对后 `decision reconcile` 并写明理由。
+- BASELINE 改变共用闭包读取器：以后的 checkpoint 若以含 v3 文件的提交为基线，会多记 v3 引用。已有证据不受影响（见 BASELINE）。
 
 ## 文件范围（估计）
 
 - `src/keepsail/core/knowledge.py`
 - `src/keepsail/core/knowledge_checkpoint.py`
 - `src/keepsail/core/events.py`
+- `src/keepsail/core/transitions.py`
+- `scripts/gen_cli_reference.py`
+- `docs/state-machine.md`（生成）
+- `docs/decisions/d-events-append-only.md`、`docs/decisions/d-fixed-transition-matrix.md`（reconcile 记录）
 - `src/keepsail/core/emit_validation.py`
 - `src/keepsail/cli/knowledge.py`
 - `docs/knowledge.md`
