@@ -633,6 +633,30 @@ def test_normal_writer_cannot_skip_knowledge_validation(workspace):
         )
 
 
+def test_batched_knowledge_operation_revalidates_against_the_virtual_prefix(workspace):
+    from keepsail.core.emit_validation import snapshot_from_prefix
+    from keepsail.core.events import Actor, Event, serialize_event
+    from keepsail.core.knowledge import prepare
+    from keepsail.core.writer import EventWriter
+
+    log = workspace.root / ".harness/events.jsonl"
+    first = Event("batch-intent", "intent_declared", "other-change", "2026-11-29T00:00:00Z",
+                  Actor("agent", "test"), "plain")
+    virtual = log.read_bytes() + (serialize_event(first) + "\n").encode("utf-8")
+    request = workspace.operation(version=version(), expected_revision=sha256(virtual).hexdigest())
+    payload, replay = prepare(workspace.root, "knowledge_proposed", request,
+                              snapshot=snapshot_from_prefix(virtual))
+    assert not replay
+    second = Event("batch-knowledge", "knowledge_proposed", "change-a", "2026-11-29T00:00:00Z",
+                   Actor("agent", "test"), "plain", payload=payload)
+
+    EventWriter(log).emit_many([first, second])
+
+    assert log.read_bytes() == virtual + (serialize_event(second) + "\n").encode("utf-8")
+    ledger, _ = load_ledger(log, load_policy(workspace.root))
+    assert request["operation_id"] in ledger["operations"]
+
+
 def test_delivery_uses_one_snapshot_but_rechecks_changed_base_under_lock(workspace, monkeypatch):
     import keepsail.core.knowledge as knowledge
     from keepsail.core.events import Actor, Event

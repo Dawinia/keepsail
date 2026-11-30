@@ -235,7 +235,8 @@ def _source_blob(root: Path, commit: str, path: str) -> str:
 
 
 def prepare_recovery(
-    root: Path, change: str, source_commit: str, pr: int, *, events_file: Path | None = None
+    root: Path, change: str, source_commit: str, pr: int, *,
+    events_file: Path | None = None, prefix: bytes | None = None,
 ) -> dict[str, Any]:
     """Read-only validation. A source object alone is never proof of merge."""
     from keepsail.core.clock import utc_now_iso
@@ -302,7 +303,9 @@ def prepare_recovery(
             checked = validate_code_subject(retained, change_id=change)
             check_git_subject(checked, checked["head"])
     target_path = events_file or root / ".harness/events.jsonl"
-    physical = target_path.read_bytes() if target_path.exists() else b""
+    physical = prefix if prefix is not None else (
+        target_path.read_bytes() if target_path.exists() else b""
+    )
     _need(not physical or physical.endswith(b"\n"), "unterminated target ledger")
     target = strict_events(physical.decode())
     prior = [e for e in target if e.type == RECOVERY_EVENT and e.change_id == change]
@@ -375,20 +378,22 @@ def validate_recovery_record(data: bytes) -> Event:
     return events[0]
 
 
-def validate_recovery(events_file: Path, event: Event) -> None:
+def validate_recovery(events_file: Path, event: Event, *, prefix: bytes | None = None) -> None:
     """Shared strict writer seam; rejects handcrafted/bypassed envelopes."""
     validate_recovery_header(event)
     payload = event.payload
     retained_history(payload, event.change_id)
+    physical = prefix if prefix is not None else events_file.read_bytes()
     expected = prepare_recovery(events_file.parent.parent, event.change_id,
-                                payload["source_commit"], payload["pr"], events_file=events_file)
+                                payload["source_commit"], payload["pr"], prefix=physical)
     _need(not expected["idempotent_replay"], "recovery was already recorded")
-    existing = strict_events(events_file.read_bytes().decode("utf-8"))
+    text = physical.decode("utf-8")
+    existing = strict_events(text)
     ids = {e.event_id for e in existing}
     from keepsail.core.events import effective_event_lines
 
     effective = strict_events("\n".join(effective_event_lines(
-        events_file.read_bytes().decode("utf-8").splitlines(keepends=True))))
+        text.splitlines(keepends=True))))
     ids.update(e.event_id for e in effective)
     source_ids = {e.event_id for e in strict_events(payload["source_text"], event.change_id)}
     merged_id = payload["merged_event"]["event_id"]

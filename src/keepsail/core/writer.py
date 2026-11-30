@@ -49,12 +49,12 @@ from keepsail.core.completion_transaction import decode_completion, encode_compl
 from keepsail.core.emit_validation import (
     EmitPreconditionError,
     is_new_contract_event,
+    snapshot_from_prefix,
     validate_preconditions,
 )
 from keepsail.core.events import (
     Event,
     EventSchemaError,
-    effective_event_lines,
     serialize_event,
 )
 from keepsail.core.file_lock import exclusive_file_lock
@@ -158,7 +158,7 @@ class EventWriter:
 
         External evidence import needs an evidence record and its lifecycle
         conclusion to become visible together. Validation runs against a
-        temporary copy of the append-only stream, so a failed second event
+        virtual append-only stream in memory, so a failed second event
         cannot leave a misleading orphan evidence record in the real log.
         """
         if not events:
@@ -198,8 +198,7 @@ class EventWriter:
 
                 def prefix_lines() -> tuple[str, ...]:
                     if not expanded:
-                        expanded.append(tuple(effective_event_lines(
-                            prefix.decode("utf-8").splitlines(keepends=True))))
+                        expanded.append(snapshot_from_prefix(prefix)[1])
                     return expanded[0]
 
                 guarded = [
@@ -230,23 +229,16 @@ class EventWriter:
 
     def _validate_batch(self, prefix: bytes, events: list[Event],
                         prefix_lines: Callable[[], tuple[str, ...]] | None = None) -> None:
-        staged_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="wb", dir=self.path.parent, prefix=".events-",
-                                             suffix=".tmp", delete=False) as staged:
-                staged_path = Path(staged.name)
-                staged.write(prefix)
-            for index, event in enumerate(events):
-                # The first event validates against the prefix snapshot already
-                # held; each later event sees a new snapshot (prefix + staged).
-                snapshot = ((prefix, prefix_lines()) if index == 0 and prefix_lines is not None
-                            else None)
-                validate_preconditions(staged_path, event, snapshot=snapshot)
-                with staged_path.open("ab") as staged:
-                    staged.write((serialize_event(event) + "\n").encode("utf-8"))
-        finally:
-            if staged_path is not None:
-                _remove_staged(staged_path)
+        for index, event in enumerate(events):
+            if index == 0 and prefix_lines is not None:
+                validate_preconditions(self.path, event, snapshot=(prefix, prefix_lines()))
+            else:
+                # Batch preconditions include accepted candidates. Git subject
+                # recomputation still uses the unappended ledger knowledge basis.
+                validate_preconditions(self.path, event, snapshot=snapshot_from_prefix(prefix),
+                                       use_live_ledger_for_git=True)
+            if index + 1 < len(events):
+                prefix += (serialize_event(event) + "\n").encode("utf-8")
 
     def _prepare_completion(self, prefix: bytes, data: bytes) -> None:
         folder = self._completion_journal.parent
@@ -321,7 +313,9 @@ class EventWriter:
                 raise EmitPreconditionError(
                     f"pending completion cannot be recovered: {exc}"
                 ) from exc
-            self._validate_batch(prefix, events)
+            # The first event recomputes its Git subject from the journal's
+            # original ledger view even if the live file has a torn suffix.
+            self._validate_batch(prefix, events, lambda: snapshot_from_prefix(prefix)[1])
             self._finish_completion(data, suffix)
             return True
 
@@ -368,18 +362,8 @@ class EventWriter:
             if (event.change_id != change or event.payload.get("source_commit") != source_commit
                     or event.payload.get("pr") != pr):
                 raise EmitPreconditionError("pending recovery event identity mismatch")
-            # Validate the original prefix even after an interrupted append. The
-            # temporary file is not a state source and never replaces the log.
-            staged_path: Path | None = None
-            try:
-                with tempfile.NamedTemporaryFile(dir=self.path.parent, prefix=".events-",
-                                                 suffix=".tmp", delete=False) as staged:
-                    staged.write(prefix)
-                    staged_path = Path(staged.name)
-                validate_recovery(staged_path, event)
-            finally:
-                if staged_path is not None:
-                    _remove_staged(staged_path)
+            # Validate the original prefix even after an interrupted append.
+            validate_recovery(self.path, event, prefix=prefix)
             if not journal_path.exists():
                 journal = {"identity": identity, "prefix_length": len(prefix),
                            "prefix_sha256": sha256(prefix).hexdigest(),

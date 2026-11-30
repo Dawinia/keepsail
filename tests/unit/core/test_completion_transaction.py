@@ -1,8 +1,10 @@
+import base64
 import json
 import os
 import subprocess
 import sys
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -152,6 +154,56 @@ def test_failed_validation_does_not_create_a_completion_journal(tmp_path: Path, 
     assert not writer._completion_journal.exists()
     with pytest.raises(EmitPreconditionError):
         writer.emit(pair()[1])
+
+
+def test_completion_recovers_a_partial_suffix_with_active_knowledge(tmp_path, monkeypatch):
+    from tests.integration.lifecycle.policy_repo import OWNER_PROCESS, PolicyRepo, v2_policy
+    from tests.unit.core.test_knowledge import policy as knowledge_policy
+
+    policy = v2_policy(plan=OWNER_PROCESS, code_review="off")
+    repo = PolicyRepo(tmp_path / "repo", policy, extra={
+        ".harness/knowledge-recognition.yaml": yaml.safe_dump(knowledge_policy()),
+    })
+    change = "delivery"
+    path = repo.harness / "events.jsonl"
+    repo.approve(change, OWNER_PROCESS, policy, start=False)
+    repo.ok("knowledge", "deliver", change, "--operation-id", "for-start",
+            "--expected-revision", sha256(path.read_bytes()).hexdigest())
+    repo.ok("implementation", "start", change)
+    (repo.root / "feature.txt").write_bytes(b"feature\n")
+    repo.commit("feature")
+    repo.record(change, ["feature.txt"])
+    repo.ok("knowledge", "deliver", change, "--operation-id", "for-completion",
+            "--expected-revision", sha256(path.read_bytes()).hexdigest())
+    before = path.read_bytes()
+
+    def interrupt_append(writer, data, suffix):
+        assert not suffix
+        with writer.path.open("ab") as log:
+            log.write(data[:17])
+            log.flush()
+            os.fsync(log.fileno())
+        raise OSError("interrupted completion append")
+
+    writer = EventWriter(path)
+    with monkeypatch.context() as context:
+        context.setattr(EventWriter, "_finish_completion", interrupt_append)
+        interrupted = repo.cli("done", change)
+    assert interrupted.exit_code != 0, interrupted.output
+    assert writer._completion_journal.exists(), (interrupted.output, interrupted.exception)
+    journal = json.loads(writer._completion_journal.read_bytes())
+    partial = path.read_bytes()
+    prefix = partial[:journal["prefix_length"]]
+    data = base64.b64decode(journal["append_base64"])
+    assert prefix.startswith(before)
+    assert partial == prefix + data[:17]
+
+    assert writer.recover_completion(change=change) is True
+    assert path.read_bytes() == prefix + data
+    assert repo.state(change).current_state == "READY_TO_MERGE"
+    assert writer.recover_completion(change=change) is False
+    assert path.read_bytes() == prefix + data
+    assert not list(path.parent.glob(".events-*.tmp"))
 
 
 @pytest.mark.parametrize("boundary", ["before", "first", "middle", "without_newline", "complete"])

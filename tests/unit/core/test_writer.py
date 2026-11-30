@@ -4,13 +4,14 @@ import subprocess
 import sys
 import textwrap
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
-from keepsail.core.events import Actor, Event
+from keepsail.core.events import Actor, Event, serialize_event
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EmitPreconditionError, EventWriter
+from keepsail.core.writer import EmitPreconditionError, EventWriter, _remove_staged
 
 
 def _make_event(change_id: str, event_type: str = "intent_declared") -> Event:
@@ -44,16 +45,14 @@ def test_writer_appends_one_event(tmp_path: Path):
 
 
 @pytest.mark.parametrize("release", [True, False])
-def test_staged_windows_sharing_lock_retries_or_preserves_prefix(tmp_path, monkeypatch, release):
-    events = tmp_path / "events.jsonl"
-    writer = EventWriter(events)
-    writer.emit(_make_event("existing"))
-    before = events.read_bytes()
+def test_journal_staging_retries_windows_sharing_lock(tmp_path, monkeypatch, release):
+    journal = tmp_path / "completion-prepared-example.tmp"
+    journal.touch()
     original = Path.unlink
     attempts = []
 
     def unlink(path, *args, **kwargs):
-        if path.name.startswith(".events-"):
+        if path == journal:
             attempts.append(path)
             if not release or len(attempts) == 1:
                 error = PermissionError("fixture Windows sharing lock")
@@ -63,15 +62,54 @@ def test_staged_windows_sharing_lock_retries_or_preserves_prefix(tmp_path, monke
 
     monkeypatch.setattr(Path, "unlink", unlink)
     if release:
-        writer.emit(_make_event("next"))
-        assert len(attempts) > 1
-        assert events.read_bytes().startswith(before)
-        assert len(events.read_text().splitlines()) == 2
+        _remove_staged(journal)
+        assert len(attempts) == 2
+        assert not journal.exists()
     else:
-        with pytest.raises(PermissionError):
-            writer.emit(_make_event("next"))
-        assert events.read_bytes() == before
-        assert list(tmp_path.glob(".events-*.tmp"))  # Retain failure evidence; no append.
+        with pytest.raises(PermissionError) as error:
+            _remove_staged(journal)
+        assert error.value.winerror == 32
+        assert len(attempts) == 4
+        assert journal.exists()
+
+
+@pytest.mark.parametrize("second_type", ["plan_ready", "implementation_started"])
+def test_writer_validates_batch_without_staging(tmp_path, monkeypatch, second_type):
+    events = tmp_path / ".harness/events.jsonl"
+    writer = EventWriter(events)
+    writer.emit(_make_event("existing"))
+    prefix = events.read_bytes()
+    batch = [_make_event("new"), _make_event("new", second_type)]
+
+    def unexpected_staging(*args, **kwargs):
+        pytest.fail("ordinary batch validation opened a temporary file")
+
+    monkeypatch.setattr("keepsail.core.writer.tempfile.NamedTemporaryFile", unexpected_staging)
+    if second_type == "plan_ready":
+        writer.emit_many(batch)
+        appended = "".join(serialize_event(event) + "\n" for event in batch).encode("utf-8")
+        assert events.read_bytes() == prefix + appended
+    else:
+        with pytest.raises(EmitPreconditionError, match="INTENT_DECLARED"):
+            writer.emit_many(batch)
+        assert events.read_bytes() == prefix
+
+
+def test_ordinary_batch_git_subject_keeps_the_live_knowledge_basis(tmp_path, monkeypatch):
+    events = tmp_path / ".harness/events.jsonl"
+    writer = EventWriter(events)
+    writer.emit(_make_event("existing"))
+    prefix = events.read_bytes()
+    git_knowledge = []
+
+    def observe_authority(path, event, *, lines, ledger_inputs):
+        assert path == events
+        assert path.read_bytes() == prefix
+        git_knowledge.append(ledger_inputs().revision if ledger_inputs is not None else None)
+
+    monkeypatch.setattr("keepsail.core.emit_validation._validate_authority", observe_authority)
+    writer.emit_many([_make_event("first"), _make_event("second")])
+    assert git_knowledge == [sha256(prefix).hexdigest(), None]
 
 
 def test_writer_appends_multiple_events(tmp_path: Path):

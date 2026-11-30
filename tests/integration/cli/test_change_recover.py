@@ -1,5 +1,6 @@
 """Historical merge recovery uses immutable Git evidence, never current authority."""
 
+import base64
 import json
 import shutil
 from copy import deepcopy
@@ -212,12 +213,22 @@ def test_old_checkout_after_policy_activation_recovers_without_disabling_gate(hi
 
 
 @pytest.mark.parametrize("mode", [
-    "partial", "unicode", "complete", "prefix-corrupt", "journal-corrupt"])
+    "partial", "partial-active-knowledge", "unicode", "complete", "prefix-corrupt",
+    "journal-corrupt"])
 def test_interrupted_append_resumes_exact_suffix(historical, monkeypatch, mode):
     import keepsail.core.writer as writer_module
 
     root, merged, _, _, _, _ = historical
     log = root / ".harness/events.jsonl"
+    if mode == "partial-active-knowledge":
+        from keepsail.core.knowledge import load_policy
+        from tests.unit.core.test_knowledge import policy
+
+        path = root / ".harness/knowledge-recognition.yaml"
+        path.write_text(yaml.safe_dump(policy()), encoding="utf-8")
+        _git(root, "add", path.relative_to(root).as_posix())
+        _git(root, "commit", "-qm", "activate target knowledge policy")
+        assert load_policy(root) is not None
     before = log.read_bytes()
     dry = recover(root, merged)
     assert dry.exit_code == 0, dry.output
@@ -251,6 +262,7 @@ def test_interrupted_append_resumes_exact_suffix(historical, monkeypatch, mode):
     assert failed.exit_code != 0
     journal = root / ".harness/.events.recovery-pending.json"
     assert journal.exists() and log.read_bytes().startswith(before)
+    full_append = base64.b64decode(json.loads(journal.read_bytes())["append_base64"])
     if mode == "unicode":
         with pytest.raises(UnicodeDecodeError):
             derive_state(log)
@@ -270,9 +282,6 @@ def test_interrupted_append_resumes_exact_suffix(historical, monkeypatch, mode):
         record["append_sha256"] = "0" * 64
         journal.write_text(json.dumps(record))
     elif mode == "complete":
-        import base64
-        record = json.loads(journal.read_text())
-        full_append = base64.b64decode(record["append_base64"])
         with log.open("ab") as stream:
             stream.write(full_append[cutoff:])
     resume_before = log.read_bytes()
@@ -283,8 +292,15 @@ def test_interrupted_append_resumes_exact_suffix(historical, monkeypatch, mode):
     else:
         assert resumed.exit_code == 0, (resumed.output, resumed.exception)
         assert log.read_bytes().startswith(resume_before)
+        assert log.read_bytes() == before + full_append
         assert derive_state(log)["historical"].current_state == "ARCHIVED"
         assert not journal.exists()
+        if mode == "partial-active-knowledge":
+            replay = recover(root, merged)
+            assert replay.exit_code == 0, (replay.output, replay.exception)
+            assert json.loads(replay.stdout)["data"]["idempotent_replay"]
+            assert log.read_bytes() == before + full_append
+            assert not list(log.parent.glob(".events-*.tmp"))
 
 
 def test_offline_replay_and_attestation_share_historical_authority(historical, monkeypatch):

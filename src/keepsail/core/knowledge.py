@@ -386,15 +386,21 @@ def validate_context_observation(
     _need(record["versions"] == expected, "observed versions differ from exact delivery")
 
 
+def _read_ledger_content(path: Path, policy: dict[str, Any] | None) -> bytes:
+    if path.exists():
+        return path.read_bytes()
+    if policy:
+        raise KnowledgeError(
+            "knowledge_corrupt: activated event ledger is missing", code="knowledge_corrupt"
+        )
+    return b""
+
+
 def load_ledger(path: Path, policy: dict[str, Any] | None, *,
                 _content: bytes | None = None) -> tuple[dict[str, Any], str]:
     """Strict new-protocol replay; unrelated historic unknown types remain visible elsewhere."""
     ledger = _empty()
-    if policy and not path.exists():
-        raise KnowledgeError(
-            "knowledge_corrupt: activated event ledger is missing", code="knowledge_corrupt"
-        )
-    content = _content if _content is not None else (path.read_bytes() if path.exists() else b"")
+    content = _content if _content is not None else _read_ledger_content(path, policy)
     if policy and content and not content.endswith(b"\n"):
         raise KnowledgeError("knowledge_corrupt: unterminated event log", code="knowledge_corrupt")
     prefix = sha256()
@@ -1206,7 +1212,7 @@ def read_inputs(root: Path, *, events_file: Path | None = None,
         ledger, revision = load_ledger(path, policy, _content=held)
         return _inputs_from_content(policy, candidate, ledger, revision, held,
                                     effective_lines=effective)
-    content = path.read_bytes() if path.exists() else b""
+    content = _read_ledger_content(path, policy)
     ledger, revision = load_ledger(path, policy, _content=content)
     # Release each full-size intermediate as soon as the next one exists, so the
     # bytes, the decoded text, the physical and the expanded lines are not all
@@ -1279,13 +1285,16 @@ def report(
 
 
 def prepare(
-    root: Path, event_type: str, request: dict[str, Any], *, events_file: Path | None = None
+    root: Path, event_type: str, request: dict[str, Any], *, events_file: Path | None = None,
+    snapshot: tuple[bytes, Sequence[str]] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     path = events_file or root / ".harness/events.jsonl"
     policy = load_policy(root)
     _need(policy is not None, "no owner-activated knowledge policy")
     assert policy is not None
-    content = path.read_bytes() if path.exists() else b""
+    content, effective_lines = (
+        snapshot if snapshot is not None else (_read_ledger_content(path, policy), None)
+    )
     ledger, revision = load_ledger(path, policy, _content=content)
     operation_type = event_type
     if event_type == TRIGGER_EVENT:
@@ -1304,7 +1313,8 @@ def prepare(
         }, True
     if request["expected_revision"] != revision:
         raise KnowledgeError("knowledge revision conflict", code="knowledge_conflict", exit_code=5)
-    inputs = _inputs_from_content(policy, None, ledger, revision, content)
+    inputs = _inputs_from_content(policy, None, ledger, revision, content,
+                                  effective_lines=effective_lines)
     if operation_type == "knowledge_delivered":
         view = report(root, request["change_id"], inputs=inputs)
         expected = {
@@ -1458,10 +1468,12 @@ def validate_event(events_file: Path, event: Event, *,
             )
         request = event.payload.get("request", {})
         _need(event.change_id == request.get("change_id"), "knowledge governing Change mismatch")
-        payload, replay = prepare(root, event.type, request, events_file=events_file)
+        payload, replay = prepare(root, event.type, request, events_file=events_file,
+                                  snapshot=snapshot)
         _need(not replay and payload == event.payload, "duplicate or corrupted knowledge event")
     elif event.type in PREREQUISITES:
-        held = inputs_factory() if inputs_factory is not None else None
+        held = (inputs_factory() if inputs_factory is not None else
+                read_inputs(root, events_file=events_file, snapshot=snapshot))
         view = report(root, event.change_id, events_file=events_file, inputs=held)
         if view["coverage"] == "not_recorded":
             return
@@ -1489,12 +1501,11 @@ def validate_event(events_file: Path, event: Event, *,
                     b for b in blocking if b.removeprefix("unresolved impact: ") not in running
                 ]
             _need(not blocking, "; ".join(blocking))
-            ledger, _ = load_ledger(events_file, load_policy(root))
             supplied = any(
                 d["change_id"] == event.change_id
                 and d["basis_digest"] == view["basis_digest"]
                 and d["constraints"] == view["constraints"]
-                for d in ledger["deliveries"].values()
+                for d in held.ledger["deliveries"].values()
             )
             _need(supplied, "current constraints require an exact retained delivery")
 
