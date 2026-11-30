@@ -84,6 +84,7 @@ EXTENSION_EVENT_TYPES: frozenset[str] = KNOWLEDGE_EVENT_TYPES | frozenset(
         "policy_authorization_imported",
         "policy_change_accepted",
         "knowledge_checkpointed",
+        "knowledge_baseline_seeded",
         "historical_change_recovered",
     }
 )

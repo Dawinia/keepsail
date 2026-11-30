@@ -662,7 +662,9 @@ def is_new_contract_event(events_file: Path, event: Event, *,
 
     payload = event.payload or {}
     from keepsail.core.events import KNOWLEDGE_EVENT_TYPES
-    if event.type in KNOWLEDGE_EVENT_TYPES or event.type == "knowledge_checkpointed":
+    if event.type in KNOWLEDGE_EVENT_TYPES or event.type in {
+        "knowledge_checkpointed", "knowledge_baseline_seeded",
+    }:
         return True
     if event.type in {"policy_authorization_imported", "policy_change_accepted"}:
         return True

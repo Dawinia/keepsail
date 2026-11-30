@@ -80,6 +80,7 @@ These events are legal but leave the state unchanged (informational sensor signa
 - `gate_bypass_disclosed`
 - `gate_bypassed`
 - `implementation_recorded`
+- `knowledge_baseline_seeded`
 - `knowledge_checkpointed`
 - `knowledge_delivered`
 - `knowledge_imported`

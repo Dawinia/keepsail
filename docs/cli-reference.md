@@ -842,6 +842,25 @@ keepsail knowledge record [OPTIONS]
 - `4` trusted Git lookup failed
 - `5` concurrent revision or operation identity conflict
 
+## keepsail knowledge seed
+
+Add the trusted base's retained knowledge facts this ledger lacks (a fresh worktree).
+
+```
+keepsail knowledge seed [OPTIONS] CHANGE
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `CHANGE` | text | *required* |  |
+| `--operation-id` | text | *required* |  |
+| `--expected-revision` | text | *required* |  |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
 ## keepsail knowledge show
 
 Read current and historical knowledge, original evidence and operation revision.

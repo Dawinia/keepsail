@@ -31,6 +31,7 @@ FACT = "retained-knowledge-operation/v2"
 ACQUISITION = "retained-acquisition/v2"
 SOURCE = "retained-evidence-source/v1"
 BRIDGE = "legacy-bootstrap-operation/v1"
+SEED_SCHEMA = "knowledge-baseline-seed/v1"
 HOST_LOCATORS = frozenset({"thread_id", "session_id", "root_turn_id", "tool_use_id",
                            "question_call_id"})
 BaselineResult = tuple[list[dict[str, Any]], list[dict[str, str]]]
@@ -398,6 +399,91 @@ def decode_delta(facts: list[dict[str, Any]], contexts: dict[str, Any]) -> list[
     return decoded
 
 
+def _verified(state: Any) -> str | None:
+    return (state.current_code_subject or {}).get("subject_id") if (
+        state.current_state == "READY_TO_MERGE"
+        and (state.current_verification or {}).get("outcome") == "passed"
+    ) else None
+
+
+def replay_seed(ledger: dict[str, Any], change: str, request: dict[str, Any],
+                policy: dict[str, Any]) -> dict[str, Any]:
+    """Apply one seed's retained facts to a live ledger at the seed's position.
+
+    The facts keep their source identities and claim no log prefix; the seed
+    event itself is the prefix-bound operation. No Git object is read here.
+    """
+    _need(set(request) == {"schema_version", "operation_id", "expected_revision", "change_id",
+                           "baseline", "facts"}
+          and request["schema_version"] == SEED_SCHEMA, "unsupported knowledge baseline seed")
+    _need(request["change_id"] == change, "knowledge governing Change mismatch")
+    op = request["operation_id"]
+    _need(isinstance(op, str) and bool(op.strip()), "operation needs operation_id")
+    _need(op not in ledger["operations"] and op not in ledger["seeds"], "duplicate operation event")
+    binding = request["baseline"]
+    _need(isinstance(binding, dict) and set(binding) == {"commit", "checkpoints"},
+          "invalid seed baseline binding")
+    facts = request["facts"]
+    _need(isinstance(facts, list) and bool(facts), "knowledge baseline seed needs facts")
+    known = ({raw["event_id"] for raw in ledger["events"]}
+             | {f["source_event_id"] for f in ledger["seeded_facts"]})
+    for fact in facts:
+        _need(isinstance(fact, dict) and fact.get("source_event_id") not in known,
+              "duplicate retained source event")
+        known.add(fact["source_event_id"])
+        _replay_fact(ledger, fact, policy)
+    ledger["seeded_facts"].extend(deepcopy(facts))
+    result = {"operation_id": op, "seeded": len(facts), "facts_digest": digest_record(facts)}
+    ledger["seeds"][op] = {"request": {k: v for k, v in request.items() if k != "facts"},
+                           "result": result}
+    return deepcopy(result)
+
+
+def seed_payload(root: Path, change: str, inputs: Any, base: str, *,
+                 operation_id: Any, expected_revision: Any) -> dict[str, Any] | None:
+    """The exact seed for the trusted base, or None when nothing is missing.
+
+    Git supplies the facts; the live ledger only decides which are missing. A
+    present fact must be identical, and the seeded live order must yield the
+    same normative views as the baseline-first replay used by make_checkpoint.
+    """
+    from keepsail.core.knowledge import KnowledgeError, _context
+
+    policy = inputs.policy
+    _need(policy is not None, "no activated knowledge policy")
+    _need(change in inputs.states, "unknown governing Change")
+    _need(isinstance(operation_id, str) and bool(operation_id.strip()),
+          "operation needs operation_id")
+    if expected_revision != inputs.revision:
+        raise KnowledgeError("knowledge revision conflict", code="knowledge_conflict",
+                             exit_code=5)
+    previous, refs = baseline(root, base, policy)
+    indexed = {f["source_event_id"]: f for f in previous}
+    native = compact_facts(inputs.ledger["events"])
+    seeded = inputs.ledger["seeded_facts"]
+    present = {f["source_event_id"]: f for f in native + seeded}
+    _need(all(present[i] == f for i, f in indexed.items() if i in present),
+          "live knowledge changes trusted baseline facts")
+    _need(all(indexed.get(f["source_event_id"]) == f for f in seeded),
+          "seeded knowledge is not in the trusted base")
+    missing = [f for f in previous if f["source_event_id"] not in present]
+    if not missing:
+        return None
+    request = {"schema_version": SEED_SCHEMA, "operation_id": operation_id,
+               "expected_revision": expected_revision, "change_id": change,
+               "baseline": {"commit": base, "checkpoints": refs}, "facts": missing}
+    trial = deepcopy(inputs.ledger)
+    result = replay_seed(trial, change, request, policy)
+    rebuilt = replay_facts(previous + [f for f in native if f["source_event_id"] not in indexed],
+                           policy)
+    for identifier, state in inputs.states.items():
+        context, verified = _context(state), _verified(state)
+        _need(view_digest(_view(trial, policy, identifier, context, verified))
+              == view_digest(_view(rebuilt, policy, identifier, context, verified)),
+              f"seeding would make live knowledge of {identifier} differ from the trusted base")
+    return {"policy_digest": policy["policy_digest"], "request": request, "result": result}
+
+
 def make_checkpoint(root: Path, change: str, inputs: Any, base: str) -> dict[str, Any]:
     from keepsail.core.knowledge import report
 
@@ -405,19 +491,22 @@ def make_checkpoint(root: Path, change: str, inputs: Any, base: str) -> dict[str
     _need(policy is not None, "no activated knowledge policy")
     previous, refs = baseline(root, base, policy)
     indexed = {f["source_event_id"]: f for f in previous}
-    current = compact_facts(inputs.ledger["events"])
-    current_by_id = {f["source_event_id"]: f for f in current}
+    native = compact_facts(inputs.ledger["events"])
+    seeded = inputs.ledger.get("seeded_facts", [])
+    current_by_id = {f["source_event_id"]: f for f in native + seeded}
+    _need(len(current_by_id) == len(native) + len(seeded), "duplicate retained source event")
     _need(all(current_by_id.get(identifier) == fact for identifier, fact in indexed.items()),
-          "live knowledge omits or changes trusted baseline facts")
-    delta = [fact for fact in current if fact["source_event_id"] not in indexed]
+          "live knowledge omits or changes trusted baseline facts; run "
+          f"`keepsail knowledge seed {change}` to add the trusted base's retained facts")
+    # A seeded fact is a copy of trusted history, never new evidence of this export.
+    _need(all(indexed.get(f["source_event_id"]) == f for f in seeded),
+          "seeded knowledge is not in the trusted base")
+    delta = [fact for fact in native if fact["source_event_id"] not in indexed]
     replayed = replay_facts(previous + delta, policy)
     state = inputs.states[change]
     from keepsail.core.knowledge import _context
     expected = report(root, change, inputs=inputs)
-    verified = (state.current_code_subject or {}).get("subject_id") if (
-        state.current_state == "READY_TO_MERGE"
-        and (state.current_verification or {}).get("outcome") == "passed"
-    ) else None
+    verified = _verified(state)
     rebuilt = _view(replayed, policy, change, _context(state), verified)
     _need(view_digest(rebuilt) == view_digest(expected),
           "derived knowledge changed normative facts")
@@ -444,6 +533,8 @@ def legacy_bootstrap_checkpoint(root: Path, change: str, inputs: Any, base: str)
 
     policy = inputs.policy
     _need(policy is not None, "bootstrap requires the existing trusted knowledge policy")
+    _need(not inputs.ledger.get("seeded_facts"),
+          "legacy bootstrap cannot represent seeded baseline facts")
     expected = report(root, change, inputs=inputs)
     _need(not expected["constraints"] and not expected["impacts"],
           "legacy bootstrap requires an exact empty finite set without impacts")

@@ -40,6 +40,9 @@ CODEX_RETURN_TRANSPORT = "powershell-exit/v1"
 CLAUDE_RETURN_TRANSPORT = "claude-bash-output/v1"
 TRIGGER_EVENT = "knowledge_operation_v2"
 TRIGGER_READER = "knowledge-trigger/v2"
+# One prefix-bound event that adds a trusted Git base's retained facts to a
+# ledger lacking them (a fresh worktree). Not a knowledge operation type.
+SEED_EVENT = "knowledge_baseline_seeded"
 POLICY_PATH = ".harness/knowledge-recognition.yaml"
 EVENT_TYPES = KNOWLEDGE_EVENT_TYPES
 PREREQUISITES = frozenset(
@@ -326,6 +329,8 @@ def _empty() -> dict[str, Any]:
         "legacy_proofs": {},
         "operations": {},
         "events": [],
+        "seeded_facts": [],
+        "seeds": {},
     }
 
 
@@ -418,6 +423,9 @@ def load_ledger(path: Path, policy: dict[str, Any] | None, *,
                     f"knowledge_corrupt: event {number}: {exc}", code="knowledge_corrupt"
                 ) from exc
             continue
+        if event.type == SEED_EVENT:
+            _replay_seed_event(ledger, event, policy, prior_revision)
+            continue
         if event.type.startswith("knowledge_") and event.type not in EVENT_TYPES:
             _need(event.type == "knowledge_checkpointed", "unsupported knowledge event protocol")
         if event.type not in EVENT_TYPES:
@@ -439,6 +447,28 @@ def load_ledger(path: Path, policy: dict[str, Any] | None, *,
         _need(result == event.payload.get("result"), "knowledge event result was corrupted")
         ledger["events"].append(raw)
     return ledger, sha256(content).hexdigest()
+
+
+def _replay_seed_event(ledger: dict[str, Any], event: Event, policy: dict[str, Any] | None,
+                       prior_revision: str) -> None:
+    """Replay retained baseline facts at the seed event's own prefix position."""
+    from keepsail.core.knowledge_checkpoint import replay_seed
+
+    _need(policy is not None, "knowledge events exist but activation policy is missing")
+    assert policy is not None
+    _need(event.payload.get("policy_digest") == policy["policy_digest"],
+          "knowledge event policy mismatch")
+    request = event.payload.get("request")
+    _need(isinstance(request, dict) and request.get("expected_revision") == prior_revision,
+          "knowledge_corrupt: operation was not bound to its log prefix")
+    assert isinstance(request, dict)
+    try:
+        result = replay_seed(ledger, event.change_id, request, policy)
+    except KnowledgeError as exc:
+        raise KnowledgeError(f"knowledge_corrupt: baseline seed: {exc}",
+                             code="knowledge_corrupt") from exc
+    _need(result == event.payload.get("result"),
+          "knowledge_corrupt: baseline seed result was corrupted")
 
 
 def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -1438,6 +1468,18 @@ def validate_event(events_file: Path, event: Event, *,
             blocking = expected["view"]["blocking_reasons"]
         _need(event.payload == expected, "knowledge checkpoint does not match the recorded facts")
         _need(not blocking, "unresolved knowledge obligations")
+    elif event.type == SEED_EVENT:
+        from keepsail.core.knowledge_checkpoint import seed_payload
+
+        inputs = read_inputs(root, events_file=events_file, snapshot=snapshot)
+        request = event.payload.get("request")
+        _need(isinstance(request, dict), "knowledge baseline seed lacks its request")
+        assert isinstance(request, dict)
+        seed = seed_payload(root, event.change_id, inputs, resolve_contract_base(root),
+                            operation_id=request.get("operation_id"),
+                            expected_revision=request.get("expected_revision"))
+        _need(seed is not None and event.payload == seed,
+              "knowledge baseline seed does not match the trusted base")
     elif event.type in EVENT_TYPES:
         _need((event.framework_state or {}).get("schema_version")
               != "legacy-bootstrap-operation/v1", "derived bootstrap operations are export-only")
@@ -1512,6 +1554,7 @@ def checkpoint(root: Path, change: str, *, events_file: Path | None = None,
     else:
         ledger, revision = load_ledger(path, policy)
         view = report(root, change, events_file=path)
+    _need(not ledger["seeded_facts"], "v1 checkpoint cannot represent seeded baseline facts")
     record = {
         "schema_version": "knowledge-checkpoint/v1",
         "policy": policy,

@@ -205,6 +205,38 @@ No recognition policy or issuer is activated by these format versions. Historica
 merged-Change recovery v1 still rejects unsupported knowledge-bearing recovery;
 the v2 export is an offline verification format, not an implicit live-ledger import.
 
+### Seeding a fresh worktree ledger
+
+The event ledger is gitignored and per checkout. A new `git worktree` starts
+without the knowledge facts that the trusted base's committed checkpoints
+retain, so its live view (delivery, `check`, the code subject's knowledge basis)
+would not evaluate knowledge the base already recognizes, and attest write
+reports that live knowledge omits trusted baseline facts. Copying another
+checkout's raw events does not help: each native operation is bound to the byte
+prefix of the ledger it was written to.
+
+`keepsail knowledge seed <change> --operation-id <id> --expected-revision <rev>`
+is the explicit import. It resolves the same trusted base as attest write and
+attest verify, reads that base's checkpoint closure from local Git, and appends
+one `knowledge_baseline_seeded` event carrying only the retained facts the
+ledger lacks. A present fact must be identical, and the seeded ledger must give
+the same normative views as the baseline-first replay used by the export;
+otherwise nothing is written. The writer recomputes the payload from Git before
+appending. The seed event is itself bound to its log prefix; the retained facts
+inside it keep their source identities and claim no prefix. When nothing is
+missing (the long-lived main checkout) no event is written. Run it again after
+the base advances to add only the new facts; the main checkout uses it the same
+way for Changes merged from other worktrees.
+
+Seed before delivering in a new worktree. The export never carries seeded facts
+as new delta and rejects a seeded fact that is not in the current trusted base.
+Attestations do not include the seed event, and the merge gate still validates
+only committed Git evidence. A Change that delivered before seeding has a
+delivery and code subject computed from the incomplete view: reopen the
+implementation, deliver again, run `done` to freeze a new code subject, obtain
+the recognized code review for it, then attest. The v1 checkpoint and the legacy
+bootstrap cannot represent seeded facts and reject a seeded ledger.
+
 ## Correction and impact handling
 
 New CLI import/record operations retain a `knowledge_operation_v2` event envelope

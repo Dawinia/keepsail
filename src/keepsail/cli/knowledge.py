@@ -16,6 +16,7 @@ from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
 from keepsail.core.knowledge import (
     PROTOCOL,
+    SEED_EVENT,
     TRIGGER_EVENT,
     KnowledgeError,
     _inputs_from_content,
@@ -230,6 +231,67 @@ def deliver_knowledge(root: Path, change: str, operation_id: str,
     result["missing_observations"] = ["recipient-acquisition", "understanding", "compliance"]
     result["limits"] = ["explicit-rules-only", "single-repository"]
     return result
+
+
+@knowledge_group.command("seed")
+@click.argument("change")
+@click.option("--operation-id", required=True)
+@click.option("--expected-revision", required=True)
+@click.pass_context
+def seed(ctx: click.Context, change: str, operation_id: str, expected_revision: str) -> None:
+    """Add the trusted base's retained knowledge facts this ledger lacks (a fresh worktree)."""
+
+    _run(ctx, "knowledge seed", lambda root: seed_knowledge(
+        root, change, operation_id, expected_revision,
+    ))
+
+
+def seed_knowledge(root: Path, change: str, operation_id: str,
+                   expected_revision: str) -> dict[str, Any]:
+    """Append one Git-validated seed event, or nothing when no fact is missing."""
+    from keepsail.core.approval import resolve_contract_base
+    from keepsail.core.knowledge_checkpoint import seed_payload
+
+    policy = load_policy(root)
+    if policy is None:
+        raise KnowledgeError("no owner-activated knowledge policy", exit_code=3)
+    path = events_path(root)
+    content = path.read_bytes() if path.exists() else b""
+    ledger, revision = load_ledger(path, policy, _content=content)
+    prior = ledger["seeds"].get(operation_id)
+    if prior:
+        request = prior["request"]
+        if request["change_id"] != change or request["expected_revision"] != expected_revision:
+            raise KnowledgeError("operation ID reused for a different seed", exit_code=5)
+        return {**prior["result"], "baseline": request["baseline"],
+                "idempotent_replay": True, "revision": revision}
+    base = resolve_contract_base(root)
+    inputs = _inputs_from_content(policy, None, ledger, revision, content)
+    payload = seed_payload(root, change, inputs, base, operation_id=operation_id,
+                           expected_revision=expected_revision)
+    if payload is None:
+        return {"operation_id": operation_id, "seeded": 0, "baseline": {"commit": base},
+                "idempotent_replay": False, "revision": revision}
+    event = Event(
+        event_id=new_event_id(),
+        type=SEED_EVENT,
+        change_id=change,
+        timestamp=utc_now_iso(),
+        actor=Actor(type="agent", identifier="knowledge-cli"),
+        framework="plain",
+        payload=payload,
+    )
+    try:
+        EventWriter(path).emit(event)
+    except EmitPreconditionError as exc:
+        if load_ledger(path, policy)[1] != expected_revision:
+            raise KnowledgeError(
+                "knowledge revision conflict", code="knowledge_conflict", exit_code=5
+            ) from exc
+        raise
+    refresh_state_after_emit(root)
+    return {**payload["result"], "baseline": payload["request"]["baseline"],
+            "idempotent_replay": False, "revision": load_ledger(path, policy)[1]}
 
 
 @knowledge_group.command("show")
