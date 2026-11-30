@@ -227,13 +227,109 @@ def test_reseed_after_the_base_advances_adds_only_new_facts(trusted):
                 "--expected-revision", trusted.revision())
     trusted.cli("implementation", "start", "change-c")
     attest_on_main(trusted, "change-c", "Fixture constraint for change-c")
-    added = seed(wt, "change-b", "seed-2")
+    revision = wt.revision()
+    added = wt.cli("knowledge", "seed", "change-b", "--operation-id", "seed-2",
+                   "--expected-revision", revision)["data"]
     assert added["seeded"] == 4  # change-c's initial delivery, proposal, recognition, delivery
-    assert seed(wt, "change-b", "seed-3")["seeded"] == 0
-    # Replaying the same operation ID is idempotent.
-    again = wt.cli("knowledge", "seed", "change-b", "--operation-id", "seed-2",
-                   "--expected-revision", "unused", code=5)
-    assert again == {} or "different seed" in json.dumps(again)
+    # The same operation ID and revision replay the recorded result without a new event.
+    log = wt.root / ".harness/events.jsonl"
+    before = log.read_bytes()
+    replay = wt.cli("knowledge", "seed", "change-b", "--operation-id", "seed-2",
+                    "--expected-revision", revision)["data"]
+    assert replay["idempotent_replay"] is True and replay["seeded"] == 4
+    assert replay["baseline"] == added["baseline"] and log.read_bytes() == before
+    nothing = seed(wt, "change-b", "seed-3")
+    assert nothing["seeded"] == 0 and set(nothing["baseline"]) == {"commit", "checkpoints"}
+    # Reusing the ID for another revision is a conflict.
+    wt.cli("knowledge", "seed", "change-b", "--operation-id", "seed-2",
+           "--expected-revision", "unused", code=5)
+
+
+def test_terminal_governing_change_cannot_seed(trusted):
+    wt = worktree(trusted, "wt")
+    start(wt, "change-z")
+    wt.cli("change", "abandon", "change-z")
+    log = wt.root / ".harness/events.jsonl"
+    before = log.read_bytes()
+    refused = wt.cli("knowledge", "seed", "change-z", "--operation-id", "seed-z",
+                     "--expected-revision", wt.revision(), code=2)
+    assert "active governing Change" in json.dumps(refused)
+    assert log.read_bytes() == before
+
+
+def test_main_checkout_seeds_facts_merged_from_a_worktree(trusted):
+    wt = worktree(trusted, "wt")
+    start(wt, "change-b")
+    seed(wt, "change-b", "seed-1")
+    plan(wt, "change-b")
+    deliver(wt, "change-b", "delivery-b")
+    wt.cli("implementation", "start", "change-b")
+    implement(wt, "change-b", "change-b work\n")
+    deliver(wt, "change-b", "delivery-b-2")
+    finish(wt, "change-b", "code-b")
+    retained = attest_and_verify(wt, "change-b")
+    git(trusted.root, "branch", "-f", "main", "wt")  # the worktree's delivery merges
+    with pytest.raises(KnowledgeError, match="knowledge seed change-a"):
+        write_attestation(trusted.root / ".harness/events.jsonl",
+                          trusted.root / ".harness/attestations", "change-a")
+    added = seed(trusted, "change-a", "seed-main")
+    assert added["seeded"] == len(retained["knowledge_checkpoint"]["delta"])
+    write_attestation(trusted.root / ".harness/events.jsonl",
+                      trusted.root / ".harness/attestations", "change-a")
+
+
+def rewrap_as_v3(w: Workspace, slug: str) -> None:
+    """Replace a committed v2 attestation by a v3 envelope around the same snapshot."""
+    from keepsail.core.approval import digest_record
+    from keepsail.core.attestation_v3 import make_v3
+
+    v2 = w.root / ".harness/attestations/v2" / (slug + ".jsonl")
+    snapshot = json.loads(v2.read_text(encoding="utf-8"))
+    digest = digest_record({"fixture": slug})
+    record = make_v3(change_id=slug, trusted_base=git(w.root, "rev-parse", "HEAD~1").strip(),
+                     policy_digest=digest,
+                     recognition_basis={"plan": {"mode": "current", "policy_digest": digest},
+                                        "code": None},
+                     authorization=None, snapshot=snapshot)
+    v3 = w.root / ".harness/attestations/v3" / (slug + ".jsonl")
+    v3.parent.mkdir(parents=True, exist_ok=True)
+    v3.write_text(json.dumps(record) + "\n", encoding="utf-8", newline="")
+    git(w.root, "rm", "-q", str(v2.relative_to(w.root)))
+    git(w.root, "add", str(v3.relative_to(w.root)))
+    git(w.root, "commit", "-qm", "retain " + slug + " as v3")
+    git(w.root, "branch", "-f", "main", "HEAD")
+
+
+def test_v3_snapshot_checkpoints_are_part_of_the_trusted_closure(trusted):
+    rewrap_as_v3(trusted, "change-a")
+    wt = worktree(trusted, "wt")
+    start(wt, "change-b")
+    assert seed(wt, "change-b", "seed-1")["seeded"] == 4
+    plan(wt, "change-b")
+    deliver(wt, "change-b", "delivery-b")
+    wt.cli("implementation", "start", "change-b")
+    implement(wt, "change-b", "change-b work\n")
+    deliver(wt, "change-b", "delivery-b-2")
+    finish(wt, "change-b", "code-b")
+    native = change_b_ids(wt)
+    retained = attest_and_verify(wt, "change-b")
+    checkpoint = retained["knowledge_checkpoint"]
+    assert [r["path"] for r in checkpoint["baseline"]["checkpoints"]] == [
+        ".harness/attestations/v3/change-a.jsonl"]
+    assert {f["source_event_id"] for f in checkpoint["delta"]} <= native
+    # A changed v3 snapshot is refused by the closure reader.
+    v3 = trusted.root / ".harness/attestations/v3/change-a.jsonl"
+    record = json.loads(v3.read_text(encoding="utf-8"))
+    record["snapshot"]["expected_state"] = "ARCHIVED"
+    v3.write_text(json.dumps(record) + "\n", encoding="utf-8", newline="")
+    git(trusted.root, "commit", "-qam", "change v3 snapshot")
+    base = git(trusted.root, "rev-parse", "HEAD").strip()
+    from keepsail.core.approval import ApprovalError
+    fresh = worktree(trusted, "fresh")
+    start(fresh, "change-c")
+    with pytest.raises(ApprovalError, match="digest"):
+        seed_payload(fresh.root, "change-c", read_inputs(fresh.root), base,
+                     operation_id="seed-c", expected_revision=fresh.revision())
 
 
 def test_seed_rejects_changed_history_tampering_and_a_forged_payload(trusted):
@@ -250,8 +346,8 @@ def test_seed_rejects_changed_history_tampering_and_a_forged_payload(trusted):
     log = wt.root / ".harness/events.jsonl"
     prefix = log.read_bytes()
     revision = wt.revision()
-    good = seed_payload(wt.root, "change-b", read_inputs(wt.root), base,
-                        operation_id="seed-1", expected_revision=revision)
+    good, _ = seed_payload(wt.root, "change-b", read_inputs(wt.root), base,
+                           operation_id="seed-1", expected_revision=revision)
     assert good is not None
     # The writer recomputes the seed from Git; a payload omitting a fact is refused.
     forged = deepcopy(good)

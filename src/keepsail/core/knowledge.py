@@ -1475,9 +1475,9 @@ def validate_event(events_file: Path, event: Event, *,
         request = event.payload.get("request")
         _need(isinstance(request, dict), "knowledge baseline seed lacks its request")
         assert isinstance(request, dict)
-        seed = seed_payload(root, event.change_id, inputs, resolve_contract_base(root),
-                            operation_id=request.get("operation_id"),
-                            expected_revision=request.get("expected_revision"))
+        seed, _ = seed_payload(root, event.change_id, inputs, resolve_contract_base(root),
+                               operation_id=request.get("operation_id"),
+                               expected_revision=request.get("expected_revision"))
         _need(seed is not None and event.payload == seed,
               "knowledge baseline seed does not match the trusted base")
     elif event.type in EVENT_TYPES:

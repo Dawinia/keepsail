@@ -216,8 +216,11 @@ checkout's raw events does not help: each native operation is bound to the byte
 prefix of the ledger it was written to.
 
 `keepsail knowledge seed <change> --operation-id <id> --expected-revision <rev>`
-is the explicit import. It resolves the same trusted base as attest write and
-attest verify, reads that base's checkpoint closure from local Git, and appends
+is the explicit import. `<change>` is the active Change this checkout delivers
+and attests; a terminal (archived or abandoned) Change cannot govern a seed. The
+command resolves the same trusted base as attest write and attest verify, reads
+that base's checkpoint closure from local Git (committed v1/v2 checkpoints and the
+snapshot checkpoints of v3 attestations, each validated first), and appends
 one `knowledge_baseline_seeded` event carrying only the retained facts the
 ledger lacks. A present fact must be identical, and the seeded ledger must give
 the same normative views as the baseline-first replay used by the export;
@@ -225,8 +228,8 @@ otherwise nothing is written. The writer recomputes the payload from Git before
 appending. The seed event is itself bound to its log prefix; the retained facts
 inside it keep their source identities and claim no prefix. When nothing is
 missing (the long-lived main checkout) no event is written. Run it again after
-the base advances to add only the new facts; the main checkout uses it the same
-way for Changes merged from other worktrees.
+the base advances to add only the new facts. The main checkout does the same,
+under its own active Change, after Changes delivered from other worktrees merge.
 
 Seed before delivering in a new worktree. The export never carries seeded facts
 as new delta and rejects a seeded fact that is not in the current trusted base.
@@ -235,7 +238,8 @@ only committed Git evidence. A Change that delivered before seeding has a
 delivery and code subject computed from the incomplete view: reopen the
 implementation, deliver again, run `done` to freeze a new code subject, obtain
 the recognized code review for it, then attest. The v1 checkpoint and the legacy
-bootstrap cannot represent seeded facts and reject a seeded ledger.
+bootstrap cannot represent seeded facts and reject a seeded ledger; the legacy
+bootstrap also rejects a base whose closure contains v2 or v3 checkpoints.
 
 ## Correction and impact handling
 

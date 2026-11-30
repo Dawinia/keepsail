@@ -267,10 +267,10 @@ def seed_knowledge(root: Path, change: str, operation_id: str,
                 "idempotent_replay": True, "revision": revision}
     base = resolve_contract_base(root)
     inputs = _inputs_from_content(policy, None, ledger, revision, content)
-    payload = seed_payload(root, change, inputs, base, operation_id=operation_id,
-                           expected_revision=expected_revision)
+    payload, binding = seed_payload(root, change, inputs, base, operation_id=operation_id,
+                                    expected_revision=expected_revision)
     if payload is None:
-        return {"operation_id": operation_id, "seeded": 0, "baseline": {"commit": base},
+        return {"operation_id": operation_id, "seeded": 0, "baseline": binding,
                 "idempotent_replay": False, "revision": revision}
     event = Event(
         event_id=new_event_id(),

@@ -858,8 +858,12 @@ keepsail knowledge seed [OPTIONS] CHANGE
 
 **Exit codes:**
 
-- `0` success
-- `1` generic error
+- `0` success (a retained reject conclusion does not grant authority)
+- `1` I/O or internal error
+- `2` malformed/unrecognized evidence, corrupt knowledge, or unmet obligation
+- `3` missing or invalid activated configuration
+- `4` trusted Git lookup failed
+- `5` concurrent revision or operation identity conflict
 
 ## keepsail knowledge show
 

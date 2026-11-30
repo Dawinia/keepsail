@@ -300,7 +300,7 @@ _EXIT_CODES: dict[str, list[str]] = {
     ],
 }
 
-for _knowledge_command in ("propose", "import", "deliver", "record", "show", "check"):
+for _knowledge_command in ("propose", "import", "deliver", "record", "show", "check", "seed"):
     _EXIT_CODES[f"knowledge {_knowledge_command}"] = [
         "`0` success (a retained reject conclusion does not grant authority)",
         "`1` I/O or internal error",

@@ -25,6 +25,7 @@ from keepsail.core.knowledge import (
     _unique_pairs,
     _view,
 )
+from keepsail.core.state import TERMINAL_STATES
 
 SCHEMA = "knowledge-checkpoint/v2"
 FACT = "retained-knowledge-operation/v2"
@@ -273,6 +274,16 @@ def _checkpoints(text: str) -> list[dict[str, Any]]:
             from keepsail.core.attestation_format import expand_attestation
             expand_attestation(raw)
             result.append(raw["knowledge_checkpoint"])
+        elif raw.get("schema_version") == "attestation/v3":
+            # A committed v3 envelope retains its v2 snapshot's checkpoint; it is
+            # trusted history like any other committed checkpoint.
+            from keepsail.core.attestation_format import expand_attestation
+            from keepsail.core.attestation_v3 import validate_v3
+            validate_v3(raw)
+            expand_attestation(raw["snapshot"], for_v3=True)
+            retained = raw["snapshot"]["knowledge_checkpoint"]
+            if retained.get("schema_version") != "knowledge-inactive/v1":
+                result.append(retained)
         elif raw.get("type") == "knowledge_checkpointed":
             result.append(raw["payload"])
     return result
@@ -440,8 +451,9 @@ def replay_seed(ledger: dict[str, Any], change: str, request: dict[str, Any],
 
 
 def seed_payload(root: Path, change: str, inputs: Any, base: str, *,
-                 operation_id: Any, expected_revision: Any) -> dict[str, Any] | None:
-    """The exact seed for the trusted base, or None when nothing is missing.
+                 operation_id: Any, expected_revision: Any,
+                 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """The exact seed for the trusted base (None when nothing is missing) and its binding.
 
     Git supplies the facts; the live ledger only decides which are missing. A
     present fact must be identical, and the seeded live order must yield the
@@ -452,6 +464,9 @@ def seed_payload(root: Path, change: str, inputs: Any, base: str, *,
     policy = inputs.policy
     _need(policy is not None, "no activated knowledge policy")
     _need(change in inputs.states, "unknown governing Change")
+    # The seed serves the Change about to deliver in this checkout.
+    _need(inputs.states[change].current_state not in TERMINAL_STATES,
+          "knowledge seed needs an active governing Change (the one this checkout delivers)")
     _need(isinstance(operation_id, str) and bool(operation_id.strip()),
           "operation needs operation_id")
     if expected_revision != inputs.revision:
@@ -467,11 +482,12 @@ def seed_payload(root: Path, change: str, inputs: Any, base: str, *,
     _need(all(indexed.get(f["source_event_id"]) == f for f in seeded),
           "seeded knowledge is not in the trusted base")
     missing = [f for f in previous if f["source_event_id"] not in present]
+    binding = {"commit": base, "checkpoints": refs}
     if not missing:
-        return None
+        return None, binding
     request = {"schema_version": SEED_SCHEMA, "operation_id": operation_id,
                "expected_revision": expected_revision, "change_id": change,
-               "baseline": {"commit": base, "checkpoints": refs}, "facts": missing}
+               "baseline": binding, "facts": missing}
     trial = deepcopy(inputs.ledger)
     result = replay_seed(trial, change, request, policy)
     rebuilt = replay_facts(previous + [f for f in native if f["source_event_id"] not in indexed],
@@ -481,7 +497,7 @@ def seed_payload(root: Path, change: str, inputs: Any, base: str, *,
         _need(view_digest(_view(trial, policy, identifier, context, verified))
               == view_digest(_view(rebuilt, policy, identifier, context, verified)),
               f"seeding would make live knowledge of {identifier} differ from the trusted base")
-    return {"policy_digest": policy["policy_digest"], "request": request, "result": result}
+    return {"policy_digest": policy["policy_digest"], "request": request, "result": result}, binding
 
 
 def make_checkpoint(root: Path, change: str, inputs: Any, base: str) -> dict[str, Any]:
