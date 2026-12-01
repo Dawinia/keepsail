@@ -5,12 +5,13 @@ ratified_by: keepsail-product-owner
 ratified_at: '2026-12-01T09:40:30.197132Z'
 supersedes: d-pitfall-is-proposed-decision
 ratified_text_hash: sha256:bdddf2753dfdaf8cf0cc9ef25fe59b8227a1fdcba4c7bc910d534061b78060c7
-last_reconciled_by: dawinialo@163.com
-last_reconciled_at: '2026-10-23T14:05:09.130140Z'
+last_reconciled_by: agent:claude-code
+last_reconciled_at: '2026-12-01T12:11:39.614684Z'
 last_reconcile_kind: self
-last_reconcile_justification: 'Read ratified set comprehension: still excludes proposed;
-  sentinel remains on that comprehension. Filing and dangling-anchor behavior unchanged;
-  no parallel pitfall records introduced.'
+last_reconcile_justification: decision_check.py still builds the ratified set from
+  status == ratified only, so a proposed record stays absent from every verdict and
+  free to file; the sentinel still sits on that comprehension. The other changes are
+  the anchor keyword and the configured records directory.
 authority: constraint
 applies_to:
   global: true
@@ -31,7 +32,7 @@ recognition:
       (applies_to, authority, status, superseded_by, supersedes, text_hash), d-keepsail-pitfall-is-proposed-decision
       (applies_to, authority, status, superseded_by, supersedes, text_hash)
 reconciled_anchors:
-  src/keepsail/core/decision_check.py: sha256:a3f0db0624c9c69f88ea5ffc5614dd9409e82ba7bb8a7842b094ea6d33374ada
+  src/keepsail/core/decision_check.py: sha256:8b4876bf0ebc87e0e8e3749684c8d8582d7c243c06a34e4aef86e1d6d43ea30a
 ---
 Negative knowledge is recorded as a proposed decision record; Keepsail grows no parallel pitfall corpus.
 

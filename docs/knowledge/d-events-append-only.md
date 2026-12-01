@@ -4,13 +4,14 @@ status: ratified
 ratified_by: keepsail-product-owner
 ratified_at: '2026-12-01T09:40:30.197132Z'
 ratified_text_hash: sha256:e9f5f9a193b36dc22a38fad74c75265d0d53c20d28f371600b0751bea00d4b13
-last_reconciled_by: dawinialo@163.com
-last_reconciled_at: '2026-11-29T09:53:28.444062Z'
+last_reconciled_by: agent:claude-code
+last_reconciled_at: '2026-12-01T12:11:35.374473Z'
 last_reconcile_kind: self
-last_reconcile_justification: Validation uses an in-memory prefix and candidates under
-  the existing writer lock. The event log remains the source of truth. Actual writes
-  retain O_APPEND and fsync, and both journal recovery paths validate original bytes
-  and append only the missing suffix.
+last_reconcile_justification: events.py only registers the new per-Change knowledge
+  event types and moves the retired ledger-wide types to a historical set that is
+  never written; writer.py and completion_transaction.py change only the anchor keyword.
+  No path edits, reorders or truncates an existing event, and lifecycle state remains
+  a fold over the log.
 authority: constraint
 applies_to:
   global: true
@@ -31,9 +32,9 @@ recognition:
       (applies_to, authority, status, superseded_by, supersedes, text_hash), d-keepsail-pitfall-is-proposed-decision
       (applies_to, authority, status, superseded_by, supersedes, text_hash)
 reconciled_anchors:
-  src/keepsail/core/completion_transaction.py: sha256:f29f29265adeca0210bd7adc839d9abcbf10e131b7970aa4d027c2aee4883b70
-  src/keepsail/core/events.py: sha256:58a6d6ff9a0d510d77976e8e9a998b0869c03b27ea44d9e47d73e6bb5126a1cc
-  src/keepsail/core/writer.py: sha256:59a70e2a217d40a32c02a4e4d7492dfc58170061a608342ca086b596017d0a33
+  src/keepsail/core/completion_transaction.py: sha256:e9a52c140df092849466eed8702ab0ee7657dc06fab745fa23b6b396f5c992be
+  src/keepsail/core/events.py: sha256:c8050e3e7c980c9dccadd32fb28cea1ec45226933695e9b54704466c6a2a7cbd
+  src/keepsail/core/writer.py: sha256:b9d01a9905eefbf98fba1c145ff057f92a434d4e2ce482ca85492efd79fe577b
 ---
 Change lifecycle events are append-only; the lifecycle log is their source of truth and lifecycle state is derived.
 

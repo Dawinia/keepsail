@@ -5,19 +5,19 @@ ratified_by: dawinialo@163.com
 ratified_at: '2026-10-23T14:02:35.932361Z'
 supersedes: d-identity-resolution-order
 ratified_text_hash: sha256:0635403d3ec9b995aace7485eed68bec0d3726632d578629a16239bf3faca765
-last_reconciled_by: dawinialo@163.com
-last_reconciled_at: '2026-10-23T14:05:08.612867Z'
+last_reconciled_by: agent:claude-code
+last_reconciled_at: '2026-12-01T12:11:38.588380Z'
 last_reconcile_kind: self
-last_reconcile_justification: 'Read resolve_identity: override, KEEPSAIL_ACTOR, git
-  email, cli in fixed order; stripping and first nonempty behavior unchanged.'
-reconciled_anchors:
-  src/keepsail/core/identity.py: sha256:b4eaab4999749d991840b119e98dbafc00ba11f3965356d05733822eb5362c9e
+last_reconcile_justification: identity.py changes only the anchor keyword; the resolution
+  order --as > env > git config > cli is unchanged.
 authority: constraint
 applies_to:
   global: true
 recognition:
   decision: legacy-ratify
   note: ratified before Git-resident knowledge records; pending owner batch review
+reconciled_anchors:
+  src/keepsail/core/identity.py: sha256:c16894da14490c1e24eaa148d950b46c7cbf14cf0c48fef89f538044c7ff3b2e
 ---
 Identity resolution order is fixed: --as > env > git config > "cli".
 

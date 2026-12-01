@@ -4,14 +4,13 @@ status: ratified
 ratified_by: keepsail-product-owner
 ratified_at: '2026-12-01T09:40:30.197132Z'
 ratified_text_hash: sha256:bfd2be734d9a46269315156418f8769a53e6f0213ab73b4e3c5c07bcca985d8f
-last_reconciled_by: dawinialo@163.com
-last_reconciled_at: '2026-10-23T14:04:07.391697Z'
+last_reconciled_by: agent:claude-code
+last_reconciled_at: '2026-12-01T12:11:34.339813Z'
 last_reconcile_kind: self
-last_reconcile_justification: Compared the complete anchored modules with 9442ba0
-  after normalizing only namespace, environment and product names. No behavior changed;
-  decision_check only repoints its sentinel to the ratified successor. Event append-only/frozen
-  semantics, pure fold, transition matrix, integrity verdicts, record lifecycle and
-  canonical hard-coded gate allowances remain intact. Re-stamp anchors at src/keepsail.
+last_reconcile_justification: 'Anchor keyword renamed to @knowledge: and the records
+  directory exclusion now follows the configured records_dir. dangling_up (an anchor
+  naming a non-ratified id) still blocks and dangling_down (a ratified record with
+  no anchor) still warns; run_check is otherwise unchanged.'
 authority: constraint
 applies_to:
   global: true
@@ -32,7 +31,7 @@ recognition:
       (applies_to, authority, status, superseded_by, supersedes, text_hash), d-keepsail-pitfall-is-proposed-decision
       (applies_to, authority, status, superseded_by, supersedes, text_hash)
 reconciled_anchors:
-  src/keepsail/core/decision_check.py: sha256:a3f0db0624c9c69f88ea5ffc5614dd9409e82ba7bb8a7842b094ea6d33374ada
+  src/keepsail/core/decision_check.py: sha256:8b4876bf0ebc87e0e8e3749684c8d8582d7c243c06a34e4aef86e1d6d43ea30a
 ---
 CI checks referential integrity: dangling-up blocks, dangling-down warns.
 
