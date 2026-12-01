@@ -6,13 +6,10 @@ ratified_at: '2026-12-01T09:40:30.197132Z'
 supersedes: d-decision-records
 ratified_text_hash: sha256:c310c69614bb7364dccc7d914a24d7127f8602d1f3394a4dcb43147586290817
 last_reconciled_by: agent:claude-code
-last_reconciled_at: '2026-12-01T13:30:50.185857Z'
+last_reconciled_at: '2026-12-01T14:30:05.964300Z'
 last_reconcile_kind: self
-last_reconcile_justification: core/decisions.py now accepts the reject recognition
-  decision and an optional recognition.change_id (the governing Change). One file
-  per record, the four-state lifecycle and the field set are unchanged; authority
-  still changes only through a recognition by a policy-named issuer, enforced at the
-  merge gate in core/knowledge_records.py.
+last_reconcile_justification: core/decisions.py only rejects '.' as records_dir; the
+  record's carrier, lifecycle and field set are unchanged.
 authority: constraint
 applies_to:
   global: true
@@ -33,7 +30,7 @@ recognition:
       (applies_to, authority, status, superseded_by, supersedes, text_hash), d-keepsail-pitfall-is-proposed-decision
       (applies_to, authority, status, superseded_by, supersedes, text_hash)
 reconciled_anchors:
-  src/keepsail/core/decisions.py: sha256:6241167e95abe74d25ff6bcac2fb9177dcbcfe819750a920f7cbb1d4bc7773f0
+  src/keepsail/core/decisions.py: sha256:0b6e2807719f3a875600b7d6d74d194f52883b17f3a49d8da4d97ceb2f467799
 ---
 Knowledge records are one file per record in the configured records directory (default docs/knowledge/), with a four-state lifecycle, and only recognized issuers change their authority.
 
