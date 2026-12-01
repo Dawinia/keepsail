@@ -742,6 +742,7 @@ keepsail knowledge recognize [OPTIONS] RECORD_IDS...
 | `--decision` | {ratify\|supersede\|retire\|reject} | *required* |  |
 | `--by` | text | *required* | An issuer named by the trusted policy. |
 | `--process` | text | *required* | A recognition process named by the trusted policy. |
+| `--change` | text | *required* | The governing Change that carries this recognition; other Changes see it after that Change merges into the trusted base. |
 | `--superseded-by` | text | — | Successor record for --decision supersede. |
 | `--evidence` | text | — | A recognized process's conclusion (JSON, - or file) instead of an interactive confirmation. |
 
