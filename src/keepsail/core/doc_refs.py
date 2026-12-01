@@ -37,10 +37,12 @@ from keepsail.core.source_scope import load_source_scope
 # (`fnmatch("README.md", "**/*.md")` is False), so `*.md` catches root-level docs
 # (README.md, AGENTS.md — the agent-facing target) while `**/*.md` catches nested.
 DEFAULT_DOC_INCLUDE: list[str] = ["**/*.md", "*.md"]
-# Archival plan history + machine-managed derived docs (governed by `doc check`)
-# + vendored sample repos (their backtick refs resolve against their own absent source).
+# Archival plan and evidence history (dated records that keep the identifiers of their
+# time) + machine-managed derived docs (governed by `doc check`) + vendored sample
+# repos (their backtick refs resolve against their own absent source).
 DEFAULT_DOC_EXCLUDE: list[str] = [
     "docs/plans/**",
+    "docs/evidence/**",
     "docs/cli-reference.md",
     "docs/state-machine.md",
     "examples/**",
