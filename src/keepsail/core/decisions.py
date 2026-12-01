@@ -262,8 +262,13 @@ def parse_decision_text(text: str, stem: str) -> Decision:
         raise ValueError("source must be a nonempty list")
     recognition = (validate_recognition(data["recognition"])
                    if "recognition" in data else None)
-    if status == "ratified" and (authority is None or applies_to is None or recognition is None):
-        raise ValueError("a ratified record needs authority, applies_to and recognition")
+    if status == "ratified":
+        # A record ratified before these fields existed reads as the migration wrote
+        # the existing ones: a global constraint whose recognition is its ratify stamp.
+        # The merge gate accepts legacy-ratify only on a record unchanged from base.
+        authority = authority or "constraint"
+        applies_to = applies_to or {"global": True}
+        recognition = recognition or {"decision": LEGACY_RECOGNITION}
     raw_anchors = data.get("reconciled_anchors")
     if raw_anchors is not None and not isinstance(raw_anchors, dict):
         raise ValueError("reconciled_anchors must be a mapping of file -> fingerprint")

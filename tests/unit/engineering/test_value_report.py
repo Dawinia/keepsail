@@ -279,7 +279,7 @@ def test_cost_breakdown_respects_window(tmp_path):
 
 
 def test_armed_decisions_counts_ratified_with_check(tmp_path):
-    dec_dir = tmp_path / "docs" / "decisions"
+    dec_dir = tmp_path / "docs" / "knowledge"
     dec_dir.mkdir(parents=True)
     (dec_dir / "d-example.md").write_text(
         "---\nid: d-example\nstatus: ratified\n---\n\nBody.\n\n```check\ntrue\n```\n",

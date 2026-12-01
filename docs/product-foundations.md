@@ -11,7 +11,7 @@
 
 ## 修订前的局部基础与行为
 
-[实现架构说明](implementation-architecture.md) 将产品职责描述为把人的决定变成环境约束，使偏离不能静默发生或被掩盖。[README](../README.md) 把未经计划审查时阻止实施作为产品的核心演示。[既有 ratified decision](decisions/d-gate-governs-git-product.md) 明确要求产品代码在计划批准后才能写入。
+[实现架构说明](implementation-architecture.md) 将产品职责描述为把人的决定变成环境约束，使偏离不能静默发生或被掩盖。[README](../README.md) 把未经计划审查时阻止实施作为产品的核心演示。[既有 ratified decision](knowledge/d-gate-governs-git-product.md) 明确要求产品代码在计划批准后才能写入。
 
 这些材料支持保留“先批准计划，后实施”的既有承诺。它们不单独证明指定 reviewer、重复审查轮次或 exact-file 清单是身份级公理；也不能证明完整 review 循环是上述承诺的必然推导。历史上这些机制的基础地位和全部选择理由尚未恢复。
 

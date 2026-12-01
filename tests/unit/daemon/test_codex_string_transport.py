@@ -25,7 +25,7 @@ def test_string_return_needs_exit_witness_and_exact_full_page(tmp_path, context_
                "tool_response": good}
     # This is a supplied callback fixture, never an actual user session receipt.
     assert observe_return(tmp_path, payload)["complete"]
-    assert w.cli("knowledge", "show")["data"]["observations"] == []
+    assert w.cli("knowledge", "show", "--change", "change-a")["data"]["trace"]["observations"] == []
     for bad in [result.stdout, result.stdout + marker + "1\n",
                 result.stdout + marker.replace(entry["entry_id"], "another-entry") + "0\n",
                 result.stdout + marker.replace(":1:", ":2:") + "0\n",

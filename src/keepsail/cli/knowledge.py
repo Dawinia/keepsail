@@ -330,6 +330,30 @@ def list_records(ctx: click.Context, status_filter: str | None) -> None:
     _run(ctx, "knowledge list", action)
 
 
+@knowledge_group.command("bite-test")
+@click.argument("record_id")
+@click.pass_context
+def bite_test_record(ctx: click.Context, record_id: str) -> None:
+    """Run a record's executable check against the tree and its counterexample; writes nothing."""
+    from keepsail.core.check_runner import bite_test
+    from keepsail.core.knowledge_records import records_in_workspace
+
+    def action(root: Path) -> dict[str, Any]:
+        record = records_in_workspace(root).records.get(record_id)
+        if record is None:
+            raise KnowledgeError(f"unknown knowledge record {record_id!r}")
+        if record.check is None:
+            return {"record": record_id, "result": "no check (context-only)"}
+        if record.counterexample is None:
+            raise KnowledgeError(f"{record_id} has a check but no counterexample")
+        verdict = bite_test(root, record.check, record.counterexample)
+        if not verdict.ok:
+            raise KnowledgeError(f"bite-test failed: {verdict.reason}")
+        return {"record": record_id, "result": "bites", "detail": verdict.reason}
+
+    _run(ctx, "knowledge bite-test", action)
+
+
 @knowledge_group.command("recognize")
 @click.argument("record_ids", nargs=-1, required=True)
 @click.option("--decision", type=click.Choice(["ratify", "supersede", "retire", "reject"]),

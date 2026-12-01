@@ -78,7 +78,7 @@ def version(
     """A record as the owner recognizes it; `previous` is kept for callers only."""
     del previous
     return {
-        "id": knowledge_id,
+        "knowledge_id": knowledge_id,
         "body": body,
         "authority": authority,
         "applies_to": {"global": True} if selector is None else selector,
@@ -96,9 +96,10 @@ def write_record(root: Path, v: dict, *, status: str = "ratified") -> str:
         write_decision,
     )
 
-    d = Decision(id=v["id"], status=status, body=v["body"],  # type: ignore[arg-type]
+    rid = v["knowledge_id"]
+    d = Decision(id=rid, status=status, body=v["body"],  # type: ignore[arg-type]
                  authority=v["authority"], applies_to=v["applies_to"], source=v["source"],
-                 path=decisions_dir(root) / f"{v['id']}.md")
+                 path=decisions_dir(root) / f"{rid}.md")
     if status == "ratified":
         d.ratified_text_hash = compute_body_hash(d.body)
         d.ratified_by, d.ratified_at = "owner", "2026-12-01T00:00:00Z"
@@ -516,7 +517,8 @@ def test_historical_knowledge_events_are_kept_ignored_and_never_written(workspac
 def test_malformed_records_fail_closed(workspace):
     w = workspace
     (w.root / "docs/knowledge").mkdir(parents=True, exist_ok=True)
-    (w.root / "docs/knowledge/broken.md").write_text("---\nid: broken\nstatus: ratified\n---\nx\n",
+    (w.root / "docs/knowledge/broken.md").write_text(
+        "---\nid: broken\nstatus: ratified\nauthority: law\n---\nx\n",
                                                       encoding="utf-8")
     with pytest.raises(KnowledgeError, match="malformed"):
         report(w.root, "change-a")

@@ -33,7 +33,7 @@ Authentication must be stateless.
 
 
 def test_parse_valid_ratified(tmp_path):
-    p = _write(tmp_path / "docs/decisions/d-auth-stateless.md", RATIFIED)
+    p = _write(tmp_path / "docs/knowledge/d-auth-stateless.md", RATIFIED)
     d = parse_decision_file(p)
     assert d.id == "d-auth-stateless"
     assert d.status == "ratified"
@@ -42,35 +42,35 @@ def test_parse_valid_ratified(tmp_path):
 
 
 def test_parse_rejects_filename_mismatch(tmp_path):
-    p = _write(tmp_path / "docs/decisions/other.md", RATIFIED)
+    p = _write(tmp_path / "docs/knowledge/other.md", RATIFIED)
     with pytest.raises(ValueError, match="filename"):
         parse_decision_file(p)
 
 
 def test_parse_rejects_bad_status(tmp_path):
-    p = _write(tmp_path / "docs/decisions/d-x.md", "---\nid: d-x\nstatus: draft\n---\nx\n")
+    p = _write(tmp_path / "docs/knowledge/d-x.md", "---\nid: d-x\nstatus: draft\n---\nx\n")
     with pytest.raises(ValueError, match="status"):
         parse_decision_file(p)
 
 
 def test_parse_rejects_uppercase_id(tmp_path):
-    p = _write(tmp_path / "docs/decisions/d-X.md", "---\nid: d-X\nstatus: proposed\n---\nx\n")
+    p = _write(tmp_path / "docs/knowledge/d-X.md", "---\nid: d-X\nstatus: proposed\n---\nx\n")
     with pytest.raises(ValueError, match="id"):
         parse_decision_file(p)
 
 
 def test_load_skips_reserved_and_dotfiles(tmp_path):
     root = tmp_path
-    _write(root / "docs/decisions/d-a.md", "---\nid: d-a\nstatus: proposed\n---\na\n")
-    _write(root / "docs/decisions/README.md", "# readme\n")
-    _write(root / "docs/decisions/_template.md", "template\n")
+    _write(root / "docs/knowledge/d-a.md", "---\nid: d-a\nstatus: proposed\n---\na\n")
+    _write(root / "docs/knowledge/README.md", "# readme\n")
+    _write(root / "docs/knowledge/_template.md", "template\n")
     decisions, errors = load_decisions(root)
     assert [d.id for d in decisions] == ["d-a"]
     assert errors == []
 
 
 def test_load_reports_malformed(tmp_path):
-    _write(tmp_path / "docs/decisions/d-a.md", "no frontmatter here\n")
+    _write(tmp_path / "docs/knowledge/d-a.md", "no frontmatter here\n")
     decisions, errors = load_decisions(tmp_path)
     assert decisions == []
     assert len(errors) == 1 and errors[0].kind == "malformed"
@@ -80,8 +80,8 @@ def test_load_reports_casefolded_collision(tmp_path):
     # case-sensitive FS: both exist -> duplicate_id. case-insensitive FS: second
     # write overwrites first (stem != id) -> malformed. Either way: collision
     # suppressed (no valid decision) and an error reported.
-    _write(tmp_path / "docs/decisions/d-a.md", "---\nid: d-a\nstatus: proposed\n---\na\n")
-    _write(tmp_path / "docs/decisions/d-A.md", "---\nid: d-A\nstatus: proposed\n---\na\n")
+    _write(tmp_path / "docs/knowledge/d-a.md", "---\nid: d-a\nstatus: proposed\n---\na\n")
+    _write(tmp_path / "docs/knowledge/d-A.md", "---\nid: d-A\nstatus: proposed\n---\na\n")
     decisions, errors = load_decisions(tmp_path)
     assert decisions == [] and errors
 
@@ -112,7 +112,7 @@ def test_parse_reads_ratified_text_hash(tmp_path):
         "ratified_at: 2026-06-08T12:00:00Z\n"
         "ratified_text_hash: sha256:abc123\n---\nbody.\n"
     )
-    p = _write(tmp_path / "docs/decisions/d-x.md", text)
+    p = _write(tmp_path / "docs/knowledge/d-x.md", text)
     d = parse_decision_file(p)
     assert d.ratified_text_hash == "sha256:abc123"
 
@@ -128,7 +128,7 @@ def test_serialize_round_trips_hash(tmp_path):
 
 
 def test_parse_missing_hash_is_none(tmp_path):
-    p = _write(tmp_path / "docs/decisions/d-y.md",
+    p = _write(tmp_path / "docs/knowledge/d-y.md",
                "---\nid: d-y\nstatus: ratified\nratified_by: a@b.com\n---\nb\n")
     assert parse_decision_file(p).ratified_text_hash is None
 
@@ -215,7 +215,7 @@ def test_bodyless_check_fence_is_none():
 
 
 def test_decision_file_carries_parsed_check(tmp_path):
-    p = _write(tmp_path / "docs/decisions/d-pw.md",
+    p = _write(tmp_path / "docs/knowledge/d-pw.md",
                f"---\nid: d-pw\nstatus: proposed\n---\n{BODY}")
     d = parse_decision_file(p)
     assert d.check == '! grep -rIn "md5(.*password" src/'
@@ -300,7 +300,7 @@ def test_malformed_reconciled_anchors_rejected(tmp_path):
 
 def test_reconcile_justification_roundtrip(tmp_path):
     from keepsail.core.decisions import decisions_dir
-    (tmp_path / "docs" / "decisions").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "docs" / "knowledge").mkdir(parents=True, exist_ok=True)
     p = decisions_dir(tmp_path) / "d-j.md"
     d = Decision(id="d-j", status="ratified", body="b", path=p,
                  last_reconcile_justification="still masks 500s correctly")

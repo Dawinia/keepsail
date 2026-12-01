@@ -16,7 +16,7 @@ from keepsail.core.decisions import Decision, compute_body_hash
 def _arm(root: Path, id: str, check: str) -> None:
     """Write a ratified, authoring_time decision with a VALID body hash so
     _integrity_ok passes and the check actually runs."""
-    ddir = root / "docs" / "decisions"
+    ddir = root / "docs" / "knowledge"
     ddir.mkdir(parents=True, exist_ok=True)
     body = (
         f"Rule.\n\n```check\n{check}\n```\n\n"

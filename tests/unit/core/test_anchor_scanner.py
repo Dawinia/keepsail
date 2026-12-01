@@ -126,18 +126,18 @@ def test_keyword_param_scans_decision(tmp_path: Path) -> None:
 
 def test_exclude_globs_drops_matches(tmp_path: Path) -> None:
     _w(tmp_path / "src/a.py", "# @knowledge:d-foo\n")
-    _w(tmp_path / "docs/decisions/d-foo.md", "@knowledge:d-foo in prose\n")
+    _w(tmp_path / "docs/knowledge/d-foo.md", "@knowledge:d-foo in prose\n")
     found = scan_sentinels(
-        tmp_path, keyword="@knowledge:", exclude_globs=["docs/**", "docs/decisions/**"]
+        tmp_path, keyword="@knowledge:", exclude_globs=["docs/**", "docs/knowledge/**"]
     )
     assert found == {"d-foo"}  # the docs occurrence is excluded
 
 
 def test_locations_keyword_and_exclude(tmp_path: Path) -> None:
     _w(tmp_path / "src/a.py", "x = 1  # @knowledge:d-foo\n")
-    _w(tmp_path / "docs/decisions/d-foo.md", "@knowledge:d-foo\n")
+    _w(tmp_path / "docs/knowledge/d-foo.md", "@knowledge:d-foo\n")
     locs = scan_sentinel_locations(
-        tmp_path, keyword="@knowledge:", exclude_globs=["docs/decisions/**"]
+        tmp_path, keyword="@knowledge:", exclude_globs=["docs/knowledge/**"]
     )
     assert locs == {"d-foo": [("src/a.py", 1)]}
 

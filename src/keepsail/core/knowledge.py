@@ -825,7 +825,7 @@ def check(root: Path, change: str, *, paths: list[str] | None = None,
         if unknown:
             view["blocking_reasons"].append("unknown applicability cannot establish independence")
     elif current_delivery(replay.ledger, change, view) is None:
-        view["blocking_reasons"].append("current knowledge requires an exact retained delivery")
+        view["blocking_reasons"].append("current constraints require an exact retained delivery")
     if view["blocking_reasons"]:
         error = KnowledgeError("; ".join(view["blocking_reasons"]))
         error.data = view

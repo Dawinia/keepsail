@@ -36,5 +36,5 @@ Start here.
 - [Arm an architecture rule](architecture-fitness.md) — the decision-conformance
   worked example.
 - [Adapter docs](adapters/) — OpenSpec, Claude Code, Codex (experimental), Plain.
-- [Decision records](decisions/) — the ratified architecture decisions this repo
+- [Knowledge records](knowledge/) — the recognized decisions and knowledge this repo
   binds on itself.

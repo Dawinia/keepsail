@@ -121,7 +121,8 @@ def test_apply_recognition_transitions():
                     applies_to={"global": True}, source=["s"])
     [after] = apply_recognition({"c": cand}, ["c"], "ratify", issuer="owner",
                                 process="owner-process", at="t")
-    assert after.status == "ratified" and after.recognition["fields_digest"] == authority_digest(after)
+    assert after.status == "ratified"
+    assert after.recognition["fields_digest"] == authority_digest(after)
     [rejected] = apply_recognition({"c": cand}, ["c"], "reject", issuer="owner",
                                    process="owner-process", at="t")
     assert rejected.status == "retired"

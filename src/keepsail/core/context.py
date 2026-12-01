@@ -778,12 +778,14 @@ def context_gate_inputs(root: Path, change: str, session: str,
     """The same current-state/readiness seam for the selected hook and gate CLI."""
     try:
         validate_slug(change)
+        log = root / ".harness/events.jsonl"
         for _attempt in range(2):
+            before = sha256(log.read_bytes()).hexdigest() if log.exists() else None
             replay = read_inputs(root)
             state = replay.states.get(change)
             value = entry_readiness(root, change, session, action_path, inputs=replay)
-            current_revision = sha256((root / ".harness/events.jsonl").read_bytes()).hexdigest()
-            if current_revision == replay.revision:
+            after = sha256(log.read_bytes()).hexdigest() if log.exists() else None
+            if before == after:
                 break
         else:
             raise KnowledgeError("knowledge changed during action; retry with current facts")

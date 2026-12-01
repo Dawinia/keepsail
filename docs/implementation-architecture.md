@@ -140,23 +140,23 @@ fail-closed and report per-check verdicts.
 
 This is keepsail's distinctive niche: holding code to the decisions a human
 ratified. It is built as a stack of increasingly strong rungs, all surfaced through
-one command, `decision check` (run locally as a sensor + in CI as the gate):
+one command, `knowledge check` (run locally as a sensor + in CI as the gate):
 
-- **Decision records + anchors** — ratified records in `docs/decisions/<id>.md`
-  (states: proposed / ratified / superseded / retired); `@decision:<id>` code
-  anchors root in a ratified record. `decision check` enforces **referential
+- **Knowledge records + anchors** — records in `docs/knowledge/<id>.md` (the
+  directory is configurable; states: proposed / ratified / superseded / retired);
+  `@knowledge:<id>` code anchors root in a ratified record. `knowledge check` enforces **referential
   integrity** (anchor → no ratified record = block; ratified record → no anchor =
   warn).
 - **Text-lock** (the *decision* end) — `ratify` freezes a SHA-256 of a
   minimally-normalized body; a later body change without re-ratify is an integrity
-  violation (highest-priority block). Re-ratify is the only unlock, and it lands in
+  violation (highest-priority block). A new recognition is the only unlock, and it lands in
   the git diff. Closes the "AI softens the ratified claim to excuse its code" hole.
 - **Executable checks** (the *code* end) — a decision may carry an inline runnable
   check + a counterexample (both in the body, so the text-lock hash covers them for
   free). At `ratify` a **two-sided bite-test** proves the check is real: it must pass
   on the current tree (run unfiltered, which also self-detects an over-wide check
   that would scan its own counterexample) and fail with the counterexample
-  materialized in a throwaway sandbox. `decision check` then runs each check; a
+  materialized in a throwaway sandbox. `knowledge check` then runs each check; a
   violation blocks. `--changed` narrows to checks whose anchored files moved (local
   speed; non-git falls back to full — never under-runs).
 
@@ -170,24 +170,24 @@ this: tier-1 (runnable check → hard anchor, can block); tier-2 (acceptance cri
 independent re-review); tier-3 (no executable predicate). These tiers describe
 checkability. They do not lower an applicable constraint's authority: an unchecked
 constraint remains binding and its semantic assessment belongs to the recognized
-process. `decision check` prints the historical `hard:context` checkability ratio.
+process. `knowledge check` prints the historical `hard:context` checkability ratio.
 
 ### Explicit knowledge delivery
 
-The [knowledge CLI contract](knowledge.md) adds immutable knowledge versions,
-owner-recognized conclusions, explicit global/path/identity applicability,
-retained delivery and observable acquisition/agent statement separation. Changes
-recover supplied versions, effective approval references and unresolved impacts
-through `change resume`. Correction retains the old grounds; a recognized process
-decides continuation, adjustment or renewed approval. Execution reports do not
-replace actual verification or any code review required by the active policy.
+The [knowledge CLI contract](knowledge.md) delivers the same records to work:
+a ratified record that is global or matches a Change's paths is supplied with its
+text and recognition, and each Change keeps its own trace (deliveries, statements,
+challenges, observations, exemptions) in the local event log. Recognition is only by
+issuers the trusted policy names (`core/knowledge_records.py`); changing an effective
+constraint needs a person's authorization. A recognized change in the trusted base
+makes an in-flight Change's delivery stale, and it re-delivers and complies.
 
-The shared predicate is in `core/knowledge.py`; CLI, strict event emission and
-attestation use it. Cross-governing-Change knowledge is retained in a generated
-checkpoint event for pure Git attestation validation. The initial surface is one
-repository and the CLI. This does not implement full semantic recall, cross-repo
-knowledge authority, or interception of every agent tool. Policy activation is a
-separate owner decision; this implementation does not activate it for this repo.
+The shared predicate is in `core/knowledge.py` (a pure view over records, Change state
+and that Change's events); CLI, strict event emission and attestation use it. The merge
+gate reads records at the base and head commits only and replays only the Change's own
+knowledge events; no historical attestation or checkpoint is read. The initial surface
+is one repository and the CLI. This does not implement full semantic recall, cross-repo
+knowledge authority, or interception of every agent tool.
 
 The craft of *writing* a check that bites without false positives (brittle
 one-token signatures, scoping the grep to source paths, when to leave a decision
@@ -207,7 +207,8 @@ sedimentation arm's territory.)
 
 `attest write` snapshots a change's complete, ordered event slice under
 `.harness/attestations/`: legacy evidence uses `<slug>.jsonl`, the knowledge
-protocol can use `v2/<slug>.jsonl`, and an active v2 delivery policy or an
+protocol uses `v2/<slug>.jsonl` (with a `knowledge-trace/v1` reference and the Change's
+own knowledge events), and an active v2 delivery policy or an
 accepted risk-boundary change uses `v3/<slug>.jsonl`. The CI `attest-verify` job blocks a merge
 unless every changed file is covered by such an attestation. For a new-contract
 Change, the attestation must also carry an applicable plan approval, complete

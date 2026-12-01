@@ -255,8 +255,8 @@ jobs:
         with: { python-version: '3.12' }
       - name: Install keepsail
         run: pipx install keepsail==0.1.0
-      - name: Decision conformance (dangling check)
-        run: keepsail decision check
+      - name: Knowledge conformance (dangling check)
+        run: keepsail knowledge check
 
   # Derivable-doc conformance (regen-and-diff): re-generate every derivable
   # doc and fail the PR if the committed copy drifts from the regenerated

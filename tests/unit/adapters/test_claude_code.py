@@ -482,7 +482,7 @@ def _stop_verdict():
             Violation(
                 "d-core-is-base",
                 "core is not allowed to import keepsail.sensors",
-                "docs/decisions/d-core-is-base.md",
+                "docs/knowledge/d-core-is-base.md",
             )
         ]
     )
@@ -498,7 +498,7 @@ def test_claude_format_stop_feedback_blocks_with_reason():
     assert obj["decision"] == "block"
     assert "d-core-is-base" in obj["reason"]
     assert "keepsail.sensors" in obj["reason"]
-    assert "docs/decisions/d-core-is-base.md" in obj["reason"]
+    assert "docs/knowledge/d-core-is-base.md" in obj["reason"]
 
 
 def test_claude_format_stop_feedback_clean_is_empty():

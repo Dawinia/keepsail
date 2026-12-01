@@ -82,7 +82,7 @@ executed.
 **Plan-path authoring allowance (`INTENT_DECLARED`):**
 - Coverage is **path-shaped**. A pattern in `.harness/plan-paths.yaml` must contain
   `{slug}`, so the allowance is always bound to the active change. That guard rail is
-  what keeps `AGENTS.md`, `README.md` and `docs/decisions/**` out of it — and it is
+  what keeps `AGENTS.md`, `README.md` and `docs/knowledge/**` out of it — and it is
   also the source of the gap below.
 - **Superpowers artifacts are not fully covered.** That framework identifies its
   artifacts by a `change:` frontmatter *marker*, and its filenames are free-form. A
