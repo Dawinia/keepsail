@@ -252,16 +252,27 @@ def record_version(record: Any) -> dict[str, Any]:
             "recognition": deepcopy(record.recognition)}
 
 
-def current_versions(root: Path) -> list[dict[str, Any]]:
-    """Every ratified record in the working tree, as a version."""
-    from keepsail.core.knowledge_records import records_in_workspace
+def current_versions(root: Path, change: str) -> list[dict[str, Any]]:
+    """The record versions in effect for ``change``: the trusted base's records, plus
+    the records this Change itself recognized in the working tree."""
+    from keepsail.core.knowledge_records import (
+        effective_records,
+        records_at_commit,
+        records_in_workspace,
+    )
 
     found = records_in_workspace(root)
     if found.errors:
         raise KnowledgeError("knowledge records are malformed: " + "; ".join(found.errors),
                              code="knowledge_corrupt")
-    return [record_version(r) for r in sorted(found.records.values(), key=lambda r: r.id)
-            if r.status == "ratified"]
+    try:
+        base = records_at_commit(root, resolve_contract_base(root))
+    except (GitScopeError, ApprovalError, ValueError) as exc:
+        raise KnowledgeError(f"trusted base records unavailable: {exc}", exit_code=4) from exc
+    if base.errors:
+        raise KnowledgeError("trusted base knowledge records are malformed: "
+                             + "; ".join(base.errors), code="knowledge_corrupt")
+    return [record_version(r) for r in effective_records(base, found, change)]
 
 
 def _matches(applies_to: dict[str, Any], paths: list[str]) -> str:
@@ -384,7 +395,13 @@ def _empty() -> dict[str, Any]:
         "evidence": {},
         "operations": {},
         "events": [],
+        "by_change": {},
     }
+
+
+def change_revision(ledger: dict[str, Any], change: str) -> str:
+    """The concurrency token of one Change's knowledge trace (its operations, in order)."""
+    return digest_record(ledger["by_change"].get(change, []))
 
 
 def _operation(request: dict[str, Any]) -> str:
@@ -540,6 +557,7 @@ def load_ledger(path: Path, policy: dict[str, Any] | None, *,
         result = _apply(ledger, event.type, request, policy)
         _need(result == event.payload.get("result"), "knowledge event result was corrupted")
         ledger["events"].append(raw)
+        ledger["by_change"].setdefault(event.change_id, []).append(event.event_id)
     return ledger, digest_record([e["event_id"] for e in ledger["events"]])
 
 
@@ -678,7 +696,7 @@ class KnowledgeInputs:
     states: dict[str, Any]
     lines: list[str]
     effective_lines: list[str]
-    versions: list[dict[str, Any]] | None = None
+    versions: dict[str, list[dict[str, Any]]] | None = None
 
 
 def read_inputs(root: Path, *, events_file: Path | None = None,
@@ -723,10 +741,12 @@ def _inputs_from_lines(
                            lines, expanded)
 
 
-def _versions(root: Path, inputs: KnowledgeInputs) -> list[dict[str, Any]]:
+def _versions(root: Path, inputs: KnowledgeInputs, change: str) -> list[dict[str, Any]]:
     if inputs.versions is None:
-        inputs.versions = current_versions(root)
-    return inputs.versions
+        inputs.versions = {}
+    if change not in inputs.versions:
+        inputs.versions[change] = current_versions(root, change)
+    return inputs.versions[change]
 
 
 def report(root: Path, change: str, *, events_file: Path | None = None,
@@ -744,8 +764,8 @@ def report(root: Path, change: str, *, events_file: Path | None = None,
     _need(state is not None, "unknown Change")
     assert state is not None
     view = _view(replay.ledger, policy, change, _context(state, extra_paths),
-                 _versions(root, replay))
-    view["revision"] = replay.revision
+                 _versions(root, replay, change))
+    view["revision"] = change_revision(replay.ledger, change)
     view["effective_approval"] = state.effective_approval
     return view
 
@@ -769,7 +789,8 @@ def prepare(
             raise KnowledgeError("operation ID reused with different request", exit_code=5)
         return {"request": prior["request"], "result": prior["result"],
                 "policy_digest": policy["policy_digest"]}, True
-    if request.get("expected_revision") != revision:
+    current_revision = change_revision(ledger, str(normalized.get("change_id")))
+    if request.get("expected_revision") != current_revision:
         raise KnowledgeError("knowledge revision conflict", code="knowledge_conflict", exit_code=5)
     inputs = _inputs_from_content(policy, None, ledger, revision, content,
                                   effective_lines=snapshot[1] if snapshot else None)
@@ -825,10 +846,7 @@ def check(root: Path, change: str, *, paths: list[str] | None = None,
         paths = [_path(p) for p in paths]
         relevant = []
         for cid in view["unresolved_challenges"]:
-            challenge = view["challenges"][cid]
-            deps = challenge.get("dependent_paths", [])
-            if challenge.get("dependency") == "global" or not deps or any(
-                    covered_by_scope(p, deps) for p in paths):
+            if _depends(view["challenges"][cid], paths):
                 relevant.append(cid)
         unknown = any(b.startswith("unknown applicability:") for b in view["blocking_reasons"])
         view["blocking_reasons"] = [f"unresolved dependent challenge: {c}" for c in relevant]

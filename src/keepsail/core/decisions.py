@@ -201,10 +201,14 @@ def validate_recognition(value: object) -> dict[str, object]:
             raise ValueError("legacy-ratify recognition takes only decision and note")
         return dict(value)
     required = {"decision", "by", "process", "at", "fields_digest"}
-    if not required <= set(value) or set(value) - required - {"human_authorization", "evidence"}:
+    optional = {"human_authorization", "evidence", "change_id"}
+    if not required <= set(value) or set(value) - required - optional:
         raise ValueError("recognition needs decision, by, process, at, fields_digest")
-    if value["decision"] not in RECOGNITION_DECISIONS - {"reject"}:
+    if value["decision"] not in RECOGNITION_DECISIONS:
         raise ValueError(f"unsupported recognition decision {value['decision']!r}")
+    if "change_id" in value and (not isinstance(value["change_id"], str)
+                                 or not value["change_id"].strip()):
+        raise ValueError("recognition.change_id must be a nonempty string")
     for key in ("by", "process", "at", "fields_digest"):
         if not isinstance(value[key], str) or not value[key].strip():
             raise ValueError(f"recognition.{key} must be a nonempty string")

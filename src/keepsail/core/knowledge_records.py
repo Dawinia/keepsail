@@ -110,16 +110,53 @@ def issuer_allowed(policy: dict[str, Any], issuer: str, process: str) -> bool:
                for p in policy.get("processes", []))
 
 
+def changed_ids(base: RecordSet, head: RecordSet) -> list[str]:
+    """Records whose authority-bearing fields or recognition differ between two commits."""
+    return sorted(rid for rid, record in head.records.items()
+                  if rid not in base.records
+                  or authority_fields(base.records[rid]) != authority_fields(record)
+                  or base.records[rid].recognition != record.recognition)
+
+
+def effective_records(base: RecordSet, current: RecordSet, change: str) -> list[Decision]:
+    """The record versions in effect for ``change``.
+
+    A record version that is not in the trusted base binds only the Change that
+    recognized it (``recognition.change_id``); every other Change keeps the base
+    version until the owning Change merges. A ratified record therefore takes effect
+    for other Changes when it reaches the trusted base.
+    """
+    owned = set(changed_ids(base, current))
+    result: dict[str, Decision] = {}
+    for rid in sorted(set(base.records) | set(current.records)):
+        record = current.records.get(rid)
+        if rid in owned and record is not None:
+            if (record.recognition or {}).get("change_id") == change:
+                chosen: Decision | None = record
+            else:
+                chosen = base.records.get(rid)
+        else:
+            chosen = record if record is not None else base.records.get(rid)
+        if chosen is not None and chosen.status == "ratified":
+            result[rid] = chosen
+    return [result[rid] for rid in sorted(result)]
+
+
 def recognition_problems(base: RecordSet, head: RecordSet,
-                         policy: dict[str, Any] | None) -> list[str]:
-    """Gate rules 1-3: parse, no deletion, recognized and authorized authority changes."""
+                         policy: dict[str, Any] | None,
+                         change: str | None = None) -> list[str]:
+    """Gate rules 1-3: parse, no deletion, recognized and authorized authority changes.
+
+    With ``change``, every changed record must have been recognized for that Change:
+    a record recognized in another, unmerged Change cannot ride along.
+    """
     problems = [f"invalid knowledge record {e}" for e in head.errors]
     for rid in sorted(base.records):
         if rid not in head.records:
             problems.append(f"knowledge record {rid} was deleted; retire it instead")
     for rid, record in sorted(head.records.items()):
         prior = base.records.get(rid)
-        if record.status == "ratified":
+        if record.status == "ratified" and record.ratified_text_hash is not None:
             from keepsail.core.decisions import compute_body_hash
             if record.ratified_text_hash != compute_body_hash(record.body):
                 problems.append(f"knowledge record {rid}: ratified text changed without "
@@ -142,6 +179,10 @@ def recognition_problems(base: RecordSet, head: RecordSet,
             problems.append(f"knowledge record {rid}: no enabled knowledge-recognition policy "
                             "at the trusted base")
             continue
+        if change is not None and recognition.get("change_id") != change:
+            problems.append(f"knowledge record {rid} was recognized for another Change "
+                            f"({recognition.get('change_id')!r}); it takes effect after that "
+                            "Change merges")
         if not issuer_allowed(policy, str(recognition.get("by")), str(recognition.get("process"))):
             problems.append(f"knowledge record {rid}: recognizer is not named by the "
                             "trusted policy")
@@ -157,7 +198,7 @@ def recognition_problems(base: RecordSet, head: RecordSet,
 
 
 def apply_recognition(records: dict[str, Decision], ids: list[str], decision: str, *,
-                      issuer: str, process: str, at: str,
+                      issuer: str, process: str, at: str, change_id: str,
                       superseded_by: str | None = None) -> list[Decision]:
     """Return the records as they are after this recognition (pure; nothing written).
 
@@ -190,6 +231,16 @@ def apply_recognition(records: dict[str, Decision], ids: list[str], decision: st
             if successor is None or successor.status != "ratified" or successor.id == rid:
                 raise ValueError("supersede needs --superseded-by naming another ratified record")
             record.status, record.superseded_by = "superseded", successor.id
+            if successor.supersedes != rid:
+                # The successor's link is an authority field too: recognize it in the
+                # same act, so both records carry a recognition matching their fields.
+                linked = deepcopy(successor)
+                linked.supersedes = rid
+                linked.recognition = {"decision": "ratify", "by": issuer, "process": process,
+                                      "at": at, "change_id": change_id,
+                                      "fields_digest": authority_digest(linked)}
+                changed.append(linked)
+                records = {**records, linked.id: linked}
         elif decision == "retire":
             if record.status != "ratified":
                 raise ValueError(f"{rid} is {record.status}; only a ratified record is retired")
@@ -201,6 +252,6 @@ def apply_recognition(records: dict[str, Decision], ids: list[str], decision: st
         else:
             raise ValueError(f"unsupported recognition decision {decision!r}")
         record.recognition = {"decision": decision, "by": issuer, "process": process, "at": at,
-                              "fields_digest": authority_digest(record)}
+                              "change_id": change_id, "fields_digest": authority_digest(record)}
         changed.append(record)
     return changed

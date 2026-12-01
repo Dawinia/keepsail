@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -291,7 +292,11 @@ def _knowledge_attestation(
         policy_configuration,
         record_version,
     )
-    from keepsail.core.knowledge_records import recognition_problems, records_at_commit
+    from keepsail.core.knowledge_records import (
+        effective_records,
+        recognition_problems,
+        records_at_commit,
+    )
 
     policy, _ = policy_configuration(
         root, ref=base, candidate_ref=head or ("HEAD" if base else None)
@@ -325,7 +330,13 @@ def _knowledge_attestation(
     target = resolve_commit(root, head) if head else resolve_commit(root, "HEAD")
     base_records = records_at_commit(root, trusted)
     head_records = records_at_commit(root, target)
-    problems = recognition_problems(base_records, head_records, policy)
+    problems = recognition_problems(base_records, head_records, policy, change=state.change_id)
+    trace = _knowledge_trace_reference(att_path)
+    if trace is not None and trace != target:
+        written = records_at_commit(root, trace)
+        if _fields(written) != _fields(head_records):
+            problems.append("knowledge records changed after the attestation was written; "
+                            "write it again")
     if problems:
         raise ApprovalError("; ".join(problems))
     ledger = _empty()
@@ -339,9 +350,8 @@ def _knowledge_attestation(
                                     "and policy")
             if _apply(ledger, event.type, request, policy) != event.payload.get("result"):
                 raise ApprovalError("knowledge trace event result does not match")
-        versions = [record_version(r) for r in sorted(head_records.records.values(),
-                                                         key=lambda r: r.id)
-                    if r.status == "ratified"]
+        versions = [record_version(r)
+                    for r in effective_records(base_records, head_records, state.change_id)]
         view = _view(ledger, policy, state.change_id, _context(state), versions)
     except KnowledgeError as exc:
         raise ApprovalError(str(exc)) from exc
@@ -353,6 +363,28 @@ def _knowledge_attestation(
     basis = (state.current_code_subject or {}).get("knowledge_basis")
     if basis is not None and basis.get("digest") != view["basis_digest"]:
         raise ApprovalError("the code subject was not made under the final knowledge delivery")
+
+
+def _knowledge_trace_reference(att_path: Path) -> str | None:
+    """The records commit a v2/v3 attestation's knowledge-trace reference names."""
+    try:
+        raw = json.loads(att_path.read_text(encoding="utf-8").splitlines()[0])
+    except (ValueError, IndexError, OSError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    snapshot = raw.get("snapshot", raw)
+    trace = snapshot.get("knowledge_checkpoint") if isinstance(snapshot, dict) else None
+    if isinstance(trace, dict) and trace.get("schema_version") == "knowledge-trace/v1":
+        value = trace.get("records_commit")
+        return value if isinstance(value, str) else None
+    return None
+
+
+def _fields(records: Any) -> dict[str, Any]:
+    from keepsail.core.decisions import authority_fields
+
+    return {rid: (authority_fields(r), r.recognition) for rid, r in records.records.items()}
 
 
 def events_from_stateful_attestation(root: Path, slug: str, *,

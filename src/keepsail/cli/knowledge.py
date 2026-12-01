@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from keepsail.core.knowledge import (
     SUPPLY_EVENT,
     KnowledgeError,
     _inputs_from_content,
+    change_revision,
     check,
     load_ledger,
     load_policy,
@@ -124,8 +126,8 @@ def _submit(root: Path, event_type: str, request: dict[str, Any]) -> dict[str, A
         except EmitPreconditionError as exc:
             # The writer rechecks under the lock. Classify a concurrent CAS loss
             # without treating its validation failure as success.
-            _, revision = load_ledger(events_path(root), load_policy(root))
-            if revision != request["expected_revision"]:
+            ledger, _ = load_ledger(events_path(root), load_policy(root))
+            if change_revision(ledger, request["change_id"]) != request["expected_revision"]:
                 raise KnowledgeError(
                     "knowledge revision conflict", code="knowledge_conflict", exit_code=5
                 ) from exc
@@ -134,7 +136,8 @@ def _submit(root: Path, event_type: str, request: dict[str, Any]) -> dict[str, A
     return {
         **payload["result"],
         "idempotent_replay": replay,
-        "revision": load_ledger(events_path(root), load_policy(root))[1],
+        "revision": change_revision(load_ledger(events_path(root), load_policy(root))[0],
+                                    request["change_id"]),
     }
 
 
@@ -233,7 +236,9 @@ def show(ctx: click.Context, record_id: str | None, change: str | None) -> None:
 
     def action(root: Path) -> dict[str, Any]:
         policy, candidate = policy_configuration(root)
-        _, revision = load_ledger(events_path(root), policy)
+        ledger, revision = load_ledger(events_path(root), policy)
+        if change is not None:
+            revision = change_revision(ledger, change)
         found = records_in_workspace(root)
         if record_id is not None and record_id not in found.records:
             raise KnowledgeError(f"unknown knowledge record {record_id!r}")
@@ -361,13 +366,17 @@ def bite_test_record(ctx: click.Context, record_id: str) -> None:
 @click.option("--by", "issuer", required=True, help="An issuer named by the trusted policy.")
 @click.option("--process", "process_id", required=True,
               help="A recognition process named by the trusted policy.")
+@click.option("--change", "change_id", required=True,
+              help="The governing Change that carries this recognition; other Changes see it "
+                   "after that Change merges into the trusted base.")
 @click.option("--superseded-by", default=None, help="Successor record for --decision supersede.")
 @click.option("--evidence", default=None,
               help="A recognized process's conclusion (JSON, - or file) instead of an "
                    "interactive confirmation.")
 @click.pass_context
 def recognize(ctx: click.Context, record_ids: tuple[str, ...], decision: str, issuer: str,
-              process_id: str, superseded_by: str | None, evidence: str | None) -> None:
+              process_id: str, change_id: str, superseded_by: str | None,
+              evidence: str | None) -> None:
     """Recognize records: the only way a record gains, changes or loses authority.
 
     Without --evidence this needs an interactive terminal: the records and their
@@ -395,8 +404,12 @@ def recognize(ctx: click.Context, record_ids: tuple[str, ...], decision: str, is
             raise KnowledgeError("knowledge records are malformed: " + "; ".join(current.errors))
         base = records_at_commit(root, resolve_contract_base(root)).records
         at = utc_now_iso()
+        from keepsail.core.slug import validate_slug
+
+        validate_slug(change_id)
         changed = apply_recognition(current.records, list(record_ids), decision, issuer=issuer,
-                                    process=process_id, at=at, superseded_by=superseded_by)
+                                    process=process_id, at=at, change_id=change_id,
+                                    superseded_by=superseded_by)
         for record in changed:
             if decision == "ratify" and record.check is not None:
                 if record.counterexample is None:
@@ -413,18 +426,33 @@ def recognize(ctx: click.Context, record_ids: tuple[str, ...], decision: str, is
                             "changed_fields": sorted(k for k in after
                                                      if before is None or before[k] != after[k])})
         if evidence is not None:
-            conclusion = read_record(root, evidence)
+            from keepsail.core.knowledge import _evidence
+
+            raw = {k: v for k, v in read_record(root, evidence).items() if k != "_input_digest"}
+            # Same rules as any recognized conclusion: schema, recognized process and
+            # issuer for the "recognition" kind, policy digest, original evidence.
+            conclusion = _evidence(raw, policy)
+            expected_subject = "knowledge-records:" + ",".join(sorted(record_ids))
+            if (conclusion["kind"] != "recognition" or conclusion["decision"] != decision
+                    or conclusion["subject_id"] != expected_subject
+                    or conclusion["issuer"] != issuer
+                    or conclusion["process"].get("id") != process_id):
+                raise KnowledgeError(
+                    "the conclusion must be a recognition of exactly these records "
+                    f"(subject_id {expected_subject!r}), with this decision, issuer and process")
             auth = conclusion.get("human_authorization")
-            if needed and (not isinstance(auth, dict)
-                           or auth.get("by") not in policy.get("human_issuers", [])):
-                raise KnowledgeError("these changes to effective constraints need "
-                                     "human_authorization: " + ", ".join(needed))
+            if needed and (conclusion["authorization_effect"] != "requires-human-authorization"
+                           or not isinstance(auth, dict)):
+                raise KnowledgeError("these changes to effective constraints need a conclusion "
+                                     "with human_authorization: " + ", ".join(needed))
             for record in changed:
                 record.recognition["evidence"] = {  # type: ignore[index]
-                    "evidence_id": conclusion.get("evidence_id"),
-                    "process": conclusion.get("process"), "decision": conclusion.get("decision")}
+                    "evidence_id": conclusion["evidence_id"],
+                    "process": conclusion["process"], "decision": conclusion["decision"]}
                 if auth is not None:
-                    record.recognition["human_authorization"] = auth  # type: ignore[index]
+                    record.recognition["human_authorization"] = {  # type: ignore[index]
+                        "by": conclusion["issuer"], "at": at,
+                        "statement": json.dumps(auth, ensure_ascii=False, sort_keys=True)}
         else:
             if not (sys.stdin.isatty() and sys.stdout.isatty()):
                 raise KnowledgeError("recognize needs an interactive terminal (a person confirms "
@@ -446,11 +474,6 @@ def recognize(ctx: click.Context, record_ids: tuple[str, ...], decision: str, is
                     "by": issuer, "at": at, "statement": statement}
         for record in changed:
             write_decision(record)
-        if decision == "supersede" and superseded_by:
-            successor = current.records[superseded_by]
-            if successor.supersedes != record_ids[0] and len(record_ids) == 1:
-                successor.supersedes = record_ids[0]
-                write_decision(successor)
         return {"recognized": summary, "human_authorization_required": needed,
                 "by": issuer, "process": process_id}
 

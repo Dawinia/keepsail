@@ -38,6 +38,7 @@ from keepsail.core.knowledge import (
     NOTE_EVENT,
     PROTOCOL,
     KnowledgeError,
+    change_revision,
     load_ledger,
     load_policy,
 )
@@ -209,9 +210,10 @@ def retrieve_context(root: Path, change: str, entry_id: str, page: int) -> dict[
         if projection["knowledge"]["coverage"] == "not_recorded":
             raise KnowledgeError("no owner-activated knowledge policy", exit_code=3)
         operation = "context-" + entry_id + "-" + projection["authority_digest"]
-        ledger, revision = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+        ledger, _ = load_ledger(root / ".harness/events.jsonl", load_policy(root))
         prior = ledger["operations"].get(operation)
-        expected = prior["request"]["expected_revision"] if prior else revision
+        expected = (prior["request"]["expected_revision"] if prior
+                    else change_revision(ledger, change))
         try:
             delivered = deliver_knowledge(root, change, operation, expected)
         except KnowledgeError as exc:
@@ -237,14 +239,14 @@ def _record_observer_fact(root: Path, entry: dict[str, Any], operation: str,
     if not policy or "keepsail-cli-observer" not in policy["observation_issuers"]:
         raise KnowledgeError("CLI observer is not recognized", exit_code=3)
     for _ in range(3):
-        ledger, revision = load_ledger(root / ".harness/events.jsonl", policy)
+        ledger, _ = load_ledger(root / ".harness/events.jsonl", policy)
         prior = ledger["operations"].get(operation)
         if prior and prior["request"]["record"] != record:
             raise KnowledgeError("observation operation identity conflict; retry", exit_code=5)
         request = prior["request"] if prior else {
             "schema_version": PROTOCOL, "operation_id": operation,
-            "expected_revision": revision, "change_id": entry["change_id"],
-            "record": record,
+            "expected_revision": change_revision(ledger, entry["change_id"]),
+            "change_id": entry["change_id"], "record": record,
         }
         try:
             _submit(root, NOTE_EVENT, request)
@@ -338,11 +340,11 @@ def record_statement(root: Path, change: str, entry_id: str, path: str) -> dict[
     for version in sorted(set(selected)):
         operation = "statement-" + digest_record([entry_id, statement_id, version])
         for _ in range(3):
-            ledger, revision = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+            ledger, _ = load_ledger(root / ".harness/events.jsonl", load_policy(root))
             prior = ledger["operations"].get(operation)
             request = prior["request"] if prior else {
                 "schema_version": PROTOCOL, "operation_id": operation,
-                "expected_revision": revision, "change_id": change,
+                "expected_revision": change_revision(ledger, change), "change_id": change,
                 "record": {
                     "kind": "challenge" if statement["decision"] == "challenge" else "statement",
                     "delivery_id": manifest["delivery_id"], "version_digest": version,

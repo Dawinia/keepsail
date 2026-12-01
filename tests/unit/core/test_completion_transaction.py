@@ -156,9 +156,10 @@ def test_failed_validation_does_not_create_a_completion_journal(tmp_path: Path, 
 
 
 def _knowledge_revision(path):
-    from keepsail.core.knowledge import load_ledger, load_policy
+    from keepsail.core.knowledge import change_revision, load_ledger, load_policy
 
-    return load_ledger(path, load_policy(path.parent.parent), _content=path.read_bytes())[1]
+    ledger, _ = load_ledger(path, load_policy(path.parent.parent), _content=path.read_bytes())
+    return change_revision(ledger, "delivery")
 
 
 def test_completion_recovers_a_partial_suffix_with_active_knowledge(tmp_path, monkeypatch):

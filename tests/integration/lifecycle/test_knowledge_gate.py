@@ -92,7 +92,7 @@ def verdict(w: Workspace):
 @pytest.fixture
 def gate_workspace(tmp_path: Path) -> Workspace:
     w = Workspace(tmp_path, verification_config=CONFIG)
-    on_main(w, "recognize database-choice", lambda: write_record(w.root, version()))
+    on_main(w, "recognize database-choice", lambda: write_record(w.root, version(), change=None))
     return w
 
 
@@ -116,8 +116,10 @@ def test_full_delivery_passes_and_the_gate_reads_only_base_and_head(gate_workspa
     monkeypatch.setattr(knowledge_records, "records_at_commit", spy)
     result = verdict(w)
     assert result.ok, result.blockers
-    assert sorted(set(seen)) == sorted({git(w.root, "rev-parse", "main"),
-                                        git(w.root, "rev-parse", "HEAD")})
+    # base, head, and the commit the attestation's knowledge trace names (HEAD~1);
+    # nothing from history.
+    assert set(seen) <= {git(w.root, "rev-parse", "main"), git(w.root, "rev-parse", "HEAD"),
+                         git(w.root, "rev-parse", "HEAD~1")}
 
 
 def test_done_requires_the_current_delivery(gate_workspace):
@@ -134,7 +136,7 @@ def test_in_flight_change_follows_the_version_effective_in_main(gate_workspace):
     implement(w)
     w.deliver()
     on_main(w, "replace database-choice", lambda: write_record(
-        w.root, version(body="Do not use PostgreSQL")))
+        w.root, version(body="Do not use PostgreSQL"), change=None))
     w.cli("done", "change-a", code=2)
     delivered = w.deliver()
     assert delivered["constraints"][0]["body"] == "Do not use PostgreSQL"
@@ -215,3 +217,19 @@ def test_two_processes_cannot_overwrite_the_same_revision(gate_workspace):
           "--expected-revision", revision)
     w.cli("knowledge", "deliver", "change-a", "--operation-id", "second",
           "--expected-revision", revision, code=5)
+
+
+def test_gate_rejects_a_record_recognized_in_another_unmerged_change(gate_workspace):
+    """A record recognized in Change B cannot ride along in Change A before B merges."""
+    w = gate_workspace
+    write_record(w.root, version(knowledge_id="db-pool", body="Pool connections"),
+                 change="change-b")
+    git(w.root, "add", "docs/knowledge")
+    git(w.root, "commit", "-qm", "carry another Change's record")
+    implement(w)
+    assert [v["knowledge_id"] for v in w.deliver()["constraints"]] == ["database-choice"]
+    att = complete(w)
+    state = derive_state(att)["change-a"]
+    with pytest.raises(ApprovalError, match="recognized for another Change"):
+        _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+

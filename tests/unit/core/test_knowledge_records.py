@@ -120,20 +120,26 @@ def test_apply_recognition_transitions():
     cand = Decision(id="c", status="proposed", body="b", authority="constraint",
                     applies_to={"global": True}, source=["s"])
     [after] = apply_recognition({"c": cand}, ["c"], "ratify", issuer="owner",
-                                process="owner-process", at="t")
+                                process="owner-process", at="t", change_id="c1")
     assert after.status == "ratified"
     assert after.recognition["fields_digest"] == authority_digest(after)
     [rejected] = apply_recognition({"c": cand}, ["c"], "reject", issuer="owner",
-                                   process="owner-process", at="t")
+                                   process="owner-process", at="t", change_id="c1")
     assert rejected.status == "retired"
     old = _ratified(rid="o")
-    [sup] = apply_recognition({"o": old, "c": after}, ["o"], "supersede", issuer="owner",
-                              process="owner-process", at="t", superseded_by="c")
+    changed = {r.id: r for r in apply_recognition(
+        {"o": old, "c": after}, ["o"], "supersede", issuer="owner", process="owner-process",
+        at="t", change_id="c1", superseded_by="c")}
+    sup, successor = changed["o"], changed["c"]
     assert sup.status == "superseded" and sup.superseded_by == "c"
+    assert successor.supersedes == "o"
+    assert successor.recognition["fields_digest"] == authority_digest(successor)
     import pytest
     with pytest.raises(ValueError):
-        apply_recognition({"o": old}, ["o"], "reject", issuer="owner", process="p", at="t")
+        apply_recognition({"o": old}, ["o"], "reject", issuer="owner", process="p", at="t",
+                          change_id="c1")
     nosource = Decision(id="x", status="proposed", body="b", authority="constraint",
                         applies_to={"global": True})
     with pytest.raises(ValueError, match="source"):
-        apply_recognition({"x": nosource}, ["x"], "ratify", issuer="owner", process="p", at="t")
+        apply_recognition({"x": nosource}, ["x"], "ratify", issuer="owner", process="p",
+                          at="t", change_id="c1")

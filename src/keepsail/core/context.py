@@ -744,7 +744,8 @@ def entry_readiness(root: Path, change: str, session: str,
                  else [action_path] if action_path else [])
         if paths:
             action_knowledge = report(root, change, extra_paths=paths, inputs=replay)
-            if action_knowledge["constraints"] != knowledge["constraints"] or any(
+            if (action_knowledge["constraints"], action_knowledge["guidance"]) != (
+                    knowledge["constraints"], knowledge["guidance"]) or any(
                 reason.startswith("unknown applicability:")
                 and reason not in (knowledge["blocking_reasons"] or [])
                 for reason in action_knowledge["blocking_reasons"]

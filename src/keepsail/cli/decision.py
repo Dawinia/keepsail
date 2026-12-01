@@ -129,5 +129,6 @@ def betray_cmd(ctx: click.Context, decision_id: str, justification: str) -> None
     d.last_betray_justification = justification
     write_decision(d)
     click.echo(f"betrayed {decision_id} (by {d.last_betrayed_by}) — stays suspect until a "
-               f"human re-ratifies an updated decision or the code is fixed + reconciled")
+               f"person recognizes an updated record (knowledge recognize) or the code is fixed + "
+               f"reconciled")
     sys.exit(EXIT_OK)

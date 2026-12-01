@@ -70,15 +70,24 @@ A person (or a recognized process) recognizes one or several records at once:
 
 ```
 keepsail knowledge recognize <id>... --decision ratify|supersede|retire|reject \
-    --by <issuer> --process <process-id> [--superseded-by <id>] [--evidence -]
+    --by <issuer> --process <process-id> --change <governing-change> \
+    [--superseded-by <id>] [--evidence -]
 ```
 
 - Without `--evidence`, the command needs an interactive terminal: it shows the records
   and their changed fields and the person types a confirmation phrase. That
   confirmation is recorded as `human_authorization`. This is an explicit human action,
   not an identity proof.
-- With `--evidence`, a recognized process's conclusion is recorded instead; a team can
-  register, for example, its pull-request approval of the records directory as a process.
+- With `--evidence`, a recognized process's conclusion is recorded instead: a
+  `knowledge-evidence/v1` object of kind `recognition` whose `subject_id` is
+  `knowledge-records:<sorted ids>`, with the same decision, issuer and process, validated
+  like any other conclusion. A team can register, for example, its pull-request approval
+  of the records directory as a process.
+- `--change` names the Change that carries the recognition (`recognition.change_id`).
+  A record version that is not yet in the trusted base binds only that Change; every other
+  Change keeps the base version until the carrying Change merges, and the merge gate
+  rejects a Change that carries a record recognized for another Change.
+- Superseding a record also records the successor's `supersedes` link in the same act.
 - Changing the body, authority or applicability of an effective constraint, or
   superseding or retiring it, always needs `human_authorization`. New constraints,
   widening a constraint's scope, and guidance can be recognized by a policy process.
@@ -124,7 +133,9 @@ challenged version is replaced; independent work continues
 (`knowledge check --change <change> --paths <path>`).
 
 Every operation carries `schema_version: knowledge-trace-op/v1`, an `operation_id`, the
-`expected_revision` from `keepsail knowledge show`, and the `change_id`. Reusing an
+`expected_revision` of that Change (`keepsail knowledge show --change <change>`), and the
+`change_id`. The revision covers only that Change's knowledge operations, so other
+Changes' operations do not cause conflicts. Reusing an
 operation id with the same content returns the original receipt; a stale revision fails
 with exit 5. Supplying, reading or stating does not prove understanding or compliance.
 
@@ -188,7 +199,9 @@ Only global and explicitly matched applicability, plus recognized judgments, is 
 Semantic omissions, all-agent tool interception, cross-repository knowledge, automatic
 extraction and the full agent loop remain outside. A Change's lifecycle (approvals,
 deliveries, review imports) lives in the log of the checkout it runs in; continuing the
-same Change in another checkout is not supported.
+same Change in another checkout is not supported. `change recover` (recovery v1) restores
+only Changes delivered without the knowledge protocol; a knowledge-protocol delivery keeps
+its trace in its v2/v3 attestation.
 
 ## Session entry
 

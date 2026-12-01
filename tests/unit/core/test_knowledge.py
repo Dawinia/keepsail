@@ -86,7 +86,8 @@ def version(
     }
 
 
-def write_record(root: Path, v: dict, *, status: str = "ratified") -> str:
+def write_record(root: Path, v: dict, *, status: str = "ratified",
+                 change: str | None = "change-a") -> str:
     """Write a record as recognized by the owner; returns its version digest."""
     from keepsail.core.decisions import (
         Decision,
@@ -105,6 +106,7 @@ def write_record(root: Path, v: dict, *, status: str = "ratified") -> str:
         d.ratified_by, d.ratified_at = "owner", "2026-12-01T00:00:00Z"
         d.recognition = {"decision": "ratify", "by": "owner", "process": "test-process",
                          "at": "2026-12-01T00:00:00Z", "fields_digest": authority_digest(d),
+                         **({"change_id": change} if change else {}),
                          "human_authorization": {"by": "owner", "at": "2026-12-01T00:00:00Z",
                                                  "statement": "fixture"}}
     write_decision(d)
@@ -211,8 +213,11 @@ class Workspace:
         assert result.exit_code == code, (result.output, result.exception)
         return json.loads(result.stdout) if result.stdout.startswith("{") else {}
 
-    def revision(self) -> str:
-        return load_ledger(self.root / ".harness/events.jsonl", load_policy(self.root))[1]
+    def revision(self, change: str | None = None) -> str:
+        from keepsail.core.knowledge import change_revision
+
+        ledger, _ = load_ledger(self.root / ".harness/events.jsonl", load_policy(self.root))
+        return change_revision(ledger, change or self.change)
 
     def operation(self, **payload) -> dict:
         self.counter += 1
@@ -241,8 +246,9 @@ class Workspace:
         )["data"]
 
     def recognize(self, v: dict, *, decision: str = "ratify") -> str:
-        """The owner's recognition, written as the record file it produces."""
-        return write_record(self.root, v, status="ratified" if decision == "ratify" else "proposed")
+        """The owner's recognition for this Change, written as the record file it produces."""
+        return write_record(self.root, v, status="ratified" if decision == "ratify" else "proposed",
+                            change=self.change)
 
     def evidence(self, kind: str, subject: str, decision: str, **extra) -> dict:
         self.counter += 1
@@ -551,3 +557,124 @@ def test_fresh_clone_receives_the_trusted_base_constraint_without_seeding(tmp_pa
     view = report(other.root, "change-b")
     assert [v["version_digest"] for v in view["constraints"]] == [digest]
     assert report(w.root, "change-a")["constraints"] == view["constraints"]
+
+
+# --- Recognition through the CLI (the owner's act, exercised in a temporary repository) ---
+
+def _recognition_evidence(w: Workspace, ids: list[str], decision: str, **extra) -> Path:
+    from keepsail.core.knowledge import policy_digest as _pd  # noqa: F401
+
+    return w.write({
+        "schema_version": "knowledge-evidence/v1", "evidence_id": f"rec-{w.counter}",
+        "kind": "recognition", "subject_id": "knowledge-records:" + ",".join(sorted(ids)),
+        "decision": decision, "process": {"id": "test-process", "version": "1"},
+        "issuer": "owner", "authorization_effect": "unchanged",
+        "original_evidence": {"decision": decision},
+        "provenance": {"policy_digest": policy()["policy_digest"]}, **extra})
+
+
+def _recognize_cli(w: Workspace, *args: str, code: int = 0) -> dict:
+    return w.cli("knowledge", "recognize", *args, "--by", "owner", "--process", "test-process",
+                 "--change", "change-a", code=code)
+
+
+def test_recognize_without_a_terminal_or_conclusion_refuses(workspace):
+    w = workspace
+    w.recognize(version(), decision="propose")
+    _recognize_cli(w, "database-choice", "--decision", "ratify", code=2)
+    assert report(w.root, "change-a")["constraints"] == []
+
+
+def test_recognize_rejects_an_empty_or_mismatched_conclusion(workspace):
+    w = workspace
+    w.recognize(version(), decision="propose")
+    _recognize_cli(w, "database-choice", "--decision", "ratify",
+                   "--evidence", str(w.write({})), code=2)
+    wrong = _recognition_evidence(w, ["other-record"], "ratify")
+    _recognize_cli(w, "database-choice", "--decision", "ratify", "--evidence", str(wrong),
+                   code=2)
+    assert report(w.root, "change-a")["constraints"] == []
+
+
+def test_recognized_conclusion_makes_the_record_effective_for_its_change(workspace):
+    from keepsail.core.decisions import parse_decision_file
+
+    w = workspace
+    w.recognize(version(), decision="propose")
+    evidence = _recognition_evidence(w, ["database-choice"], "ratify")
+    _recognize_cli(w, "database-choice", "--decision", "ratify", "--evidence", str(evidence))
+    record = parse_decision_file(w.root / "docs/knowledge/database-choice.md")
+    assert record.status == "ratified" and record.recognition["change_id"] == "change-a"
+    assert [v["knowledge_id"] for v in report(w.root, "change-a")["constraints"]] == [
+        "database-choice"]
+
+
+def test_reject_retires_a_candidate_and_the_record_stays_readable(workspace):
+    from keepsail.core.decisions import parse_decision_file
+
+    w = workspace
+    w.recognize(version(), decision="propose")
+    evidence = _recognition_evidence(w, ["database-choice"], "reject")
+    _recognize_cli(w, "database-choice", "--decision", "reject", "--evidence", str(evidence))
+    record = parse_decision_file(w.root / "docs/knowledge/database-choice.md")
+    assert record.status == "retired" and record.recognition["decision"] == "reject"
+    report(w.root, "change-a")  # still parses
+
+
+def test_supersede_recognizes_both_records_so_the_gate_accepts_them(workspace):
+    from keepsail.core.knowledge_records import (
+        recognition_problems,
+        records_at_commit,
+        records_in_workspace,
+    )
+
+    w = workspace
+    write_record(w.root, version(), change=None)
+    write_record(w.root, version(knowledge_id="db-v2", body="PostgreSQL 17+"), change=None)
+    git(w.root, "add", "docs/knowledge")
+    git(w.root, "commit", "-qm", "two ratified records")
+    base = records_at_commit(w.root, git(w.root, "rev-parse", "HEAD"))
+    authorized = _recognition_evidence(
+        w, ["database-choice"], "supersede",
+        authorization_effect="requires-human-authorization",
+        human_authorization={"by": "owner", "statement": "replace with v2"})
+    _recognize_cli(w, "database-choice", "--decision", "supersede", "--superseded-by", "db-v2",
+                   "--evidence", str(authorized))
+    head = records_in_workspace(w.root)
+    assert head.records["db-v2"].supersedes == "database-choice"
+    assert recognition_problems(base, head, policy(), change="change-a") == []
+
+
+def test_supersede_of_a_constraint_needs_human_authorization(workspace):
+    w = workspace
+    write_record(w.root, version(), change=None)
+    write_record(w.root, version(knowledge_id="db-v2", body="PostgreSQL 17+"), change=None)
+    git(w.root, "add", "docs/knowledge")
+    git(w.root, "commit", "-qm", "two ratified records")
+    git(w.root, "branch", "-f", "main", "HEAD")
+    plain = _recognition_evidence(w, ["database-choice"], "supersede")
+    _recognize_cli(w, "database-choice", "--decision", "supersede", "--superseded-by", "db-v2",
+                   "--evidence", str(plain), code=2)
+
+
+def test_a_record_recognized_in_another_change_waits_until_it_merges(workspace):
+    from keepsail.core.knowledge_records import (
+        recognition_problems,
+        records_at_commit,
+        records_in_workspace,
+    )
+
+    w = workspace
+    write_record(w.root, version(), change="change-b")  # recognized in an unmerged Change
+    assert report(w.root, "change-a")["constraints"] == []
+    base = records_at_commit(w.root, git(w.root, "rev-parse", "main"))
+    problems = recognition_problems(base, records_in_workspace(w.root), policy(), change="change-a")
+    assert any("recognized for another Change" in p for p in problems)
+
+
+def test_independence_check_treats_a_parent_path_as_dependent(workspace):
+    w = workspace
+    digest = w.recognize(version())
+    _challenge(w, digest, w.deliver()["delivery_id"], dependent_paths=["src/db"])
+    with pytest.raises(KnowledgeError, match="unresolved dependent challenge"):
+        check(w.root, "change-a", paths=["src"])
