@@ -38,6 +38,25 @@ stage: plan
 非阻塞项：`cli/decision.py` 保留（只剩 `reconcile`/`betray`）；同一个 Change 换 checkout 继续不受支持，作为已有限制
 写明；历史计划与证据中的旧路径不改。
 
+## 修订说明（修订 3）
+
+第 3 轮计划审查（证据 `dsh-plan-4ff905d2ab1e-e1b0448-20261201`）确认此前的阻塞项除新记录的形状外均已解决，新提出：
+
+1. **challenge 失去了解决路径。**删掉处置后，challenge 一旦提出就永远阻塞依赖它的路径。补上"challenge 的裁决"
+   （见 CHALLENGE）：认可流程维持原约束，或 owner 授权豁免，或记录本身被取代/退役后随交付过期消失。
+2. **本 Change 自己不交付新记录。**本 Change 按旧协议交付（生命周期用固定版本 CLI，旧账本里没有记录），
+   新目录里的记录（含新记录 `d-knowledge-records`）从合并后才对后续 Change 生效。这与"改策略的 Change 按旧义务交付"
+   同理；本节和 OLD-OBLIGATIONS 写明这是唯一的例外，新协议的交付行为在临时仓库的端到端演示中检验。
+3. **`legacy-ratify` 要求"与 base 完全相同"会拒绝正常的 reconcile。**改为只看承载权威的字段与 `recognition` 是否未变。
+4. **新记录 `d-knowledge-records` 缺 review 块**，按现文是 tier-3，reconcile 会拒绝。补上 review 块（tier-2），锚在
+   `core/decisions.py`。
+
+非阻塞项：`recognition` 记录 `human_authorization` 的出处；`knowledge-trace/v1` 带 digest，新闸门拒绝新增的旧格式
+checkpoint；`core/reducer.py` 纳入范围以登记历史事件类型；`knowledge check` 保留 tier-1 可执行检查；`recognize` 在认可
+带 check 的记录前照旧做咬合测试；tier-2 数量更正为"现有 8 条 + 新记录 = 9 条"；补场景；写明测量方法；
+`doc refs --gate` 只检查文档里反引号中的标识符（不检查路径），被删除的函数名若仍出现在非计划文档中，随文档改写处理，
+`done` 前必须通过。
+
 ## 修订说明（修订 2）
 
 第 2 轮计划审查（证据 `dsh-plan-df98f28ffa4c-2819e39-20261201`）确认修订 1 的第 1–3 条已解决，拒绝理由：
@@ -130,11 +149,13 @@ stage: plan
   列出每条正文后，要求在交互终端里输入确认短语；没有交互终端时拒绝，除非用 `--evidence -` 提供
   认可流程的结论（与现行 evidence 字段相同：process、issuer、decision、original_evidence）。
   这不是防 owner 伪造的机制，只是让"认可"成为一个明确的人工动作，agent 在正常流程里做不了。
-- 写入记录的 `recognition`：decision、by、process、at，以及认可后该记录承载权威字段的摘要
+- 写入记录的 `recognition`：decision、by、process、at、`human_authorization`（需要时：授权人、时间、原话或其出处的引用），
+  以及认可后该记录承载权威字段的摘要
   （status、authority、applies_to、正文哈希、supersedes、superseded_by）。改变生效约束的权威、缩小其适用范围、
   退役生效约束，仍要求 `human_authorization`（同现行规则）。
 - `knowledge new` 只产生 `proposed`。生效、取代、退役这三个改变权威的动作只能经由 `recognize`。
 - AGENTS.md 模板改为：agent 只提候选，永远不执行 `recognize`。
+- 认可一条带 `check` 的记录前，照旧先做咬合测试（反例必须让检查失败），与现行 `decision ratify` 相同。
 - 可信基线上没有启用的 `.harness/knowledge-recognition.yaml` 时，`knowledge recognize` 拒绝并提示先由 owner 启用策略
   （文档给出最小策略样例）；此时只能提候选，已有 ratified 记录（含 `legacy-ratify`）照旧有效。
 
@@ -161,7 +182,7 @@ stage: plan
   checkpoint、seed、legacy bootstrap。
 - attestation 的三种格式都保留，按现有条件选用（v1：未启用知识协议；v2：启用知识协议的普通 Change；v3：评审策略为 v2
   或改了策略的 Change）。v2 与 v3 快照中的 `knowledge_checkpoint` 字段换成
-  `{"schema_version": "knowledge-trace/v1", "records_commit": <head>}`，并把本 Change 的知识事件当作普通生命周期事件
+  `{"schema_version": "knowledge-trace/v1", "records_commit": <head>, "digest": ...}`（带 digest，现行 v2 读取器要求），，并把本 Change 的知识事件当作普通生命周期事件
   放进快照（现在它们被剔出生命周期行）；v1 本来就是本 Change 事件的原样副本，不需要改。交付里的正文按文本哈希对应
   Git 中的记录。
 - 不再向本地日志追加 `knowledge_checkpointed`。
@@ -183,13 +204,25 @@ stage: plan
 - challenge 不释放约束；依赖它的动作等待裁决，独立工作可以继续。语义同现行。
 - 本 Change 不会遇到在途 Change：日志里除本 Change 外没有未结束的 Change。
 
+### CHALLENGE challenge 的裁决（修订 3）
+
+- 本 Change 的 agent 或评审者对某条记录的某个版本提出 challenge（声明依赖路径或 global）。challenge 不解除约束；
+  依赖它的路径上的动作阻塞，独立工作可以继续（同现行）。
+- 阻塞在以下任一情况下解除：
+  1. 认可流程给出 `uphold` 结论（约束维持，工作照约束做）：issuer/process 在认可策略内；
+  2. owner 授权的豁免（`not_applicable`，带 `human_authorization`）：该 Change 不受此版本约束；
+  3. 被质疑的版本不再生效（经认可被取代或退役，并已进入本 Change 的树）：challenge 随之失效，交付按新集合过期重做。
+- 结论记在该 Change 的本地日志，随 attestation 进入追溯；合并闸门核对：依赖未解决 challenge 的路径不能有改动，
+  或者该 challenge 已按上述方式解决。
+
 ### GATE 合并闸门只读两个提交
 
 对每个新增的 v2 或 v3 attestation，知识部分只做这些，读取 base 和 head 两个提交上的记录。
 base 的记录从 base 的配置目录读，head 的记录从 head 的配置目录读，按 id 对应：
 
-1. head 上的记录全部可解析，ratified 正文哈希一致；每条 ratified 记录都有 `recognition`
-   （`legacy-ratify` 只允许出现在与 base 完全相同的记录上）。
+1. head 上的记录全部可解析，ratified 正文哈希一致；每条 ratified 记录都有 `recognition`。
+   `legacy-ratify` 只允许出现在承载权威的字段与 `recognition` 都与 base 相同的记录上；`reconciled_*` 等不承载权威的
+   字段变化不影响这一点（reconcile 照常可用）。
 2. base 上的每条记录在 head 上都存在：记录不可删除，只能退役（退役后文件保留）。
 3. 与 base 相比，承载权威的字段（status、authority、applies_to、正文哈希、supersedes、superseded_by、recognition）有任何不同的记录，
    以及 head 上新出现且不是 `proposed` 的记录，必须带有新的 `recognition`：issuer/process 在 **base** 的认可策略里，
@@ -197,7 +230,8 @@ base 的记录从 base 的配置目录读，head 的记录从 head 的配置目�
    还必须带 `human_authorization`。base 上未改动的旧记录（含 `legacy-ratify`）照旧有效。
 4. 用 head 上的记录和 code subject 清单计算适用集合，扣除本 Change 中有 owner 授权的豁免后，与本 Change 最后一次交付一致；
    未解决的 challenge 按现行规则处理。
-5. 不读取任何历史 attestation 或 checkpoint。
+5. 新增的 attestation 若仍带旧的 knowledge-checkpoint，拒绝（合并后的 Change 都用 knowledge-trace/v1）。
+6. 不读取任何历史 attestation 或 checkpoint。
 
 成本只取决于当前记录数和本 Change 的事件数，不随合并的 Change 数量增长。
 
@@ -249,7 +283,7 @@ Change，不使用保留的 `RISK-BOUNDARY` 承诺，也不需要 `policy accept
 
 1. CI 作业 `attest-verify` 的知识验证语义（见 GATE）。本 Change 自己仍由 base 上的旧验证器验证。
 2. CI 作业 `decision-check`：命令改为 `keepsail knowledge check --gate-reconcile`，扫描目录与锚点关键字改名，
-   新增记录 frontmatter 校验。
+   新增记录 frontmatter 校验；tier-1 可执行检查、dangling 检查、正文哈希锁与 tier-2 suspect 检查照旧保留。
 3. `merge-gate.yml` 中 `candidate-acceptance` 的测试列表（其中的知识测试文件被删除或改写）。
 4. decision 的认可从此受 `.harness/knowledge-recognition.yaml` 约束（收紧，不放宽）。策略文件本身不改。
 
@@ -273,15 +307,19 @@ Change，不使用保留的 `RISK-BOUNDARY` 承诺，也不需要 `policy accept
      （作者起草文字，owner 确认并执行）：
      - `d-events-append-only`：正文收窄为"Change 生命周期事件日志"，`--decision ratify`（重新认可新正文）；
      - 新记录 `d-knowledge-records`：`authority: constraint`，`applies_to: {global: true}`，`source` 指向本计划，
-       正文说明记录目录、格式、四状态与"只由认可的人或流程改变权威"；先 `knowledge new`，再 `--decision ratify`；
+       正文说明记录目录、格式、四状态与"只由认可的人或流程改变权威"，带 review 块（tier-2），锚在 `core/decisions.py`
+       （起草稿见 `.harness/scratch/<slug>/owner-record-drafts.md`，不入库）；先 `knowledge new`，再 `--decision ratify`；
        同时对 `d-decision-records` 执行 `--decision supersede`（`superseded_by: d-knowledge-records`）；
      - `d-dangling-check`、`d-keepsail-pitfall-is-proposed-decision`：命令名、关键字随改名更新，`--decision ratify`。
        另外，`d-dangling-check` 现有正文把 dangling-up/dangling-down 两个方向写反了（代码里 dangling-up 是"锚点指向
        非 ratified 的 id"，阻塞），新正文按代码的实际行为写，请 owner 一并确认。
-  3. 锚点改名会改动所有带锚点的源码文件，现有 9 条 ratified tier-2 记录（含上面重新认可的几条和新记录）都会变成
-     suspect。按它们正文的指示，由作者逐条复核锚定的代码，仍成立则用新 CLI 执行 `decision reconcile`，写明理由；
+  3. 锚点改名会改动所有带锚点的源码文件，tier-2 记录都会变成 suspect：现有 ratified tier-2 中除被取代的
+     `d-decision-records` 外的 8 条，加上新记录，共 9 条。按它们正文的指示，由作者逐条复核锚定的代码，仍成立则用新 CLI 执行 `decision reconcile`，写明理由；
      不成立则 `decision betray` 并停下来问 owner。
   4. 提交前 `knowledge check --gate-reconcile` 必须通过（与 CI 的 decision-check 作业相同）。
+- **唯一的例外：本 Change 自己不按新协议交付。**它的交付义务按旧协议在旧账本上计算（当前适用约束为空集），
+  新目录中的记录（含新记录）从本 Change 合并后才对后续 Change 生效，与"改策略的 Change 按旧义务交付"同理。
+  新协议的交付、检查、豁免、challenge 裁决与闸门，在临时仓库的端到端演示中完整走一遍，结果附在 PR 中。
 - 计划审查和代码审查都用认可的 `dsh-subagent-review`（现行 v1 流程，第 2 个 Change 才改评审包）。
 
 ## 验证
@@ -297,7 +335,9 @@ Change，不使用保留的 `RISK-BOUNDARY` 承诺，也不需要 `policy accept
 | 本地日志增长 | 每次 attest 追加一个 checkpoint（最大 13 MB） | 不再追加 |
 | 知识相关测试耗时 | `test_knowledge_delivery` 213 s、`unit/core/test_knowledge` 179 s | 实测记录，不设硬门槛 |
 
-在临时仓库里对新代码实测上述项目，结果写进 PR 描述；完整串行 pytest 的耗时也记录。
+测量方法：同一台 Windows 机器；耗时用命令前后的墙钟时间；git 调用数用 `GIT_TRACE` 输出中的进程启动行计数。
+改前数字取 2026-11-30 的实测；改后在本仓库（`attest write`/`verify` 的知识部分）和一个合成仓库（50 个已合并 Change）上
+各测一次，结果与原始输出附在 PR 中；完整串行 pytest 的耗时也记录。
 
 ### 语义场景（每条对应测试）
 
@@ -317,9 +357,13 @@ Change，不使用保留的 `RISK-BOUNDARY` 承诺，也不需要 `policy accept
    不含 K@v2 的交付，且该豁免出现在 B 的 attestation 中。
 6b. **调整改变承诺时走 plan 修订**：按 v2 调整需要改验收标准时，必须提交 plan 修订并获认可审查，旧批准不覆盖。
 7. **challenge 不释放约束**：challenge 之后，依赖它的路径仍受阻，独立路径可以继续。
+7a. **challenge 的裁决**：`uphold` 后阻塞解除、约束照旧适用；owner 授权的豁免后阻塞解除且交付不含该版本；
+   被质疑的版本经认可被取代后，challenge 失效、交付过期需重做；缺少 `human_authorization` 的豁免被拒绝。
 8. **#147**：只改不相关路径的提交后，交付仍然有效；改到匹配路径后失效。
 9. **追溯恢复**：记录被取代后，从 attestation 和 Git 能恢复当时交付的正文与认可来源。
 10. **历史不受影响**：现有 `.harness/attestations/` 字节不变；含旧知识事件的日志能正常推导所有 Change 的状态。
+10a. **legacy 记录可 reconcile**：一条 `legacy-ratify` 记录只改了 `reconciled_*`，新闸门接受；改了 `applies_to`
+    而没有新认可，拒绝。
 11. **成本不随历史增长**：在有 50 个已合并 Change 的合成仓库上，attest verify 的 git 调用数与只有 1 个时相同。
 
 ### 已有限制（不在本 Change 解决）
@@ -333,7 +377,7 @@ Change，不使用保留的 `RISK-BOUNDARY` 承诺，也不需要 `policy accept
 
 ## 范围（估计）
 
-源码：`src/keepsail/core/knowledge.py`、`core/knowledge_checkpoint.py`（删除）、`core/decisions.py`、
+源码：`src/keepsail/core/reducer.py`（登记历史事件类型）、`src/keepsail/core/knowledge.py`、`core/knowledge_checkpoint.py`（删除）、`core/decisions.py`、
 `core/decision_check.py`、`core/authoring_check.py`、`core/check_runner.py`、`core/anchor_scanner.py`、
 `core/doc_refs.py`、`core/context.py`、`core/emit_validation.py`、`core/events.py`、`core/transitions.py`、
 `core/approval.py`、`core/recovery.py`、`core/attestation_format.py`、`core/attestation_replay.py`、
