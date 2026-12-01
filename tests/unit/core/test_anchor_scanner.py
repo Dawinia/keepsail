@@ -3,7 +3,7 @@
 The scanner takes a required ``keyword`` and collects every ``<keyword><id>``
 sentinel found beneath a workspace root. These tests exercise the pure function
 directly with synthetic fixtures; the live callers (`decision check` /
-`decision show`) pass ``keyword="@decision:"``.
+`decision show`) pass ``keyword="@knowledge:"``.
 """
 from __future__ import annotations
 
@@ -117,32 +117,32 @@ def _w(p: Path, text: str) -> None:
 
 
 def test_keyword_param_scans_decision(tmp_path: Path) -> None:
-    _w(tmp_path / "src/a.py", "# @decision:d-foo\n")
+    _w(tmp_path / "src/a.py", "# @knowledge:d-foo\n")
     _w(tmp_path / "src/b.py", "# @capability:cap-foo\n")
-    assert scan_sentinels(tmp_path, keyword="@decision:") == {"d-foo"}
+    assert scan_sentinels(tmp_path, keyword="@knowledge:") == {"d-foo"}
     # a different keyword selects a different namespace:
     assert scan_sentinels(tmp_path, keyword="@capability:") == {"cap-foo"}
 
 
 def test_exclude_globs_drops_matches(tmp_path: Path) -> None:
-    _w(tmp_path / "src/a.py", "# @decision:d-foo\n")
-    _w(tmp_path / "docs/decisions/d-foo.md", "@decision:d-foo in prose\n")
+    _w(tmp_path / "src/a.py", "# @knowledge:d-foo\n")
+    _w(tmp_path / "docs/decisions/d-foo.md", "@knowledge:d-foo in prose\n")
     found = scan_sentinels(
-        tmp_path, keyword="@decision:", exclude_globs=["docs/**", "docs/decisions/**"]
+        tmp_path, keyword="@knowledge:", exclude_globs=["docs/**", "docs/decisions/**"]
     )
     assert found == {"d-foo"}  # the docs occurrence is excluded
 
 
 def test_locations_keyword_and_exclude(tmp_path: Path) -> None:
-    _w(tmp_path / "src/a.py", "x = 1  # @decision:d-foo\n")
-    _w(tmp_path / "docs/decisions/d-foo.md", "@decision:d-foo\n")
+    _w(tmp_path / "src/a.py", "x = 1  # @knowledge:d-foo\n")
+    _w(tmp_path / "docs/decisions/d-foo.md", "@knowledge:d-foo\n")
     locs = scan_sentinel_locations(
-        tmp_path, keyword="@decision:", exclude_globs=["docs/decisions/**"]
+        tmp_path, keyword="@knowledge:", exclude_globs=["docs/decisions/**"]
     )
     assert locs == {"d-foo": [("src/a.py", 1)]}
 
 
 def test_uppercase_anchor_is_captured(tmp_path: Path) -> None:
     # fail-open guard: an uppercase id must still be SEEN (so it can dangle-up).
-    _w(tmp_path / "src/a.py", "# @decision:d-Foo\n")
-    assert scan_sentinels(tmp_path, keyword="@decision:") == {"d-Foo"}
+    _w(tmp_path / "src/a.py", "# @knowledge:d-Foo\n")
+    assert scan_sentinels(tmp_path, keyword="@knowledge:") == {"d-Foo"}

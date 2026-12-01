@@ -29,14 +29,14 @@ def _ratified(root: Path, did: str) -> None:
 
 def test_clean_repo(tmp_path):
     _ratified(tmp_path, "d-a")
-    _w(tmp_path / "src/a.py", "# @decision:d-a\n")
+    _w(tmp_path / "src/a.py", "# @knowledge:d-a\n")
     r = run_check(tmp_path)
     assert r.dangling_up == [] and r.dangling_down == [] and r.errors == []
     assert r.ok is True
 
 
 def test_dangling_up_anchor_no_decision(tmp_path):
-    _w(tmp_path / "src/a.py", "# @decision:d-ghost\n")
+    _w(tmp_path / "src/a.py", "# @knowledge:d-ghost\n")
     r = run_check(tmp_path)
     assert [(d.id, d.file, d.line) for d in r.dangling_up] == [("d-ghost", "src/a.py", 1)]
     assert r.ok is False
@@ -44,7 +44,7 @@ def test_dangling_up_anchor_no_decision(tmp_path):
 
 def test_anchor_to_proposed_is_dangling_up(tmp_path):
     _w(tmp_path / "docs/decisions/d-a.md", "---\nid: d-a\nstatus: proposed\n---\nx\n")
-    _w(tmp_path / "src/a.py", "# @decision:d-a\n")
+    _w(tmp_path / "src/a.py", "# @knowledge:d-a\n")
     r = run_check(tmp_path)
     assert [d.id for d in r.dangling_up] == ["d-a"]
 
@@ -65,7 +65,7 @@ def test_superseded_not_counted_down(tmp_path):
 
 def test_anchor_to_superseded_is_dangling_up(tmp_path):
     _w(tmp_path / "docs/decisions/d-a.md", "---\nid: d-a\nstatus: superseded\n---\nx\n")
-    _w(tmp_path / "src/a.py", "# @decision:d-a\n")
+    _w(tmp_path / "src/a.py", "# @knowledge:d-a\n")
     r = run_check(tmp_path)
     assert [d.id for d in r.dangling_up] == ["d-a"]  # leftover anchor blocks
 
@@ -80,15 +80,15 @@ def test_errors_surface(tmp_path):
 def test_docs_decisions_never_self_match(tmp_path):
     # A record mentioning its own anchor in prose must NOT count as an anchor.
     _w(tmp_path / "docs/decisions/d-a.md",
-       "---\nid: d-a\nstatus: ratified\n---\nuse @decision:d-a in code\n")
+       "---\nid: d-a\nstatus: ratified\n---\nuse @knowledge:d-a in code\n")
     r = run_check(tmp_path)
     # no source anchor exists → d-a is dangling-down, NOT satisfied by its own prose
     assert r.dangling_down == ["d-a"] and r.dangling_up == []
 
 
 def test_dangling_up_sorted(tmp_path):
-    _w(tmp_path / "src/z.py", "# @decision:d-b\n")
-    _w(tmp_path / "src/a.py", "# @decision:d-a\n")
+    _w(tmp_path / "src/z.py", "# @knowledge:d-b\n")
+    _w(tmp_path / "src/a.py", "# @knowledge:d-a\n")
     r = run_check(tmp_path)
     assert [d.id for d in r.dangling_up] == ["d-a", "d-b"]
 
@@ -119,7 +119,7 @@ def test_violated_decision_drops_from_effective_ratified(tmp_path):
     _w(tmp_path / "docs/decisions/d-x.md",
        f"---\nid: d-x\nstatus: ratified\nratified_by: a@b.com\n"
        f"ratified_text_hash: sha256:deadbeef\n---\n{body}\n")
-    _w(tmp_path / "src/m.py", "# @decision:d-x\nx = 1\n")
+    _w(tmp_path / "src/m.py", "# @knowledge:d-x\nx = 1\n")
     res = run_check(tmp_path)
     assert any(d.id == "d-x" for d in res.dangling_up)  # anchor now dangles up
 
@@ -157,7 +157,7 @@ def test_ratified_without_hash_warns_not_blocks(tmp_path):
 def _write_tier2(ws: Path, *, reconciled_anchors=None, status="ratified",
                  anchor_src="src/x.py") -> None:
     """Emit a well-formed ratified tier-2 record (``review`` block, valid
-    body hash) + anchor a source file with ``# @decision:d-t2``."""
+    body hash) + anchor a source file with ``# @knowledge:d-t2``."""
     body = "```review\nthe author must hand-review this.\n```"
     fm: dict[str, object] = {"id": "d-t2", "status": status,
                              "ratified_text_hash": compute_body_hash(body)}
@@ -165,7 +165,7 @@ def _write_tier2(ws: Path, *, reconciled_anchors=None, status="ratified",
         fm["reconciled_anchors"] = dict(reconciled_anchors)
     fm_text = yaml.safe_dump(fm, sort_keys=False).strip()
     _w(ws / "docs/decisions/d-t2.md", f"---\n{fm_text}\n---\n{body}\n")
-    _w(ws / anchor_src, "# @decision:d-t2\nx = 1\n")
+    _w(ws / anchor_src, "# @knowledge:d-t2\nx = 1\n")
 
 
 def test_tier2_unreconciled_when_anchored_but_no_baseline(tmp_path):
@@ -188,7 +188,7 @@ def test_tier2_suspect_when_anchored_file_changes(tmp_path):
     baseline = {"src/x.py": fingerprint_file(tmp_path, "src/x.py")}
     _write_tier2(tmp_path, reconciled_anchors=baseline)
     # mutate the anchored file AFTER recording the baseline
-    _w(tmp_path / "src/x.py", "# @decision:d-t2\nx = 1\ny = 2\n")
+    _w(tmp_path / "src/x.py", "# @knowledge:d-t2\nx = 1\ny = 2\n")
     res = run_check(tmp_path)
     assert [s.id for s in res.suspect_tier2] == ["d-t2"]
     assert "src/x.py" in res.suspect_tier2[0].changed_files
@@ -199,7 +199,7 @@ def test_tier2_suspect_on_new_anchor_not_in_baseline(tmp_path):
     baseline = {"src/x.py": fingerprint_file(tmp_path, "src/x.py")}
     _write_tier2(tmp_path, reconciled_anchors=baseline)
     # a second anchored file absent from the baseline
-    _w(tmp_path / "src/y.py", "# @decision:d-t2\nz = 3\n")
+    _w(tmp_path / "src/y.py", "# @knowledge:d-t2\nz = 3\n")
     res = run_check(tmp_path)
     assert "src/y.py" in res.suspect_tier2[0].changed_files
 
@@ -208,7 +208,7 @@ def test_retired_tier2_never_suspect(tmp_path):
     _write_tier2(tmp_path, status="retired")
     baseline = {"src/x.py": fingerprint_file(tmp_path, "src/x.py")}
     _write_tier2(tmp_path, reconciled_anchors=baseline, status="retired")
-    _w(tmp_path / "src/x.py", "# @decision:d-t2\nx = 1\ny = 2\n")
+    _w(tmp_path / "src/x.py", "# @knowledge:d-t2\nx = 1\ny = 2\n")
     res = run_check(tmp_path)
     assert not res.suspect_tier2 and not res.unreconciled_tier2
 
@@ -237,9 +237,9 @@ def test_tier1_and_tier3_untouched_by_suspect_logic(tmp_path):
     # tier-1: ```check block
     _w(tmp_path / "docs/decisions/d-c.md",
        "---\nid: d-c\nstatus: ratified\n---\n```check\ntrue\n```\n")
-    _w(tmp_path / "src/c.py", "# @decision:d-c\n")
+    _w(tmp_path / "src/c.py", "# @knowledge:d-c\n")
     # tier-3: no fenced block at all
     _ratified(tmp_path, "d-ctx")
-    _w(tmp_path / "src/ctx.py", "# @decision:d-ctx\n")
+    _w(tmp_path / "src/ctx.py", "# @knowledge:d-ctx\n")
     res = run_check(tmp_path)
     assert not res.suspect_tier2 and not res.unreconciled_tier2

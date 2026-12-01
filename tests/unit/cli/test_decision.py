@@ -255,7 +255,7 @@ def test_show_lists_fields_and_anchors(tmp_path):
     root = _init(tmp_path)
     _new_ratified(root, "d-a")
     (root / "src").mkdir()
-    (root / "src/x.py").write_text("# @decision:d-a\n", encoding="utf-8")
+    (root / "src/x.py").write_text("# @knowledge:d-a\n", encoding="utf-8")
     r = CliRunner().invoke(main, ["--workspace", str(root), "decision", "show", "d-a"])
     assert r.exit_code == 0, r.output
     assert "d-a" in r.output and "ratified" in r.output
@@ -272,7 +272,7 @@ def test_check_clean_exit0(tmp_path):
     root = _init(tmp_path)
     _new_ratified(root, "d-a")
     (root / "src").mkdir()
-    (root / "src/x.py").write_text("# @decision:d-a\n", encoding="utf-8")
+    (root / "src/x.py").write_text("# @knowledge:d-a\n", encoding="utf-8")
     r = CliRunner().invoke(main, ["--workspace", str(root), "decision", "check"])
     assert r.exit_code == 0, r.output
 
@@ -280,7 +280,7 @@ def test_check_clean_exit0(tmp_path):
 def test_check_dangling_up_exit2(tmp_path):
     root = _init(tmp_path)
     (root / "src").mkdir()
-    (root / "src/x.py").write_text("# @decision:d-ghost\n", encoding="utf-8")
+    (root / "src/x.py").write_text("# @knowledge:d-ghost\n", encoding="utf-8")
     r = CliRunner().invoke(main, ["--workspace", str(root), "decision", "check"])
     assert r.exit_code == 2
     assert "d-ghost" in r.output
@@ -308,7 +308,7 @@ def test_check_error_dominates_dangling_up(tmp_path):
     (root / "docs/decisions").mkdir(parents=True)
     (root / "docs/decisions/d-a.md").write_text("no frontmatter\n", encoding="utf-8")
     (root / "src").mkdir()
-    (root / "src/x.py").write_text("# @decision:d-ghost\n", encoding="utf-8")
+    (root / "src/x.py").write_text("# @knowledge:d-ghost\n", encoding="utf-8")
     r = CliRunner().invoke(main, ["--workspace", str(root), "decision", "check"])
     assert r.exit_code == 3
 
@@ -317,7 +317,7 @@ def test_check_json_envelope(tmp_path):
     # --json is the GLOBAL flag (root position) → frozen 6-key envelope.
     root = _init(tmp_path)
     (root / "src").mkdir()
-    (root / "src/x.py").write_text("# @decision:d-ghost\n", encoding="utf-8")
+    (root / "src/x.py").write_text("# @knowledge:d-ghost\n", encoding="utf-8")
     r = CliRunner().invoke(main, ["--workspace", str(root), "--json", "decision", "check"])
     payload = json.loads(r.output)
     assert payload["command"] == "decision check"
@@ -477,7 +477,7 @@ def test_changed_runs_touched_anchor_and_skips_untouched(tmp_path):
     def mk(did, fname):
         body = (f"No BAD in {fname}.\n\n```check\n! grep -rIn BAD src/{fname}\n```\n\n"
                 f"```counterexample path=src/{fname}\nBAD\n```\n")
-        (root / f"src/{fname}").write_text(f"# @decision:{did}\nclean = True\n")
+        (root / f"src/{fname}").write_text(f"# @knowledge:{did}\nclean = True\n")
         _w(root / f"docs/decisions/{did}.md", f"---\nid: {did}\nstatus: proposed\n---\n{body}")
 
     def sh(*a):
@@ -495,10 +495,10 @@ def test_changed_runs_touched_anchor_and_skips_untouched(tmp_path):
     sh("commit", "-m", "clean")
     inv("ratify", "d-a")
     inv("ratify", "d-b")
-    (root / "src/b.py").write_text("# @decision:d-b\nBAD\n")
+    (root / "src/b.py").write_text("# @knowledge:d-b\nBAD\n")
     sh("add", "src/b.py")
     sh("commit", "-m", "b")
-    (root / "src/a.py").write_text("# @decision:d-a\nBAD\n")          # uncommitted -> in diff HEAD
+    (root / "src/a.py").write_text("# @knowledge:d-a\nBAD\n")          # uncommitted -> in diff HEAD
     r = inv("check", "--changed")
     assert r.exit_code == 2 and "d-a" in r.output       # touched anchor's check ran + caught
     assert "d-b" not in r.output                         # committed (untouched vs HEAD) -> skipped
@@ -519,7 +519,7 @@ def _seed_tier2(root, *, baseline="none", changed=False):
     (root / "docs" / "decisions").mkdir(parents=True, exist_ok=True)
     (root / "src").mkdir(parents=True, exist_ok=True)
     src = root / "src" / "x.py"
-    src.write_text("v = 1  # @decision:d-t2\n", encoding="utf-8")
+    src.write_text("v = 1  # @knowledge:d-t2\n", encoding="utf-8")
     anchors = None
     if baseline == "match":
         anchors = {"src/x.py": fingerprint_file(root, "src/x.py")}
@@ -532,7 +532,7 @@ def _seed_tier2(root, *, baseline="none", changed=False):
                  ratified_text_hash=compute_body_hash(body))
     write_decision(d)
     if changed:
-        src.write_text("v = 2  # @decision:d-t2\n", encoding="utf-8")
+        src.write_text("v = 2  # @knowledge:d-t2\n", encoding="utf-8")
     return root
 
 
@@ -706,7 +706,7 @@ def test_ratify_does_not_auto_reconcile(tmp_path):
     root = tmp_path
     (root / ".harness").mkdir(parents=True, exist_ok=True)
     (root / "src").mkdir(parents=True, exist_ok=True)
-    (root / "src" / "x.py").write_text("v = 1  # @decision:d-t2\n", encoding="utf-8")
+    (root / "src" / "x.py").write_text("v = 1  # @knowledge:d-t2\n", encoding="utf-8")
     CliRunner().invoke(main, ["--workspace", str(root), "decision", "new", "d-t2",
                               "--text", "Body.\n\n```review\ncrit\n```"])
     CliRunner().invoke(main, ["--workspace", str(root), "decision", "ratify", "d-t2"])

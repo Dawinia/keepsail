@@ -12,6 +12,12 @@ last_reconcile_justification: The reducer clears only per-change derived state b
   event sequences derive identical state.
 reconciled_anchors:
   src/keepsail/core/reducer.py: sha256:347de44b44d51f3c7d6e5429a6cfe5a7998bf9a291ba6211c06362f5e0abd02d
+authority: constraint
+applies_to:
+  global: true
+recognition:
+  decision: legacy-ratify
+  note: ratified before Git-resident knowledge records; pending owner batch review
 ---
 State is a pure left-fold over the event log; never mutated in place.
 

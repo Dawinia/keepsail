@@ -6,6 +6,12 @@ ratified_at: '2026-10-23T14:02:31.159634Z'
 supersedes: d-core-is-base
 ratified_text_hash: sha256:3288f9d22784cfc5b5f40b4ff5e79c11146c8aee921970fd50267f965fc200b9
 authoring_time: true
+authority: constraint
+applies_to:
+  global: true
+recognition:
+  decision: legacy-ratify
+  note: ratified before Git-resident knowledge records; pending owner batch review
 ---
 core/ is the base layer: it must not import the upper layers cli/gates/sensors/engineering.
 

@@ -132,6 +132,14 @@ def _run_checks_parallel(
         ]
 
 
+def _records_dir(d: Decision) -> str:
+    """The record's own directory name as recorded on its path (default docs/knowledge)."""
+    if d.path is None:
+        return "docs/knowledge"
+    parts = d.path.parts
+    return "/".join(parts[-3:-1]) if len(parts) >= 3 else d.path.parent.name
+
+
 def _to_verdict(results: list[tuple[Decision, CheckRun]]) -> Verdict:
     """Split (decision, run) pairs into violations and unavailable, dropping satisfied
     checks. An `unavailable` result (could-not-run exit code) is NOT 'you violated X'."""
@@ -147,7 +155,7 @@ def _to_verdict(results: list[tuple[Decision, CheckRun]]) -> Verdict:
                 Violation(
                     decision_id=d.id,
                     detail=run.detail,
-                    decision_doc_path=f"docs/decisions/{d.id}.md",
+                    decision_doc_path=f"{_records_dir(d)}/{d.id}.md",
                 )
             )
     violations.sort(key=lambda v: v.decision_id)

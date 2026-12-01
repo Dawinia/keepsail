@@ -14,6 +14,12 @@ last_reconcile_justification: Reviewed full gate diff and canonical whitelist br
   exact code review remains required.
 reconciled_anchors:
   src/keepsail/gates/pre_tool_use.py: sha256:cdfb8ef62c1e4018899c2871c50b9fa77130a68e67c219970c712896813822b5
+authority: constraint
+applies_to:
+  global: true
+recognition:
+  decision: legacy-ratify
+  note: ratified before Git-resident knowledge records; pending owner batch review
 ---
 The pre-tool-use gate governs files that will enter git as product; its allowances are hard-coded path whitelists, never derived from gitignore status.
 

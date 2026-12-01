@@ -15,6 +15,12 @@ last_reconcile_justification: 'Reviewed full decisions/gate diff: existing lifec
   states. 96 gate tests passed; independent exact code review remains required.'
 reconciled_anchors:
   src/keepsail/gates/decisions.py: sha256:3b415033b7492047cf634cf8a1198933d0169f640bd4bbb27cc28f22c202727d
+authority: constraint
+applies_to:
+  global: true
+recognition:
+  decision: legacy-ratify
+  note: ratified before Git-resident knowledge records; pending owner batch review
 ---
 Gate policy lives in one module (gates.decisions); the in-process gate reads it, neither invents nor forks policy.
 

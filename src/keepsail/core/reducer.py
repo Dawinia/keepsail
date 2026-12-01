@@ -46,7 +46,7 @@ log = logging.getLogger("keepsail.reducer")
 CLOCK_DRIFT_WARN_THRESHOLD_S = 60
 
 
-# @decision:d-state-pure-fold
+# @knowledge:d-state-pure-fold
 def derive_state(events_file: Path) -> dict[str, ChangeState]:
     if not events_file.exists():
         return {}

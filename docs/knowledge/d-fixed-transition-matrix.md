@@ -13,6 +13,12 @@ last_reconcile_justification: 'Plan 2026-11-27-git-subprocess-cost C9: transitio
   The new event never changes state.'
 reconciled_anchors:
   src/keepsail/core/transitions.py: sha256:02b2bfd20a8f4d2a7be881293c46a475bae00ced603718a56830196e684e3b10
+authority: constraint
+applies_to:
+  global: true
+recognition:
+  decision: legacy-ratify
+  note: ratified before Git-resident knowledge records; pending owner batch review
 ---
 State transitions come only from the fixed declared matrix; no ad-hoc transition.
 

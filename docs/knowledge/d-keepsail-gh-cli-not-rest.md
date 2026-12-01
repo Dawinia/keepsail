@@ -6,6 +6,12 @@ ratified_at: '2026-10-23T14:02:33.540862Z'
 supersedes: d-gh-cli-not-rest
 ratified_text_hash: sha256:81a1099345427bec038644c8c91efda883790c1b421ea30e88f00b545ee710f3
 authoring_time: true
+authority: constraint
+applies_to:
+  global: true
+recognition:
+  decision: legacy-ratify
+  note: ratified before Git-resident knowledge records; pending owner batch review
 ---
 GitHub access goes through the gh CLI, never raw REST.
 

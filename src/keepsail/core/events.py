@@ -124,7 +124,7 @@ class Actor:
     identifier: str
 
 
-# @decision:d-events-append-only
+# @knowledge:d-events-append-only
 @dataclass(frozen=True)
 class Event:
     """A single event in events.jsonl. Frozen — events are immutable.

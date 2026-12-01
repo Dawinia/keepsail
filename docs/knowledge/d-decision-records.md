@@ -14,6 +14,12 @@ last_reconcile_justification: Compared the complete anchored modules with 9442ba
   canonical hard-coded gate allowances remain intact. Re-stamp anchors at src/keepsail.
 reconciled_anchors:
   src/keepsail/core/decisions.py: sha256:72f807061b65b67e7cf3d67d6048c950667915d08e91364592a0c68567ba694a
+authority: constraint
+applies_to:
+  global: true
+recognition:
+  decision: legacy-ratify
+  note: ratified before Git-resident knowledge records; pending owner batch review
 ---
 Decisions are one-file-per-record under docs/decisions/, four-state lifecycle.
 

@@ -6,6 +6,12 @@ ratified_at: '2026-11-28T03:04:07.393956Z'
 supersedes: d-policy-replay-offline-v2
 ratified_text_hash: sha256:c530109be8c477bcdc8555d3392ac089027a08f0b6dbaa09c1e8573e88e367c1
 authoring_time: true
+authority: constraint
+applies_to:
+  global: true
+recognition:
+  decision: legacy-ratify
+  note: ratified before Git-resident knowledge records; pending owner batch review
 ---
 Delivery-policy, no-review, v3 replay and Git-object paths use committed Git evidence and do not access the network.
 

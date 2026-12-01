@@ -1,10 +1,12 @@
-"""Decision records — the human-ratified unit anchors root in.
+"""Knowledge records — the recognized unit that binds later work.
 
-One file per decision at ``docs/decisions/<id>.md`` (markdown + YAML
-frontmatter). Pure: parse / validate / load / serialize. No CLI, no events.
-See docs/plans/2026-06-08-decision-records-anchors-design.md §2 / §4.4.
+One file per record at ``<records_dir>/<id>.md`` (markdown + YAML frontmatter;
+``records_dir`` defaults to ``docs/knowledge`` and is configurable in
+``.harness/knowledge.yaml``). Pure apart from reading those files: parse /
+validate / load / serialize. No CLI, no events. Historically these were
+"decision records" under ``docs/decisions/``; the identifiers keep that name.
 """
-# @decision:d-decision-records
+# @knowledge:d-knowledge-records
 from __future__ import annotations
 
 import hashlib
@@ -18,6 +20,14 @@ import yaml
 from keepsail.core.frontmatter import split_frontmatter
 
 DecisionStatus = Literal["proposed", "ratified", "superseded", "retired"]
+Authority = Literal["constraint", "guidance"]
+_AUTHORITIES = frozenset({"constraint", "guidance"})
+DEFAULT_RECORDS_DIR = "docs/knowledge"
+CONFIG_PATH = ".harness/knowledge.yaml"
+# A recognition written before this carrier existed: the record's ratify stamp
+# is its provenance and only stays valid while its authority fields are unchanged.
+LEGACY_RECOGNITION = "legacy-ratify"
+RECOGNITION_DECISIONS = frozenset({"ratify", "supersede", "retire", "reject"})
 _VALID_STATUSES = frozenset({"proposed", "ratified", "superseded", "retired"})
 _ID_RE = re.compile(r"^[a-z0-9_-]+$")
 _RESERVED_NAMES = frozenset({"README.md"})
@@ -52,6 +62,10 @@ class Decision:
     last_betrayed_by: str | None = None
     last_betrayed_at: str | None = None
     last_betray_justification: str | None = None
+    authority: Authority | None = None
+    applies_to: dict[str, object] | None = None
+    source: list[object] | None = None
+    recognition: dict[str, object] | None = None
 
 
 _FENCE_RE = re.compile(r"^```(?P<info>[^\n]*)\n(?P<inner>.*?)\n```", re.DOTALL | re.MULTILINE)
@@ -117,8 +131,88 @@ class RecordError:
     id: str | None = None
 
 
+def records_dir_name(workspace_root: Path) -> str:
+    """The configured records directory (repository-relative POSIX path)."""
+    config = workspace_root / CONFIG_PATH
+    if not config.is_file():
+        return DEFAULT_RECORDS_DIR
+    raw = yaml.safe_load(config.read_text(encoding="utf-8"))
+    return parse_records_config(raw)
+
+
+def parse_records_config(raw: object) -> str:
+    """Validate a parsed ``.harness/knowledge.yaml``; fail closed on anything odd."""
+    if raw is None:
+        return DEFAULT_RECORDS_DIR
+    if not isinstance(raw, dict) or set(raw) - {"version", "records_dir"}:
+        raise ValueError(f"{CONFIG_PATH} must be a mapping with only version and records_dir")
+    if raw.get("version", "knowledge-config/v1") != "knowledge-config/v1":
+        raise ValueError(f"{CONFIG_PATH}: unsupported version")
+    value = raw.get("records_dir", DEFAULT_RECORDS_DIR)
+    from pathlib import PurePosixPath
+    if (not isinstance(value, str) or not value or "\\" in value
+            or PurePosixPath(value).is_absolute() or ".." in PurePosixPath(value).parts):
+        raise ValueError(f"{CONFIG_PATH}: records_dir must be a relative POSIX path")
+    return PurePosixPath(value).as_posix()
+
+
 def decisions_dir(workspace_root: Path) -> Path:
-    return workspace_root / "docs" / "decisions"
+    return workspace_root / records_dir_name(workspace_root)
+
+
+def validate_applies_to(value: object) -> dict[str, object]:
+    """``{global: true}`` or ``{paths: [segment prefixes]}`` (no globs)."""
+    if value == {"global": True}:
+        return {"global": True}
+    if not isinstance(value, dict) or set(value) != {"paths"}:
+        raise ValueError("applies_to must be {global: true} or {paths: [...]}")
+    paths = value["paths"]
+    if not isinstance(paths, list) or not paths:
+        raise ValueError("applies_to.paths must be a nonempty list")
+    from pathlib import PurePosixPath
+    result = []
+    for path in paths:
+        if (not isinstance(path, str) or not path or any(c in path for c in "*?[]\\")
+                or PurePosixPath(path).is_absolute() or ".." in PurePosixPath(path).parts):
+            raise ValueError(f"applies_to path {path!r} must be a relative segment prefix")
+        result.append(PurePosixPath(path).as_posix().rstrip("/"))
+    return {"paths": sorted(set(result))}
+
+
+def authority_fields(d: Decision) -> dict[str, object]:
+    """The fields that decide whether and how a record binds later work."""
+    return {"status": d.status, "authority": d.authority,
+            "applies_to": d.applies_to, "text_hash": compute_body_hash(d.body),
+            "supersedes": d.supersedes, "superseded_by": d.superseded_by}
+
+
+def authority_digest(d: Decision) -> str:
+    import json
+    canonical = json.dumps(authority_fields(d), sort_keys=True, ensure_ascii=False,
+                           separators=(",", ":"), allow_nan=False)
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def validate_recognition(value: object) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise ValueError("recognition must be a mapping")
+    if value.get("decision") == LEGACY_RECOGNITION:
+        if set(value) - {"decision", "note"}:
+            raise ValueError("legacy-ratify recognition takes only decision and note")
+        return dict(value)
+    required = {"decision", "by", "process", "at", "fields_digest"}
+    if not required <= set(value) or set(value) - required - {"human_authorization", "evidence"}:
+        raise ValueError("recognition needs decision, by, process, at, fields_digest")
+    if value["decision"] not in RECOGNITION_DECISIONS - {"reject"}:
+        raise ValueError(f"unsupported recognition decision {value['decision']!r}")
+    for key in ("by", "process", "at", "fields_digest"):
+        if not isinstance(value[key], str) or not value[key].strip():
+            raise ValueError(f"recognition.{key} must be a nonempty string")
+    auth = value.get("human_authorization")
+    if auth is not None and (not isinstance(auth, dict)
+                             or not {"by", "at", "statement"} <= set(auth)):
+        raise ValueError("human_authorization needs by, at and statement")
+    return dict(value)
 
 
 def is_valid_id(candidate: str) -> bool:
@@ -140,18 +234,36 @@ def compute_body_hash(body: str) -> str:
 
 def parse_decision_file(path: Path) -> Decision:
     """Parse one record. Raises ValueError if malformed (§4.4 predicate)."""
-    parsed = split_frontmatter(path.read_text(encoding="utf-8"))
+    decision = parse_decision_text(path.read_text(encoding="utf-8"), path.stem)
+    decision.path = path
+    return decision
+
+
+def parse_decision_text(text: str, stem: str) -> Decision:
+    """Parse one record's text; ``stem`` is its file name without ``.md``."""
+    parsed = split_frontmatter(text)
     if parsed is None:
         raise ValueError("missing or malformed frontmatter")
     data, body = parsed
     did = data.get("id")
     if not isinstance(did, str) or not _ID_RE.match(did):
         raise ValueError(f"missing or invalid id (must match {_ID_RE.pattern})")
-    if path.stem != did:
-        raise ValueError(f"filename stem {path.stem!r} != id {did!r}")
+    if stem != did:
+        raise ValueError(f"filename stem {stem!r} != id {did!r}")
     status = data.get("status")
     if status not in _VALID_STATUSES:
         raise ValueError(f"invalid status {status!r}")
+    authority = data.get("authority")
+    if authority is not None and authority not in _AUTHORITIES:
+        raise ValueError("authority must be constraint or guidance")
+    applies_to = validate_applies_to(data["applies_to"]) if "applies_to" in data else None
+    source = data.get("source")
+    if source is not None and (not isinstance(source, list) or not source):
+        raise ValueError("source must be a nonempty list")
+    recognition = (validate_recognition(data["recognition"])
+                   if "recognition" in data else None)
+    if status == "ratified" and (authority is None or applies_to is None or recognition is None):
+        raise ValueError("a ratified record needs authority, applies_to and recognition")
     raw_anchors = data.get("reconciled_anchors")
     if raw_anchors is not None and not isinstance(raw_anchors, dict):
         raise ValueError("reconciled_anchors must be a mapping of file -> fingerprint")
@@ -164,7 +276,7 @@ def parse_decision_file(path: Path) -> Decision:
         superseded_by=data.get("superseded_by"),
         ratified_text_hash=data.get("ratified_text_hash"),
         body=body,
-        path=path,
+        path=None,
         check=parse_check(body),
         counterexample=parse_counterexample(body),
         acceptance=parse_review(body),
@@ -180,6 +292,10 @@ def parse_decision_file(path: Path) -> Decision:
         last_betrayed_by=data.get("last_betrayed_by"),
         last_betrayed_at=data.get("last_betrayed_at"),
         last_betray_justification=data.get("last_betray_justification"),
+        authority=authority,
+        applies_to=applies_to,
+        source=source,
+        recognition=recognition,
     )
 
 
@@ -244,6 +360,10 @@ def serialize_decision(decision: Decision) -> str:
                 "last_betray_justification"):
         val = getattr(decision, key)
         if val:
+            fm[key] = val
+    for key in ("authority", "applies_to", "source", "recognition"):
+        val = getattr(decision, key)
+        if val is not None:
             fm[key] = val
     if decision.reconciled_anchors:
         fm["reconciled_anchors"] = dict(decision.reconciled_anchors)
