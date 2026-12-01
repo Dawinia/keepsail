@@ -172,7 +172,7 @@ code does not re-verify them. To read them:
 
 - `knowledge-checkpoint/v1` (`events`, `view`, `policy`) retained native knowledge events;
 - `knowledge-checkpoint/v2` (`baseline` with commit and referenced checkpoints, `delta`,
-  `contexts`, `expected_view_digest`) retained only facts not already in the baseline;
+  contexts and an expected view digest) retained only facts not already in the baseline;
 - a `legacy-bootstrap-derived-not-original-event-bytes` representation projected v1-readable
   facts during the reader-first upgrade;
 - event types `knowledge_proposed`, `knowledge_imported`, `knowledge_delivered`,
