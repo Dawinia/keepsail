@@ -1,12 +1,29 @@
 ---
 id: d-knowledge-records
-status: proposed
+status: ratified
+ratified_by: keepsail-product-owner
+ratified_at: '2026-12-01T09:40:30.197132Z'
 supersedes: d-decision-records
+ratified_text_hash: sha256:c310c69614bb7364dccc7d914a24d7127f8602d1f3394a4dcb43147586290817
 authority: constraint
 applies_to:
   global: true
 source:
 - docs/plans/2026-12-01-git-resident-knowledge.md (owner decisions of 2026-12-01)
+recognition:
+  decision: ratify
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-01T09:40:30.197132Z'
+  fields_digest: sha256:972f7e140b228b326792df34ee43e8471f30ea83cf12273617eb7934bdf2f542
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-01T09:40:30.197132Z'
+    statement: interactive confirmation 'recognize 4' of ratify for d-knowledge-records
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-events-append-only
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-dangling-check
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-keepsail-pitfall-is-proposed-decision
+      (applies_to, authority, status, superseded_by, supersedes, text_hash)
 ---
 Knowledge records are one file per record in the configured records directory (default docs/knowledge/), with a four-state lifecycle, and only recognized issuers change their authority.
 

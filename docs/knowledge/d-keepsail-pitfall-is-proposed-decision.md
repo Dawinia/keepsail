@@ -1,10 +1,10 @@
 ---
 id: d-keepsail-pitfall-is-proposed-decision
 status: ratified
-ratified_by: dawinialo@163.com
-ratified_at: '2026-10-23T14:02:36.208295Z'
+ratified_by: keepsail-product-owner
+ratified_at: '2026-12-01T09:40:30.197132Z'
 supersedes: d-pitfall-is-proposed-decision
-ratified_text_hash: sha256:53fd2da031aba215d2b8a4a4a3a17e279506dedbda5ef7f7c8f78e03ce3646db
+ratified_text_hash: sha256:bdddf2753dfdaf8cf0cc9ef25fe59b8227a1fdcba4c7bc910d534061b78060c7
 last_reconciled_by: dawinialo@163.com
 last_reconciled_at: '2026-10-23T14:05:09.130140Z'
 last_reconcile_kind: self
@@ -17,8 +17,19 @@ applies_to:
 source:
 - docs/plans/2026-12-01-git-resident-knowledge.md (owner decisions of 2026-12-01)
 recognition:
-  decision: legacy-ratify
-  note: ratified before Git-resident knowledge records; pending owner batch review
+  decision: ratify
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-01T09:40:30.197132Z'
+  fields_digest: sha256:b0946a22642830f3f5e5e6c7d53c73ad5ec17491ec970eacc50702d462faebfa
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-01T09:40:30.197132Z'
+    statement: interactive confirmation 'recognize 4' of ratify for d-knowledge-records
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-events-append-only
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-dangling-check
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-keepsail-pitfall-is-proposed-decision
+      (applies_to, authority, status, superseded_by, supersedes, text_hash)
 reconciled_anchors:
   src/keepsail/core/decision_check.py: sha256:a3f0db0624c9c69f88ea5ffc5614dd9409e82ba7bb8a7842b094ea6d33374ada
 ---
