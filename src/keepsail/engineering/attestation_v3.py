@@ -11,14 +11,14 @@ from keepsail.core.approval import (
 )
 from keepsail.core.attestation_format import (
     inactive_knowledge_checkpoint,
+    knowledge_trace,
     make_attestation,
 )
 from keepsail.core.attestation_v3 import make_v3
 from keepsail.core.attestation_v3_verify import verify_v3_transition as verify_v3_transition
 from keepsail.core.context import _approval_lineage
 from keepsail.core.git_objects import regular_blob_text
-from keepsail.core.knowledge import read_inputs
-from keepsail.core.knowledge_checkpoint import make_checkpoint
+from keepsail.core.knowledge import check, read_inputs
 from keepsail.core.review_basis import resolve_local_review_basis
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.transition_guard import validate_delivery_obligations
@@ -83,8 +83,13 @@ def build_v3_attestation(root: Path, events_file: Path, change: str) -> dict[str
                          "actor": {"type": accepted.actor.type,
                                    "identifier": accepted.actor.identifier},
                          "ts": accepted.timestamp}
-    checkpoint = (make_checkpoint(root, change, inputs, base) if inputs.policy is not None
-                  else inactive_knowledge_checkpoint())
+    if inputs.policy is not None:
+        from keepsail.core.scope_match import resolve_commit
+
+        check(root, change, inputs=inputs)  # unmet obligations fail before anything is written
+        checkpoint = knowledge_trace(resolve_commit(root))
+    else:
+        checkpoint = inactive_knowledge_checkpoint()
     lineage = _approval_lineage(root, change, approval, lines=inputs.effective_lines,
                                 effective=True)
     snapshot = make_attestation(change, inputs, checkpoint, lineage, for_v3=True)

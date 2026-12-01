@@ -84,7 +84,8 @@ def reconcile_cmd(ctx: click.Context, decision_id: str, justification: str, kind
         sys.exit(EXIT_VALIDATION)
     include, exclude = load_source_scope(root)
     locs = scan_sentinel_locations(root, file_globs=include, keyword=ANCHOR_KEYWORD,
-                                   exclude_globs=exclude + always_exclude(root)).get(decision_id, [])
+                                   exclude_globs=exclude + always_exclude(root)
+                                   ).get(decision_id, [])
     anchored = sorted({f for f, _ln in locs})
     if not anchored:
         click.echo(format_error(subcommand="decision reconcile",

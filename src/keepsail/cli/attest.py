@@ -29,7 +29,6 @@ from keepsail.core.paths import (
     find_harness_root,
 )
 from keepsail.engineering.attestation import (
-    ATTESTATION_FORMAT,
     ATTESTATIONS_DIRNAME,
     gate_bypass_for_attestation,
     independence_for_attestation,
@@ -98,16 +97,11 @@ def attest_group() -> None:
 @attest_group.command("write")
 @click.argument("slug")
 @click.option("--format", "output_format",
-              type=click.Choice(["v2", "v3", "v1-bootstrap"] if ATTESTATION_FORMAT == "v2"
-                                else ["v1-bootstrap"]),
+              type=click.Choice(["v2", "v3"]),
               default=None,
               help=("Output version; an activated delivery policy selects v3 by default. "
                     "Otherwise the knowledge policy selects v2 or v1. Explicit formats never "
-                    "fall back. "
-                    "v1-bootstrap is limited to reader-first upgrades."
-                    if ATTESTATION_FORMAT == "v2" else
-                    "Output version; default is v1. Explicit formats never fall back. "
-                    "v1-bootstrap is limited to reader-first upgrades."))
+                    "fall back."))
 @click.option(
     "--disclose-gate-bypass",
     "disclose_reason",

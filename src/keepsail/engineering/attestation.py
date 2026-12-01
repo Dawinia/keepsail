@@ -26,7 +26,6 @@ from keepsail.core.approval import (
     Recognition,
     is_attestation_path,
     load_recognition,
-    resolve_review_reference,
 )
 from keepsail.core.attestation_replay import (
     _knowledge_attestation,
@@ -129,9 +128,9 @@ def write_attestation(events_file: Path, attestations_dir: Path, slug: str, *,
                       format_version: str | None = None) -> Path:
     """Snapshot the per-change event slice to ``<attestations_dir>/<slug>.jsonl``
     (idempotent overwrite)."""
-    from keepsail.core.knowledge import load_policy, read_inputs, retain_checkpoint
+    from keepsail.core.knowledge import load_policy, read_inputs
     selected = format_version or ATTESTATION_FORMAT
-    if selected not in {"v1", "v2", "v3", "v1-bootstrap"}:
+    if selected not in {"v1", "v2", "v3"}:
         raise ValueError("unsupported attestation output format")
     root = events_file.parent.parent
     if format_version != "v3":
@@ -180,8 +179,6 @@ def write_attestation(events_file: Path, attestations_dir: Path, slug: str, *,
         from keepsail.core.approval import canonical_json
         from keepsail.engineering.attestation_v3 import build_v3_attestation
 
-        if policy is not None:
-            retain_checkpoint(events_file, slug, compact=True)
         record = build_v3_attestation(root, events_file, slug)
         out_path = attestations_dir / "v3" / f"{slug}.jsonl"
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -189,20 +186,19 @@ def write_attestation(events_file: Path, attestations_dir: Path, slug: str, *,
         if not out_path.exists() or out_path.read_text(encoding="utf-8") != content:
             out_path.write_text(content, encoding="utf-8", newline="\n")
         return out_path
-    if format_version in {"v2", "v1-bootstrap"} and policy is None:
-        raise ValueError(f"{format_version} requires an activated knowledge policy")
-    retain_checkpoint(events_file, slug, compact=selected == "v2",
-                       bootstrap=selected == "v1-bootstrap")
+    if format_version == "v2" and policy is None:
+        raise ValueError("v2 requires an activated knowledge policy")
     if policy is not None and selected == "v2":
-        from keepsail.core.approval import resolve_contract_base
-        from keepsail.core.attestation_format import make_attestation
+        from keepsail.core.attestation_format import knowledge_trace, make_attestation
         from keepsail.core.context import _approval_lineage
-        from keepsail.core.knowledge_checkpoint import make_checkpoint
+        from keepsail.core.knowledge import check
+        from keepsail.core.scope_match import resolve_commit
         inputs = read_inputs(root, events_file=events_file)
         state = inputs.states[slug]
-        record = make_attestation(slug, inputs, make_checkpoint(
-            root, slug, inputs, resolve_contract_base(root)), _approval_lineage(
-                root, slug, state.effective_approval, lines=inputs.effective_lines, effective=True))
+        check(root, slug, inputs=inputs)  # unmet obligations fail before anything is written
+        record = make_attestation(slug, inputs, knowledge_trace(resolve_commit(root)),
+                                  _approval_lineage(root, slug, state.effective_approval,
+                                                    lines=inputs.effective_lines, effective=True))
         out_path = attestations_dir / "v2" / f"{slug}.jsonl"
         out_path.parent.mkdir(parents=True, exist_ok=True)
         content = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -210,41 +206,6 @@ def write_attestation(events_file: Path, attestations_dir: Path, slug: str, *,
             out_path.write_text(content, encoding="utf-8")
         return out_path
     lines = extract_change_events(events_file, slug)
-    if selected == "v1-bootstrap" and policy is not None:
-        # Old readers require inline review conclusions. This explicit one-time
-        # compatibility projection never changes the retained native originals.
-        preceding: list[dict[str, Any]] = []
-        projected = []
-        for line in lines:
-            event = parse_event_line(line)
-            if event.payload.get("review_reference_version"):
-                from keepsail.core.approval import digest_record
-                from keepsail.core.events import Actor, serialize_event
-                payload = dict(event.payload)
-                kind = "plan" if event.type.startswith("plan_") else "code"
-                decision = "approve" if event.type.endswith(("approved", "passed")) else "reject"
-                subject = (payload.get("approval") or payload.get("code_subject") or {}).get(
-                    "subject_id", payload.get("candidate_id"))
-                if not isinstance(subject, str):
-                    raise ValueError("bootstrap review reference lacks its exact subject")
-                payload["evidence"] = resolve_review_reference(
-                    payload, preceding, change_id=slug, kind=kind, decision=decision,
-                    subject_id=subject)
-                payload.pop("review_reference_version")
-                event = Event(
-                    event_id="derived-" + digest_record([event.event_id, payload]),
-                    type=event.type, change_id=event.change_id, timestamp=event.timestamp,
-                    actor=Actor(event.actor.type, event.actor.identifier),
-                    framework=event.framework,
-                    payload=payload, framework_state={
-                        "representation": "legacy-bootstrap-derived-not-original-event-bytes",
-                        "source_event_id": event.event_id,
-                    })
-                line = serialize_event(event)
-            projected.append(line)
-            if event.type == "review_evidence_imported":
-                preceding.append(event.payload["evidence"])
-        lines = projected
     attestations_dir.mkdir(parents=True, exist_ok=True)
     out_path = attestations_dir / f"{slug}.jsonl"
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")

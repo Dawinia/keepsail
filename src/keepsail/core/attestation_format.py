@@ -24,6 +24,7 @@ from keepsail.core.approval import (
 from keepsail.core.events import Event, parse_event_line, serialize_event
 
 SCHEMA = "attestation/v2"
+TRACE_SCHEMA = "knowledge-trace/v1"
 REPRESENTATION = "derived-not-original-event-bytes"
 
 
@@ -67,6 +68,13 @@ def _validate_historical_review_failures(
         assert isinstance(code, dict)
         _require(code["subject_id"] != subject_id,
                  "retained evidence contains a code review failure for this subject")
+
+
+def knowledge_trace(records_commit: str) -> dict[str, str]:
+    """The knowledge part of a v2/v3 snapshot: records are read from Git at this
+    commit; the Change's own knowledge events are lifecycle rows."""
+    body = {"schema_version": TRACE_SCHEMA, "records_commit": records_commit}
+    return {**body, "digest": digest_record(body)}
 
 
 def make_attestation(change: str, inputs: Any, checkpoint: dict[str, Any],
@@ -170,8 +178,13 @@ def make_attestation(change: str, inputs: Any, checkpoint: dict[str, Any],
                               "review_reference_version": "review-reference/v2",
                               "evidence_id": conclusion["evidence_id"],
                               "evidence_digest": digest_record(conclusion)}, review)
+    from keepsail.core.events import KNOWLEDGE_EVENT_TYPES
     for event in originals:
         if event.type in {"gate_bypassed", "gate_bypass_disclosed", "review_budget_exceeded"}:
+            add(event.type, event.payload, event)
+    # This Change's own knowledge trace (supplied versions, statements, conclusions).
+    for event in originals:
+        if event.type in KNOWLEDGE_EVENT_TYPES:
             add(event.type, event.payload, event)
     if state.current_state == "ARCHIVED":
         add("merged", last("merged").payload, last("merged"))
@@ -237,6 +250,12 @@ def _expand_attestation(raw: dict[str, Any], *, for_v3: bool = False) -> list[st
              and isinstance(raw["knowledge_checkpoint"].get("digest"), str),
              "invalid compact knowledge checkpoint")
     inactive_knowledge = raw["knowledge_checkpoint"] == inactive_knowledge_checkpoint()
+    trace = raw["knowledge_checkpoint"].get("schema_version") == TRACE_SCHEMA
+    if trace:
+        _require(set(raw["knowledge_checkpoint"]) == {"schema_version", "records_commit", "digest"}
+                 and raw["knowledge_checkpoint"] == knowledge_trace(
+                     raw["knowledge_checkpoint"]["records_commit"]),
+                 "invalid knowledge trace reference")
     _require(for_v3 or not inactive_knowledge,
              "inactive knowledge sentinel is only permitted inside v3")
     index_keys = {"source_event_id", "type", "source_event_digest"}
@@ -290,7 +309,9 @@ def _expand_attestation(raw: dict[str, Any], *, for_v3: bool = False) -> list[st
             "payload": payload,
         }
         result.append(serialize_event(parse_event_line(json.dumps(record))))
-    if not inactive_knowledge:
+    if not inactive_knowledge and not trace:
+        # A retired knowledge-checkpoint representation: expanded only so that the
+        # current verifier can name and refuse it in a new attestation.
         from keepsail.core.events import Actor
         result.append(serialize_event(Event(
             event_id="derived-checkpoint-" + raw["knowledge_checkpoint"]["digest"],

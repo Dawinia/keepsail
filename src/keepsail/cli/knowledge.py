@@ -9,14 +9,20 @@ from typing import Any
 import click
 
 from keepsail.cli.errors import format_error
-from keepsail.cli.output import json_envelope
+from keepsail.cli.output import Status, json_envelope
+from keepsail.core.anchor_scanner import scan_sentinel_locations
 from keepsail.core.approval import ApprovalError
+from keepsail.core.check_runner import changed_files, run_executable_checks, select_changed
 from keepsail.core.clock import utc_now_iso
+from keepsail.core.decision_check import ANCHOR_KEYWORD, always_exclude, run_check
+from keepsail.core.decisions import load_decisions
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
 from keepsail.core.knowledge import (
+    CONCLUSION_EVENT,
+    NOTE_EVENT,
     PROTOCOL,
-    TRIGGER_EVENT,
+    SUPPLY_EVENT,
     KnowledgeError,
     _inputs_from_content,
     check,
@@ -29,20 +35,15 @@ from keepsail.core.knowledge import (
 )
 from keepsail.core.paths import HarnessNotInitialized, events_path, find_harness_root
 from keepsail.core.post_emit import refresh_state_after_emit
+from keepsail.core.source_scope import load_source_scope
 from keepsail.core.ulid import new_event_id
 from keepsail.core.writer import EventWriter
-from keepsail.cli.output import Status
-from keepsail.core.anchor_scanner import scan_sentinel_locations
-from keepsail.core.check_runner import changed_files, run_executable_checks, select_changed
-from keepsail.core.decision_check import ANCHOR_KEYWORD, always_exclude, run_check
-from keepsail.core.decisions import load_decisions
-from keepsail.core.source_scope import load_source_scope
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 
 
 @click.group("knowledge")
 def knowledge_group() -> None:
-    """Deliver explicit constraints and retain knowledge versions and impact evidence."""
+    """Knowledge records (Git) and each Change's delivery, statements and conclusions."""
 
 
 def _output(
@@ -122,7 +123,7 @@ def _submit(root: Path, event_type: str, request: dict[str, Any]) -> dict[str, A
             EventWriter(events_path(root)).emit(event)
         except EmitPreconditionError as exc:
             # The writer rechecks under the lock. Classify a concurrent CAS loss
-            # without treating its validation failure as successful delivery.
+            # without treating its validation failure as success.
             _, revision = load_ledger(events_path(root), load_policy(root))
             if revision != request["expected_revision"]:
                 raise KnowledgeError(
@@ -137,31 +138,19 @@ def _submit(root: Path, event_type: str, request: dict[str, Any]) -> dict[str, A
     }
 
 
-@knowledge_group.command("propose")
-@click.option("--record", required=True,
-              help="JSON knowledge operation: - for stdin or workspace file.")
-@click.pass_context
-def propose(ctx: click.Context, record: str) -> None:
-    """Retain an immutable candidate; this does not grant authority."""
-    _run(
-        ctx,
-        "knowledge propose",
-        lambda root: _submit(root, "knowledge_proposed", read_record(root, record)),
-    )
-
-
 @knowledge_group.command("import")
 @click.option(
     "--evidence", required=True,
-    help="JSON operation with original conclusion: - or workspace file."
+    help="JSON operation with a recognized process's conclusion: - or workspace file."
 )
 @click.pass_context
 def import_evidence(ctx: click.Context, evidence: str) -> None:
-    """Import an exact recognition, applicability or impact conclusion."""
+    """Import a conclusion about one Change: applicability (apply / not_applicable
+    exemption) or an uphold that resolves a challenge."""
     _run(
         ctx,
         "knowledge import",
-        lambda root: _submit(root, TRIGGER_EVENT, read_record(root, evidence)),
+        lambda root: _submit(root, CONCLUSION_EVENT, read_record(root, evidence)),
     )
 
 
@@ -169,11 +158,11 @@ def import_evidence(ctx: click.Context, evidence: str) -> None:
 @click.option("--record", required=True, help="JSON observation or statement: - or workspace file.")
 @click.pass_context
 def record_evidence(ctx: click.Context, record: str) -> None:
-    """Record acquisition, statement, challenge or execution, preserving its category."""
+    """Record a statement, challenge, acquisition or emitted output for one Change."""
     _run(
         ctx,
         "knowledge record",
-        lambda root: _submit(root, TRIGGER_EVENT, read_record(root, record)),
+        lambda root: _submit(root, NOTE_EVENT, read_record(root, record)),
     )
 
 
@@ -183,7 +172,7 @@ def record_evidence(ctx: click.Context, record: str) -> None:
 @click.option("--expected-revision", required=True)
 @click.pass_context
 def deliver(ctx: click.Context, change: str, operation_id: str, expected_revision: str) -> None:
-    """Persist the exact finite constraint set before writing it to stdout."""
+    """Retain the exact applicable set (record versions and texts) before printing it."""
 
     _run(ctx, "knowledge deliver", lambda root: deliver_knowledge(
         root, change, operation_id, expected_revision,
@@ -192,7 +181,7 @@ def deliver(ctx: click.Context, change: str, operation_id: str, expected_revisio
 
 def deliver_knowledge(root: Path, change: str, operation_id: str,
                       expected_revision: str) -> dict[str, Any]:
-    """Shared native supply operation; preserves CAS and replay semantics."""
+    """Shared supply operation; preserves CAS and replay semantics."""
     policy = load_policy(root)
     path = events_path(root)
     content = path.read_bytes() if path.exists() else b""
@@ -218,21 +207,16 @@ def deliver_knowledge(root: Path, change: str, operation_id: str,
             "change_id": change,
             "delivery": {
                 k: view[k]
-                for k in (
-                    "change_id",
-                    "constraints",
-                    "basis_digest",
-                    "evaluated",
-                    "context",
-                    "recognition_evidence",
-                )
+                for k in ("change_id", "constraints", "guidance", "basis_digest",
+                          "evaluated", "context", "exemptions")
             },
         }
-    result = _submit(root, "knowledge_delivered", request)
+    result = _submit(root, SUPPLY_EVENT, request)
     current = report(root, change)
     result["stale"] = (
         result["basis_digest"] != current["basis_digest"]
         or result["constraints"] != current["constraints"]
+        or result["guidance"] != current["guidance"]
     )
     result["missing_observations"] = ["recipient-acquisition", "understanding", "compliance"]
     result["limits"] = ["explicit-rules-only", "single-repository"]
@@ -240,45 +224,38 @@ def deliver_knowledge(root: Path, change: str, operation_id: str,
 
 
 @knowledge_group.command("show")
-@click.argument("identifier", required=False)
-@click.option("--version", "version_digest", default=None)
+@click.argument("record_id", required=False)
+@click.option("--change", "change", default=None, help="Also show this Change's trace.")
 @click.pass_context
-def show(ctx: click.Context, identifier: str | None, version_digest: str | None) -> None:
-    """Read current and historical knowledge, original evidence and operation revision."""
+def show(ctx: click.Context, record_id: str | None, change: str | None) -> None:
+    """Show knowledge records, the operation revision and optionally a Change's trace."""
+    from keepsail.core.knowledge_records import records_in_workspace
 
     def action(root: Path) -> dict[str, Any]:
         policy, candidate = policy_configuration(root)
-        ledger, revision = load_ledger(events_path(root), policy)
-        versions = [
-            v
-            for d, v in ledger["versions"].items()
-            if (identifier is None or v["knowledge_id"] == identifier)
-            and (version_digest is None or d == version_digest)
-        ]
-        if (identifier or version_digest) and not versions:
-            raise KnowledgeError("unknown knowledge identity or version")
-        return {
+        _, revision = load_ledger(events_path(root), policy)
+        found = records_in_workspace(root)
+        if record_id is not None and record_id not in found.records:
+            raise KnowledgeError(f"unknown knowledge record {record_id!r}")
+        records = [found.records[record_id]] if record_id else sorted(
+            found.records.values(), key=lambda r: r.id)
+        data: dict[str, Any] = {
             "coverage": "explicit-rules-only" if policy else "not_recorded",
-            **(
-                {
-                    "policy_candidate": {
-                        "status": "candidate",
-                        "policy_digest": candidate["policy_digest"],
-                    }
-                }
-                if candidate is not None
-                else {}
-            ),
             "revision": revision,
-            "versions": [dict(v, state=ledger["states"][v["version_digest"]]) for v in versions],
-            "evidence": list(ledger["evidence"].values()),
-            "deliveries": ledger["deliveries"],
-            "executions": ledger["executions"],
-            "challenges": ledger["challenges"],
-            "statements": ledger["statements"],
-            "observations": ledger["observations"],
-            "context_observations": list(ledger["context_observations"].values()),
+            "records_dir": found.records_dir,
+            "errors": list(found.errors),
+            "records": [{"id": r.id, "status": r.status, "authority": r.authority,
+                         "applies_to": r.applies_to, "source": r.source,
+                         "recognition": r.recognition, "supersedes": r.supersedes,
+                         "superseded_by": r.superseded_by,
+                         **({"body": r.body} if record_id else {})} for r in records],
         }
+        if candidate is not None:
+            data["policy_candidate"] = {"status": "candidate",
+                                        "policy_digest": candidate["policy_digest"]}
+        if change is not None:
+            data["trace"] = report(root, change)
+        return data
 
     _run(ctx, "knowledge show", action)
 
@@ -305,8 +282,13 @@ def _records_policy(root: Path) -> dict[str, Any]:
 def new_record(ctx: click.Context, record_id: str, text: str, authority: str, is_global: bool,
                paths: tuple[str, ...], sources: tuple[str, ...]) -> None:
     """Propose a candidate record; it has no authority until it is recognized."""
-    from keepsail.core.decisions import Decision, decisions_dir, is_valid_id, validate_applies_to
-    from keepsail.core.decisions import write_decision
+    from keepsail.core.decisions import (
+        Decision,
+        decisions_dir,
+        is_valid_id,
+        validate_applies_to,
+        write_decision,
+    )
 
     def action(root: Path) -> dict[str, Any]:
         if not is_valid_id(record_id):
@@ -432,7 +414,8 @@ def recognize(ctx: click.Context, record_ids: tuple[str, ...], decision: str, is
             if typed.strip() != phrase:
                 raise KnowledgeError("not confirmed; nothing was written", exit_code=2)
             statement = (f"interactive confirmation '{phrase}' of {decision} for "
-                         + ", ".join(f"{s['id']} ({', '.join(s['changed_fields']) or 'no field change'})"
+                         + ", ".join(
+                             f"{s['id']} ({', '.join(s['changed_fields']) or 'no field change'})"
                                      for s in summary))
             for record in changed:
                 record.recognition["human_authorization"] = {  # type: ignore[index]

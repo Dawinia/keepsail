@@ -3,7 +3,8 @@
 
 Whole-repo invariant. Referential integrity only (design §4): blocks anchors
 that name no ratified decision; warns about ratified decisions with no anchor.
-the records directory (``docs/knowledge/**`` by default) is ALWAYS excluded from anchor scanning so records never
+the records directory (``docs/knowledge/**`` by default) is ALWAYS excluded from
+anchor scanning so records never
 self-match.
 """
 # @knowledge:d-dangling-check

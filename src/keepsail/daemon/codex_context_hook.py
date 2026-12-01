@@ -120,7 +120,8 @@ def _hint(root: Path, session: str) -> dict[str, Any] | None:
                 return {"entry_id": entry["entry_id"], "native_acquisition": "pending",
                         "next_command": entry_command(entry, finalize=True),
                         "instructions": "Persist the complete actual context acquisition first."}
-            required = {v["version_digest"] for v in projection["knowledge"]["constraints"]}
+            required = {v["version_digest"] for v in (projection["knowledge"]["constraints"]
+                                                      + projection["knowledge"]["guidance"])}
             if required.issubset(acquired_versions(ledger, entry, manifest)):
                 return None
             return {"entry_id": entry["entry_id"], "native_acquisition": "pending",

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -24,7 +23,7 @@ from keepsail.core.approval import (
 from keepsail.core.emit_validation import find_ordering_violations
 from keepsail.core.events import Event, EventSchemaError, effective_event_lines, parse_event_line
 from keepsail.core.reducer import derive_state
-from keepsail.core.scope_match import GitScopeError, resolve_commit, tracked_files_at_commit
+from keepsail.core.scope_match import GitScopeError, resolve_commit
 
 ATTESTATIONS_DIRNAME = ".harness/attestations"
 PLACEHOLDER_IDENTITY = "cli"
@@ -274,11 +273,31 @@ def _new_contract_blockers(
 def _knowledge_attestation(
     root: Path, att_path: Path, state: Any, *, base: str | None, head: str | None = None
 ) -> None:
-    from keepsail.core.knowledge import policy_configuration, validate_checkpoint
+    """Knowledge part of the merge gate: two commits' records and this Change's trace.
+
+    Records come from the trusted base and the head commit only; the trace is this
+    Change's own knowledge events retained in the attestation. No historical
+    attestation or checkpoint is read.
+    """
+    from keepsail.core.approval import resolve_contract_base
+    from keepsail.core.events import HISTORICAL_KNOWLEDGE_EVENT_TYPES, KNOWLEDGE_EVENT_TYPES
+    from keepsail.core.knowledge import (
+        KnowledgeError,
+        _apply,
+        _context,
+        _empty,
+        _view,
+        current_delivery,
+        policy_configuration,
+        record_version,
+    )
+    from keepsail.core.knowledge_records import recognition_problems, records_at_commit
+
     policy, _ = policy_configuration(
         root, ref=base, candidate_ref=head or ("HEAD" if base else None)
     )
-    checkpoints = []
+    trace_events = []
+    retired = False
     lines = att_path.read_bytes().decode("utf-8").splitlines(keepends=True)
     for line in effective_event_lines(lines):
         if not line.strip():
@@ -286,44 +305,54 @@ def _knowledge_attestation(
         try:
             event = parse_event_line(line)
         except EventSchemaError:
-            # Legacy tolerant parsing is retained; enabled knowledge records and
-            # malformed knowledge material must never disappear into that path.
+            # Legacy tolerant parsing is retained; knowledge material must never
+            # disappear into that path.
             if policy is not None or "knowledge_" in line:
                 raise
             continue
-        if event.type == "knowledge_checkpointed":
-            checkpoints.append(event.payload)
-        elif policy is None and event.type.startswith("knowledge_"):
-            raise ApprovalError("knowledge evidence has no trusted activation")
+        if event.type in KNOWLEDGE_EVENT_TYPES:
+            trace_events.append(event)
+        elif event.type in HISTORICAL_KNOWLEDGE_EVENT_TYPES:
+            retired = True
+    if retired:
+        raise ApprovalError("attestation carries the retired knowledge checkpoint protocol; "
+                            "write it again with the current keepsail")
     if policy is None:
-        if checkpoints or (state.current_code_subject or {}).get("knowledge_basis"):
+        if trace_events or (state.current_code_subject or {}).get("knowledge_basis"):
             raise ApprovalError("knowledge protocol is not activated in the trusted base")
         return
-    if not checkpoints:
-        raise ApprovalError("activated knowledge protocol requires a retained checkpoint")
-    if checkpoints[-1].get("schema_version") == "knowledge-checkpoint/v2":
-        from keepsail.core.approval import resolve_contract_base
-        from keepsail.core.knowledge_checkpoint import resolve_facts
-        trusted = resolve_commit(root, base) if base else resolve_contract_base(root)
-        if checkpoints[-1].get("baseline", {}).get("commit") != trusted:
-            raise ApprovalError("checkpoint baseline is not the trusted Git base")
-        facts = resolve_facts(root, checkpoints[-1], policy)
-        validate_checkpoint(checkpoints[-1], policy, state, retained_facts=facts)
-        return
-    required: list[dict[str, Any]] = []
-    if base:
-        from keepsail.core.scope_match import file_text_at_commit
-        for path in tracked_files_at_commit(root, base):
-            if path.startswith(ATTESTATIONS_DIRNAME + "/") and path.endswith(".jsonl"):
-                for line in file_text_at_commit(root, base, path).splitlines():
-                    raw = json.loads(line)
-                    if raw.get("schema_version") == "attestation/v2":
-                        raise ApprovalError("legacy checkpoint cannot omit a trusted v2 baseline")
-                    if raw.get("type") == "knowledge_checkpointed":
-                        if raw["payload"].get("schema_version") != "knowledge-checkpoint/v1":
-                            raise ApprovalError("legacy checkpoint requires the v2 baseline reader")
-                        required.extend(raw["payload"]["events"])
-    validate_checkpoint(checkpoints[-1], policy, state, required_events=required)
+    trusted = resolve_commit(root, base) if base else resolve_contract_base(root)
+    target = resolve_commit(root, head) if head else resolve_commit(root, "HEAD")
+    base_records = records_at_commit(root, trusted)
+    head_records = records_at_commit(root, target)
+    problems = recognition_problems(base_records, head_records, policy)
+    if problems:
+        raise ApprovalError("; ".join(problems))
+    ledger = _empty()
+    try:
+        for event in trace_events:
+            request = event.payload.get("request")
+            if (event.payload.get("policy_digest") != policy["policy_digest"]
+                    or not isinstance(request, dict)
+                    or request.get("change_id") != state.change_id):
+                raise ApprovalError("knowledge trace event does not belong to this Change "
+                                    "and policy")
+            if _apply(ledger, event.type, request, policy) != event.payload.get("result"):
+                raise ApprovalError("knowledge trace event result does not match")
+        versions = [record_version(r) for r in sorted(head_records.records.values(),
+                                                         key=lambda r: r.id)
+                    if r.status == "ratified"]
+        view = _view(ledger, policy, state.change_id, _context(state), versions)
+    except KnowledgeError as exc:
+        raise ApprovalError(str(exc)) from exc
+    if view["blocking_reasons"]:
+        raise ApprovalError("unmet knowledge obligations: " + "; ".join(view["blocking_reasons"]))
+    if current_delivery(ledger, state.change_id, view) is None:
+        raise ApprovalError("the final knowledge delivery does not equal the applicable set "
+                            "at head")
+    basis = (state.current_code_subject or {}).get("knowledge_basis")
+    if basis is not None and basis.get("digest") != view["basis_digest"]:
+        raise ApprovalError("the code subject was not made under the final knowledge delivery")
 
 
 def events_from_stateful_attestation(root: Path, slug: str, *,

@@ -8,8 +8,7 @@ authorization. These rules read two commits and nothing else.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
@@ -123,7 +122,8 @@ def recognition_problems(base: RecordSet, head: RecordSet,
         if record.status == "ratified":
             from keepsail.core.decisions import compute_body_hash
             if record.ratified_text_hash != compute_body_hash(record.body):
-                problems.append(f"knowledge record {rid}: ratified text changed without recognition")
+                problems.append(f"knowledge record {rid}: ratified text changed without "
+                                "recognition")
         same = (prior is not None and authority_fields(prior) == authority_fields(record)
                 and prior.recognition == record.recognition)
         if same:
@@ -132,7 +132,8 @@ def recognition_problems(base: RecordSet, head: RecordSet,
             continue
         recognition = record.recognition or {}
         if recognition.get("decision") == LEGACY_RECOGNITION:
-            problems.append(f"knowledge record {rid}: legacy-ratify is only valid on an unchanged record")
+            problems.append(f"knowledge record {rid}: legacy-ratify is only valid on an "
+                            "unchanged record")
             continue
         if not recognition:
             problems.append(f"knowledge record {rid}: authority changed without a recognition")
@@ -142,9 +143,11 @@ def recognition_problems(base: RecordSet, head: RecordSet,
                             "at the trusted base")
             continue
         if not issuer_allowed(policy, str(recognition.get("by")), str(recognition.get("process"))):
-            problems.append(f"knowledge record {rid}: recognizer is not named by the trusted policy")
+            problems.append(f"knowledge record {rid}: recognizer is not named by the "
+                            "trusted policy")
         if recognition.get("fields_digest") != authority_digest(record):
-            problems.append(f"knowledge record {rid}: recognition does not match the record's fields")
+            problems.append(f"knowledge record {rid}: recognition does not match the "
+                            "record's fields")
         if needs_human_authorization(prior, record):
             auth = recognition.get("human_authorization")
             if not isinstance(auth, dict) or auth.get("by") not in policy.get("human_issuers", []):
@@ -171,7 +174,8 @@ def apply_recognition(records: dict[str, Decision], ids: list[str], decision: st
         record = deepcopy(records[rid])
         if decision == "ratify":
             if record.status not in {"proposed", "ratified"}:
-                raise ValueError(f"{rid} is {record.status}; only proposed or ratified records ratify")
+                raise ValueError(f"{rid} is {record.status}; only proposed or ratified "
+                                 "records ratify")
             if record.authority is None or record.applies_to is None:
                 raise ValueError(f"{rid} needs authority and applies_to before recognition")
             if not record.source:
