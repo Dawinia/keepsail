@@ -783,7 +783,7 @@ keepsail knowledge show [OPTIONS] [RECORD_ID]
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `[RECORD_ID]` | text | — |  |
-| `--change` | text | — | Also show this Change's trace. |
+| `--change` | text | — | Also show this Change's trace and its operation revision. |
 
 **Exit codes:**
 

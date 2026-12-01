@@ -176,7 +176,7 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
     w.plan("change-b")
     w.cli("implementation", "start", "change-b", code=2)
     w.cli("knowledge", "deliver", "change-b", "--operation-id", "empty-set-delivery",
-          "--expected-revision", w.revision())
+          "--expected-revision", w.revision("change-b"))
     w.cli("implementation", "start", "change-b")
     candidate.unlink()
     w.cli("knowledge", "show", code=3)

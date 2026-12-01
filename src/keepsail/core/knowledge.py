@@ -676,13 +676,31 @@ def _view(ledger: dict[str, Any], policy: dict[str, Any], change: str,
 
 
 def current_delivery(ledger: dict[str, Any], change: str, view: dict[str, Any]) -> str | None:
-    """The id of a retained delivery equal to the current view, if any."""
-    for did, d in ledger["deliveries"].items():
-        if (d["change_id"] == change and d["basis_digest"] == view["basis_digest"]
-                and d["constraints"] == view["constraints"]
-                and d["guidance"] == view["guidance"]):
-            return str(did)
+    """The id of this Change's latest delivery when it equals the current view."""
+    latest = [(did, d) for did, d in ledger["deliveries"].items() if d["change_id"] == change]
+    if not latest:
+        return None
+    did, d = latest[-1]
+    if (d["basis_digest"] == view["basis_digest"] and d["constraints"] == view["constraints"]
+            and d["guidance"] == view["guidance"]):
+        return str(did)
     return None
+
+
+def stale_detail(ledger: dict[str, Any], change: str, view: dict[str, Any]) -> str:
+    """Which records were added, changed or no longer apply since the latest delivery."""
+    latest = [d for d in ledger["deliveries"].values() if d["change_id"] == change]
+    if not latest:
+        return "no delivery yet"
+    before = {v["knowledge_id"]: v["version_digest"]
+              for v in latest[-1]["constraints"] + latest[-1]["guidance"]}
+    now = {v["knowledge_id"]: v["version_digest"] for v in view["constraints"] + view["guidance"]}
+    added = sorted(set(now) - set(before))
+    gone = sorted(set(before) - set(now))
+    changed = sorted(k for k in set(now) & set(before) if now[k] != before[k])
+    parts = [f"{label}: {', '.join(ids)}" for label, ids in
+             (("added", added), ("changed", changed), ("no longer applies", gone)) if ids]
+    return "; ".join(parts) or "approval, challenges or exemptions changed"
 
 
 @dataclass
@@ -832,7 +850,8 @@ def validate_event(events_file: Path, event: Event, *,
             return
         _need(not view["blocking_reasons"], "; ".join(view["blocking_reasons"]))
         _need(current_delivery(held.ledger, event.change_id, view) is not None,
-              "current knowledge requires an exact retained delivery; run "
+              "current knowledge requires an exact retained delivery ("
+              + stale_detail(held.ledger, event.change_id, view) + "); run "
               f"`keepsail knowledge deliver {event.change_id}` with a new --operation-id")
 
 
@@ -854,6 +873,7 @@ def check(root: Path, change: str, *, paths: list[str] | None = None,
             view["blocking_reasons"].append("unknown applicability cannot establish independence")
     elif current_delivery(replay.ledger, change, view) is None:
         view["blocking_reasons"].append("current constraints require an exact retained delivery")
+        view["stale"] = stale_detail(replay.ledger, change, view)
     if view["blocking_reasons"]:
         error = KnowledgeError("; ".join(view["blocking_reasons"]))
         error.data = view

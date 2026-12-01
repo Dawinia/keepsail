@@ -396,3 +396,52 @@ def test_project_only_declarations_recover_as_self_reports_in_new_epoch(
     assert all(d["source_entry_id"] != next_entry["entry_id"] for d in declarations)
     assert workspace.cli(
         "knowledge", "show", "--change", "change-a")["data"]["trace"]["statements"] == []
+
+
+def test_supply_command_uses_this_changes_revision_when_another_change_has_knowledge(
+    tmp_path, context_workspace,
+):
+    """Code review 2: the generated deliver command must pass the per-Change revision."""
+
+    from keepsail.core.context import entry_command, entry_readiness
+    from keepsail.core.knowledge import change_revision, load_ledger, load_policy, read_inputs
+    from keepsail.daemon.context_hook import observe_return, start_session
+    from tests.unit.core import test_knowledge as fixtures
+
+    w = context_workspace
+    branch = fixtures.git(tmp_path, "branch", "--show-current")
+    w.change = "change-b"  # a second Change with its own knowledge trace in the same log
+    w._approve()
+    w.deliver()
+    fixtures.git(tmp_path, "switch", "-q", branch)
+    w.change = "change-a"
+    w.recognize(fixtures.version())
+    identity = {"session_id": "fixture-two-changes", "cwd": str(tmp_path)}
+    entry = start_session(tmp_path, {**identity, "hook_event_name": "SessionStart",
+                                    "source": "startup"}, cli_executable="keepsail",
+                          change="change-a")
+    result = w.runner.invoke(fixtures.main, ["--workspace", str(tmp_path), "--json", "change",
+        "context", "change-a", "--entry", entry["entry_id"]])
+    assert result.exit_code == 0, result.output
+    observe_return(tmp_path, {**identity, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_use_id": "fixture-two-changes-return",
+        "tool_input": {"command": entry_command(entry)},
+        "tool_response": {"stdout": result.stdout, "stderr": "", "interrupted": False}})
+    assert entry_readiness(tmp_path, "change-a", identity["session_id"])["ready"]
+    # Make the retained delivery no longer current (as after a basis change) while the
+    # entry's acquisition stays complete: readiness must offer a supply command.
+    replay = read_inputs(tmp_path)
+    for delivery in replay.ledger["deliveries"].values():
+        if delivery["change_id"] == "change-a":
+            delivery["basis_digest"] = "0" * 64
+    readiness = entry_readiness(tmp_path, "change-a", identity["session_id"], inputs=replay)
+    assert not readiness["ready"]
+    command = readiness["next_command"] or ""
+    ledger, global_revision = load_ledger(tmp_path / ".harness/events.jsonl", load_policy(tmp_path))
+    own = change_revision(ledger, "change-a")
+    assert own != global_revision
+    assert "knowledge deliver" in command and own in command, command
+    assert global_revision not in command
+    # The revision it names is accepted by deliver (a new operation; the content is current).
+    w.cli("knowledge", "deliver", "change-a", "--operation-id", "after-supply-hint",
+          "--expected-revision", own)

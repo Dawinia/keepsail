@@ -28,7 +28,9 @@ from keepsail.core.knowledge import (
     CONTEXT_OBSERVATION_SCHEMA,
     KnowledgeError,
     KnowledgeInputs,
+    change_revision,
     check,
+    current_delivery,
     read_inputs,
     report,
 )
@@ -725,15 +727,12 @@ def entry_readiness(root: Path, change: str, session: str,
         if delivery is None or (delivery["constraints"], delivery["guidance"]) != (
                 knowledge["constraints"], knowledge["guidance"]):
             reasons.append("entry delivery does not bind the current exact version set")
-        current_supply = any(d["change_id"] == change
-                             and d["basis_digest"] == knowledge["basis_digest"]
-                             and d["constraints"] == knowledge["constraints"]
-                             and d["guidance"] == knowledge["guidance"]
-                             for d in ledger["deliveries"].values())
+        current_supply = current_delivery(ledger, change, knowledge) is not None
         if not current_supply:
             reasons.append("current constraints require an exact retained delivery")
             if compact is not None and not missing:
-                command = entry_supply_command(entry, knowledge["basis_digest"], replay.revision)
+                command = entry_supply_command(entry, knowledge["basis_digest"],
+                                               change_revision(replay.ledger, change))
         acquired = acquired_versions(ledger, entry, manifest)
         for version in (knowledge["constraints"] or []) + (knowledge["guidance"] or []):
             if version["version_digest"] not in acquired:

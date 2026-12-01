@@ -116,10 +116,8 @@ def test_full_delivery_passes_and_the_gate_reads_only_base_and_head(gate_workspa
     monkeypatch.setattr(knowledge_records, "records_at_commit", spy)
     result = verdict(w)
     assert result.ok, result.blockers
-    # base, head, and the commit the attestation's knowledge trace names (HEAD~1);
-    # nothing from history.
-    assert set(seen) <= {git(w.root, "rev-parse", "main"), git(w.root, "rev-parse", "HEAD"),
-                         git(w.root, "rev-parse", "HEAD~1")}
+    assert sorted(set(seen)) == sorted({git(w.root, "rev-parse", "main"),
+                                        git(w.root, "rev-parse", "HEAD")})
 
 
 def test_done_requires_the_current_delivery(gate_workspace):
@@ -232,4 +230,17 @@ def test_gate_rejects_a_record_recognized_in_another_unmerged_change(gate_worksp
     state = derive_state(att)["change-a"]
     with pytest.raises(ApprovalError, match="recognized for another Change"):
         _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+
+
+def test_a_candidate_filed_after_the_attestation_does_not_fail_the_gate(gate_workspace):
+    w = gate_workspace
+    implement(w)
+    w.deliver()
+    att = complete(w)
+    write_record(w.root, version(knowledge_id="later-idea", body="Maybe cache"),
+                 status="proposed", change=None)
+    git(w.root, "add", "docs/knowledge")
+    git(w.root, "commit", "-qm", "file a candidate")
+    state = derive_state(att)["change-a"]
+    _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
 

@@ -228,7 +228,8 @@ def deliver_knowledge(root: Path, change: str, operation_id: str,
 
 @knowledge_group.command("show")
 @click.argument("record_id", required=False)
-@click.option("--change", "change", default=None, help="Also show this Change's trace.")
+@click.option("--change", "change", default=None,
+              help="Also show this Change's trace and its operation revision.")
 @click.pass_context
 def show(ctx: click.Context, record_id: str | None, change: str | None) -> None:
     """Show knowledge records, the operation revision and optionally a Change's trace."""
@@ -236,9 +237,7 @@ def show(ctx: click.Context, record_id: str | None, change: str | None) -> None:
 
     def action(root: Path) -> dict[str, Any]:
         policy, candidate = policy_configuration(root)
-        ledger, revision = load_ledger(events_path(root), policy)
-        if change is not None:
-            revision = change_revision(ledger, change)
+        ledger, _ = load_ledger(events_path(root), policy)
         found = records_in_workspace(root)
         if record_id is not None and record_id not in found.records:
             raise KnowledgeError(f"unknown knowledge record {record_id!r}")
@@ -246,7 +245,8 @@ def show(ctx: click.Context, record_id: str | None, change: str | None) -> None:
             found.records.values(), key=lambda r: r.id)
         data: dict[str, Any] = {
             "coverage": "explicit-rules-only" if policy else "not_recorded",
-            "revision": revision,
+            # Operations are compared per Change, so the revision is shown only for one.
+            **({"revision": change_revision(ledger, change)} if change is not None else {}),
             "records_dir": found.records_dir,
             "errors": list(found.errors),
             "records": [{"id": r.id, "status": r.status, "authority": r.authority,
@@ -505,6 +505,8 @@ def check_records(ctx: click.Context, change: str | None, paths: tuple[str, ...]
 
     Honors the GLOBAL --json flag (ctx.obj["json"]) → frozen json_envelope shape.
     """
+    if paths and change is None:
+        raise click.UsageError("--paths needs --change")
     root = _resolve_root(ctx, "knowledge check")
     result = run_check(root)                       # pure layer, unchanged
 

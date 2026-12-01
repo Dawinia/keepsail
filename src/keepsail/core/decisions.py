@@ -150,7 +150,7 @@ def parse_records_config(raw: object) -> str:
         raise ValueError(f"{CONFIG_PATH}: unsupported version")
     value = raw.get("records_dir", DEFAULT_RECORDS_DIR)
     from pathlib import PurePosixPath
-    if (not isinstance(value, str) or not value or "\\" in value
+    if (not isinstance(value, str) or not value or value.strip("./") == "" or "\\" in value
             or PurePosixPath(value).is_absolute() or ".." in PurePosixPath(value).parts):
         raise ValueError(f"{CONFIG_PATH}: records_dir must be a relative POSIX path")
     return PurePosixPath(value).as_posix()
