@@ -38,7 +38,24 @@ stage: plan
 非阻塞项：`cli/decision.py` 保留（只剩 `reconcile`/`betray`）；同一个 Change 换 checkout 继续不受支持，作为已有限制
 写明；历史计划与证据中的旧路径不改。
 
-## 产品依据
+## 修订说明（修订 2）
+
+第 2 轮计划审查（证据 `dsh-plan-df98f28ffa4c-2819e39-20261201`）确认修订 1 的第 1–3 条已解决，拒绝理由：
+
+1. **处置的批准基准仍与现行不同**（第 1 轮第 4 条未解决）。owner 指出问题在更前面：v2 合入 main 说明它已对 main 生效，
+   允许"继续按 v1"本身就会让违反现行约束的代码合入。改为：默认按 main 上生效的版本；继续用旧版本是须 owner 授权的豁免；
+   删除 continue/adjust/reapprove 处置，调整与重新批准走现有实施与 plan 修订流程。批准基准的问题随之消失。见 IMPACT。
+2. **本 Change 自己会让 `knowledge check --gate-reconcile` 失败。**锚点关键字改名会改动所有带锚点的源码文件，9 条 ratified
+   tier-2 记录全部变成 suspect，需要 reconcile；固定版本 CLI 只认 `docs/decisions` 和 `@decision:`，改名后做不了。
+   改为：记录维护（`knowledge recognize`、`decision reconcile`、`knowledge check`）用本 Change 的新 CLI，在新目录上执行；
+   只有生命周期命令用固定版本 CLI。见"本 Change 自己按旧义务交付"。
+3. **`@decision:d-decision-records` 不能机械替换**：它被取代后，锚点要改指 `d-knowledge-records`。
+4. **新记录 `d-knowledge-records` 的 frontmatter 没写**：已补上。
+
+非阻塞项一并处理：`recognition` 本身纳入闸门对比；`supersede`/`retire` 不再是独立命令，只是 `recognize` 的决定；
+会话上下文的 v2/v3 清单保持可读；`docs/state-machine.md`（生成文档）纳入范围；"记录只增不改正文"的说法改正。
+
+## 修订说明（修订 1）
 
 只引用 `docs/product-architecture.md` 与 `docs/product-foundations.md` 已确认的内容。
 
@@ -73,6 +90,8 @@ stage: plan
 13. seed Change 已 abandon。
 14. 不走 `policy accept`，闸门与 CI 改动在计划中逐项声明（修订 1）。
 15. attestation 的 v1/v2/v3 格式本次保留，统一格式另开 Change（修订 1）。
+16. 知识改版对在途 Change：默认按 main 上生效的版本；继续用旧版本是须 owner 授权的豁免；删除 continue/adjust/reapprove
+    处置与执行记录，调整与重新批准走现有流程（修订 2）。
 
 ## 承诺
 
@@ -94,9 +113,11 @@ stage: plan
   范围的收窄留给第一次批量认可。
 - 现行知识协议里的 5 个版本不迁移：它们的 selector 都只指向各自已归档的 Change，实际是那些 Change 的
   承诺；它们的交付与认可记录留在原 attestation 里，含义不变。
-- 源码锚点关键字 `@decision:` 改为 `@knowledge:`（63 处，机械替换）。
-- CLI 并入一个组：`keepsail knowledge new | show | list | recognize | supersede | retire | check | deliver |
-  record`。`keepsail decision` 组只保留 `reconcile` 与 `betray` 两个命令：现有 9 条 tier-2 记录的正文写着这两个
+- 源码锚点关键字 `@decision:` 改为 `@knowledge:`（63 处）。例外：`core/decisions.py` 上的 `@decision:d-decision-records`
+  改指新记录 `@knowledge:d-knowledge-records`（前者被取代后不再是 ratified，留着会成为 dangling-up）。
+- CLI 并入一个组：`keepsail knowledge new | show | list | recognize | check | deliver | record`。
+  取代、退役都是 `recognize` 的决定（`--decision ratify|supersede|retire|reject`），同样需要交互确认或 `--evidence`，
+  没有绕过确认的独立命令。`keepsail decision` 组只保留 `reconcile` 与 `betray` 两个命令：现有 9 条 tier-2 记录的正文写着这两个
   命令名，第 2 个 Change 把 reconcile 改为 Change 追溯里的声明时，连同这两个命令和整个组一起删除；
   这些正文在第 2 个 Change 之后的第一次批量认可里改写，避免同一批记录被重新认可两次。`knowledge check` 是全仓一致性检查
   （原 `decision check`）；加 `--change <id>` 时同时检查该 Change 的交付义务（原 `knowledge check <change>`）。
@@ -105,14 +126,14 @@ stage: plan
 
 - 认可策略仍是可信基线上的 `.harness/knowledge-recognition.yaml`（v1 格式不变）。`human_issuers` 与
   `processes` 决定谁能认可、撤销、取代。团队可以把对知识目录的 PR 审批登记为一个认可流程。
-- `keepsail knowledge recognize <id>... --decision ratify|retire|reject --by <issuer>`：一次处理多条；
+- `keepsail knowledge recognize <id>... --decision ratify|supersede|retire|reject --by <issuer>`：一次处理多条；
   列出每条正文后，要求在交互终端里输入确认短语；没有交互终端时拒绝，除非用 `--evidence -` 提供
   认可流程的结论（与现行 evidence 字段相同：process、issuer、decision、original_evidence）。
   这不是防 owner 伪造的机制，只是让"认可"成为一个明确的人工动作，agent 在正常流程里做不了。
 - 写入记录的 `recognition`：decision、by、process、at，以及认可后该记录承载权威字段的摘要
   （status、authority、applies_to、正文哈希、supersedes、superseded_by）。改变生效约束的权威、缩小其适用范围、
   退役生效约束，仍要求 `human_authorization`（同现行规则）。
-- `knowledge new` 只产生 `proposed`。`ratify`/`supersede`/`retire` 这三个改变权威的动作都经由 `recognize`。
+- `knowledge new` 只产生 `proposed`。生效、取代、退役这三个改变权威的动作只能经由 `recognize`。
 - AGENTS.md 模板改为：agent 只提候选，永远不执行 `recognize`。
 - 可信基线上没有启用的 `.harness/knowledge-recognition.yaml` 时，`knowledge recognize` 拒绝并提示先由 owner 启用策略
   （文档给出最小策略样例）；此时只能提候选，已有 ratified 记录（含 `legacy-ratify`）照旧有效。
@@ -127,16 +148,16 @@ stage: plan
 - 交付记录（本地日志 `knowledge_delivered`，新 schema）保存：每条记录的 id、文本哈希、正文、认可记录、
   所用路径上下文、basis。
 - **basis 只绑定结果（#147 的选项 a，owner 已确认）**：basis = 策略摘要 + 生效批准 + 适用集合（id 与文本哈希）
-  + 本 Change 的 challenge 与处置。路径照样记录在交付里供追溯，但不参与摘要。
+  + 本 Change 的 challenge 与豁免。路径照样记录在交付里供追溯，但不参与摘要。
   只改了不相关路径的提交不再让交付失效。
 - 读 records 的 I/O 只在边界：工作树读文件，或在某个提交上一次 `ls-tree` 加批量读 blob。
-  计算适用集合、basis、影响的是纯函数，参数为（记录、Change 状态、该 Change 的知识事件、策略），
+  计算适用集合、basis、过期原因的是纯函数，参数为（记录、Change 状态、该 Change 的知识事件、策略），
   不妨碍"一次操作内固定 git 快照、核心不做 I/O"那个 Change。
 
 ### TRACE 追溯只针对这个 Change
 
 - 本地日志里保留的知识事件只属于各自的 Change：交付、statement、challenge、acquisition、
-  context-acquisition、emitted、execution、applicability 与 disposition 结论。不再有跨 Change 保留、
+  context-acquisition、emitted、applicability 结论（含豁免）。不再有跨 Change 保留、
   checkpoint、seed、legacy bootstrap。
 - attestation 的三种格式都保留，按现有条件选用（v1：未启用知识协议；v2：启用知识协议的普通 Change；v3：评审策略为 v2
   或改了策略的 Change）。v2 与 v3 快照中的 `knowledge_checkpoint` 字段换成
@@ -144,18 +165,21 @@ stage: plan
   放进快照（现在它们被剔出生命周期行）；v1 本来就是本 Change 事件的原样副本，不需要改。交付里的正文按文本哈希对应
   Git 中的记录。
 - 不再向本地日志追加 `knowledge_checkpointed`。
-- 交付时供给的版本可以在以后任意提交上恢复：记录只增不改正文，被取代的版本仍在 Git 历史与 supersedes 链中；
-  交付本身也保存了正文。
+- 交付时供给的版本可以在以后任意提交上恢复：每次交付都保存了当时的正文与认可记录；记录正文的每次变化都经过认可，
+  旧版本留在 Git 历史中，被取代的记录文件本身也保留（不可删除），supersedes 链可追溯。
 
-### IMPACT 影响与质疑语义保留，实现简化
+### IMPACT 知识变化对在途 Change：默认按 main 上生效的版本（修订 2，owner 2026-12-01 决定）
 
-- 交付过的记录（id + 文本哈希）不在当前适用集合里（被取代、退役、适用范围变化），就是一个影响，
-  需要认可流程处置：continue / adjust / reapprove / not_applicable，语义同现行。
-- 影响对照的批准（impact 的 `approval_id`）：本 Change 最近一次交付了该旧版本的那份交付记录里保存的批准。
-  challenge 产生的影响：写入 challenge 时由写入方记下的当时生效批准。之后 plan 重新批准，影响的对象也不变；
-  `reapprove` 仍要求生效批准不同于影响所对照的那个。含义与现行一致（对照依赖这条知识时的那个批准），
-  只是不再从别的 checkout 的日志事件推算。
-- 删除 trigger 快照、legacy proof、approval 槽位重建：它们只为在同一份日志里重放跨 Change 事件而存在。
+- 一条知识被别的 Change 改版、退役或改了适用范围并合入 main 后，在途 Change B 并入 main 时，这个版本就对 B 生效。
+  B 原来的交付随之过期（basis 中的适用集合变了），`done`、代码评审与合并闸门都要求 B 重新交付当前适用集合，
+  实施也要符合新版本。"影响"就是这次过期：`knowledge check` 与过期提示列出哪些记录新增、改版或不再适用。
+- 按新版本调整是否需要重新批准，走现有规则：不改变已批准的承诺（目标、验收、明确限制），是批准范围内的实施调整，
+  由 agent 处理并经代码评审；改变了承诺，走 plan 修订与认可审查（C2）。不另设"重新批准"机制。
+- 例外只有一种：**豁免**。B 要不受某条生效记录的某个版本约束（例如继续按旧版本做），必须有 owner 授权的
+  `not_applicable` 适用性结论，绑定 Change、记录 id 与版本文本哈希，带 `human_authorization`（沿用现行
+  applicability 结论的规则），记在 B 的追溯中，合并闸门核对它。`apply` 结论（认可流程判定适用）保留，用于路径上下文未知的情况。
+- 删除处置结论（continue / adjust / reapprove / not_applicable 四种 disposition）、执行记录（execution）、影响对象与
+  其批准基准，以及 trigger 快照、legacy proof、approval 槽位重建。
 - challenge 不释放约束；依赖它的动作等待裁决，独立工作可以继续。语义同现行。
 - 本 Change 不会遇到在途 Change：日志里除本 Change 外没有未结束的 Change。
 
@@ -164,13 +188,14 @@ stage: plan
 对每个新增的 v2 或 v3 attestation，知识部分只做这些，读取 base 和 head 两个提交上的记录。
 base 的记录从 base 的配置目录读，head 的记录从 head 的配置目录读，按 id 对应：
 
-1. head 上的记录全部可解析，ratified 正文哈希一致。
+1. head 上的记录全部可解析，ratified 正文哈希一致；每条 ratified 记录都有 `recognition`
+   （`legacy-ratify` 只允许出现在与 base 完全相同的记录上）。
 2. base 上的每条记录在 head 上都存在：记录不可删除，只能退役（退役后文件保留）。
-3. 与 base 相比，承载权威的字段（status、authority、applies_to、正文哈希、supersedes、superseded_by）有任何不同的记录，
+3. 与 base 相比，承载权威的字段（status、authority、applies_to、正文哈希、supersedes、superseded_by、recognition）有任何不同的记录，
    以及 head 上新出现且不是 `proposed` 的记录，必须带有新的 `recognition`：issuer/process 在 **base** 的认可策略里，
    且其记录的字段摘要与 head 上的字段一致。缩小生效约束（constraint 改 guidance、适用范围不再覆盖原范围、退役）
    还必须带 `human_authorization`。base 上未改动的旧记录（含 `legacy-ratify`）照旧有效。
-4. 用 head 上的记录和 code subject 清单计算适用集合，与本 Change 最后一次交付一致；没有未处置的影响；
+4. 用 head 上的记录和 code subject 清单计算适用集合，扣除本 Change 中有 owner 授权的豁免后，与本 Change 最后一次交付一致；
    未解决的 challenge 按现行规则处理。
 5. 不读取任何历史 attestation 或 checkpoint。
 
@@ -208,12 +233,12 @@ base 的记录从 base 的配置目录读，head 的记录从 head 的配置目�
 
 `--knowledge-context` 模式（Codex 已安装）的 authority 把原来分开的 `conventions`（全部 ratified decision）和
 `knowledge`（匹配的版本）合成一组"适用记录"，schema 升为 `context-authority/v4`。分页、接收观察、
-执行前检查的语义不变。
+执行前检查的语义不变。已写下的 v2/v3 清单（manifest）保持可读，旧会话的追溯不受影响。
 
 ### DOCS 文档
 
 改写 `docs/knowledge.md`；更新 `docs/implementation-architecture.md`、`docs/knowledge-context.md`、
-`docs/adopting.md`、`docs/architecture-fitness.md`、`docs/limitations.md`、`docs/cli-reference.md`（生成）、
+`docs/adopting.md`、`docs/architecture-fitness.md`、`docs/limitations.md`、`docs/cli-reference.md`（生成）、`docs/state-machine.md`（生成）、
 `docs/product-architecture-coverage.md`（覆盖情况），以及 AGENTS.md 模板与本仓库 AGENTS.md、示例 AGENTS.md。
 
 ### GATE-CHANGE 闸门与 CI 改动声明
@@ -239,12 +264,24 @@ Change，不使用保留的 `RISK-BOUNDARY` 承诺，也不需要 `policy accept
   （plan ready、implementation start/record、knowledge deliver、done、review import、attest write）都用一个
   从 `745b240` 非 editable 安装的固定版本执行：`<venvs>/keepsail-745b240`。新代码只由测试和一个
   临时仓库里的端到端演示检验。PreToolUse hook 只读生命周期状态，保持现状。
-- 本 Change 的改动使某几条已 ratified 记录的正文不再成立。在 `implementation start` 之后、提交代码之前，
-  由 owner 用固定版本 CLI 处理（我起草文字，owner 执行）：
-  - `d-events-append-only`：收窄为"Change 生命周期事件日志"，重新 ratify；
-  - `d-decision-records`：由新记录 `d-knowledge-records`（目录、格式、四状态、认可方式）取代；
-  - `d-dangling-check`、`d-keepsail-pitfall-is-proposed-decision`：正文里的命令名、路径、关键字随改名更新，
-    重新 ratify。
+- 两套 CLI 分工：**生命周期命令**用固定版本；**记录维护**（`knowledge recognize`、`decision reconcile`、`knowledge check`、
+  `knowledge new`）用本 Change 的新 CLI，作用在改名后的 `docs/knowledge/` 和 `@knowledge:` 锚点上。CI 的 decision-check
+  作业装的是 head 的代码，检查的也是同一套新规则。固定版本只认旧目录，做不了这些。
+- 记录相关的实施顺序：
+  1. 实现新载体、`knowledge recognize` 和 `knowledge check`，改名目录与锚点，迁移现有 25 条记录（见 CARRIER）。
+  2. 本 Change 的改动使 4 条 ratified 记录的正文不再成立。由 owner 在自己的终端用新的 `knowledge recognize` 处理
+     （作者起草文字，owner 确认并执行）：
+     - `d-events-append-only`：正文收窄为"Change 生命周期事件日志"，`--decision ratify`（重新认可新正文）；
+     - 新记录 `d-knowledge-records`：`authority: constraint`，`applies_to: {global: true}`，`source` 指向本计划，
+       正文说明记录目录、格式、四状态与"只由认可的人或流程改变权威"；先 `knowledge new`，再 `--decision ratify`；
+       同时对 `d-decision-records` 执行 `--decision supersede`（`superseded_by: d-knowledge-records`）；
+     - `d-dangling-check`、`d-keepsail-pitfall-is-proposed-decision`：命令名、关键字随改名更新，`--decision ratify`。
+       另外，`d-dangling-check` 现有正文把 dangling-up/dangling-down 两个方向写反了（代码里 dangling-up 是"锚点指向
+       非 ratified 的 id"，阻塞），新正文按代码的实际行为写，请 owner 一并确认。
+  3. 锚点改名会改动所有带锚点的源码文件，现有 9 条 ratified tier-2 记录（含上面重新认可的几条和新记录）都会变成
+     suspect。按它们正文的指示，由作者逐条复核锚定的代码，仍成立则用新 CLI 执行 `decision reconcile`，写明理由；
+     不成立则 `decision betray` 并停下来问 owner。
+  4. 提交前 `knowledge check --gate-reconcile` 必须通过（与 CI 的 decision-check 作业相同）。
 - 计划审查和代码审查都用认可的 `dsh-subagent-review`（现行 v1 流程，第 2 个 Change 才改评审包）。
 
 ## 验证
@@ -274,9 +311,11 @@ Change，不使用保留的 `RISK-BOUNDARY` 承诺，也不需要 `policy accept
 5. **约束降级需要 owner 授权**：把生效约束改成 guidance、缩小范围、退役，没有 `human_authorization` 时拒绝。
 5a. **直接改记录绕不过闸门**：不改状态和认可字段，只改 `authority`、`applies_to` 或正文，合并闸门拒绝；删除记录文件，
    拒绝；改 `records_dir` 并只搬走部分记录，拒绝（按 id 对比）；删掉源码里的锚点，适用集合不变。
-6. **在途选择变化（场景 4）**：B 交付过的记录在 base 上被取代，B 合并前必须有处置；continue/adjust/reapprove 语义同现行。
-6a. **影响产生后批准变了**：B 在批准 A1 下交付了旧版本，之后 plan 重新批准为 A2；影响仍对照 A1，不因 A2 消失；
-   `reapprove` 要求生效批准不同于 A1。
+6. **在途选择变化（场景 4）**：B 按记录 K 的 v1 交付后，v2（与 v1 相反）先合入 main；B 并入 main 后交付过期，
+   `done` 与合并闸门要求重新交付含 v2 的集合；没有 owner 授权的豁免时，B 不能带着 v1 的交付合并。
+6a. **豁免需要 owner 授权**：B 对 K@v2 的 `not_applicable` 结论缺少 `human_authorization` 时被拒绝；有授权时，合并闸门接受
+   不含 K@v2 的交付，且该豁免出现在 B 的 attestation 中。
+6b. **调整改变承诺时走 plan 修订**：按 v2 调整需要改验收标准时，必须提交 plan 修订并获认可审查，旧批准不覆盖。
 7. **challenge 不释放约束**：challenge 之后，依赖它的路径仍受阻，独立路径可以继续。
 8. **#147**：只改不相关路径的提交后，交付仍然有效；改到匹配路径后失效。
 9. **追溯恢复**：记录被取代后，从 attestation 和 Git 能恢复当时交付的正文与认可来源。
