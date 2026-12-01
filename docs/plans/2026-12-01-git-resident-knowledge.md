@@ -38,6 +38,18 @@ stage: plan
 非阻塞项：`cli/decision.py` 保留（只剩 `reconcile`/`betray`）；同一个 Change 换 checkout 继续不受支持，作为已有限制
 写明；历史计划与证据中的旧路径不改。
 
+## 修订说明（修订 4）
+
+第 4 轮计划审查（证据 `dsh-plan-268c5f639f73-181fe5a-20261201`）确认此前阻塞项均已解决，只剩一条：本 Change 认可全局记录
+`d-knowledge-records` 却不交付给自己，需要 owner 决定。owner 2026-12-01 决定：本 Change 是唯一例外，按旧协议交付，
+新目录中的全部记录从合并后才对后续 Change 生效（见"已确认的 owner 决定"第 17 条）。
+
+非阻塞项一并处理：challenge 的 `uphold` 用现有认可策略已有的 `disposition` 流程类别记录（策略文件不改）；增加本 Change
+自身例外的场景；`745b240` 只固定 CLI 代码，checkpoint 的基线取 attest 时的实际可信基线；交付在代码评审后刷新时需要新的
+代码对象与评审；`knowledge check --change` 保留 `--paths`；"4 条记录"的集合写明；`docs/product-foundations.md` 与
+`docs/README.md` 中指向旧目录的链接纳入修改（只改链接）；GATE-CHANGE 补充载荷格式、Stop hook 与 `.harness/knowledge.yaml`；
+新认可的记录必须有 `source`；锚点数量更正；闸门第 4 条措辞改为"按 CHALLENGE"。
+
 ## 修订说明（修订 3）
 
 第 3 轮计划审查（证据 `dsh-plan-4ff905d2ab1e-e1b0448-20261201`）确认此前的阻塞项除新记录的形状外均已解决，新提出：
@@ -111,6 +123,8 @@ checkpoint；`core/reducer.py` 纳入范围以登记历史事件类型；`knowle
 15. attestation 的 v1/v2/v3 格式本次保留，统一格式另开 Change（修订 1）。
 16. 知识改版对在途 Change：默认按 main 上生效的版本；继续用旧版本是须 owner 授权的豁免；删除 continue/adjust/reapprove
     处置与执行记录，调整与重新批准走现有流程（修订 2）。
+17. 本 Change 是唯一例外：按旧协议交付（当前适用集合为空），本 Change 中认可的记录（含新记录 `d-knowledge-records`
+    与改写的 3 条）从合并后才对后续 Change 生效（修订 4）。
 
 ## 承诺
 
@@ -124,7 +138,8 @@ checkpoint；`core/reducer.py` 纳入范围以登记历史事件类型；`knowle
   - `applies_to`：`global: true`，或 `paths: [...]`（POSIX 相对段前缀，同现行 selector 语义，不支持 glob）。
     适用范围只由记录自己声明；源码里的 `@knowledge:<id>` 锚点只用于一致性检查（tier-2 suspect），不参与适用范围，
     否则删掉一个锚点就能缩小交付范围；
-  - `source`：来源列表（出处与原文或引用），可选；
+  - `source`：来源列表（出处与原文或引用）。经 `recognize` 新认可的记录必须有；迁移来的旧记录可以没有，
+    其来源由 Git 历史与原 ratify 字段提供；
   - `recognition`：认可记录（见 RECOGNITION）。
 - 现有 25 条记录按原 id 原样迁移。已 ratified 的补 `authority: constraint` 和 `applies_to: global`
   （它们现在在 context 模式下对所有 Change 交付，迁移不缩小交付范围，不悄悄解除约束），
@@ -132,14 +147,15 @@ checkpoint；`core/reducer.py` 纳入范围以登记历史事件类型；`knowle
   范围的收窄留给第一次批量认可。
 - 现行知识协议里的 5 个版本不迁移：它们的 selector 都只指向各自已归档的 Change，实际是那些 Change 的
   承诺；它们的交付与认可记录留在原 attestation 里，含义不变。
-- 源码锚点关键字 `@decision:` 改为 `@knowledge:`（63 处）。例外：`core/decisions.py` 上的 `@decision:d-decision-records`
+- 源码锚点关键字 `@decision:` 改为 `@knowledge:`（`src/` 中 26 处、`tests/` 中 37 处）。例外：`core/decisions.py` 上的 `@decision:d-decision-records`
   改指新记录 `@knowledge:d-knowledge-records`（前者被取代后不再是 ratified，留着会成为 dangling-up）。
 - CLI 并入一个组：`keepsail knowledge new | show | list | recognize | check | deliver | record`。
   取代、退役都是 `recognize` 的决定（`--decision ratify|supersede|retire|reject`），同样需要交互确认或 `--evidence`，
   没有绕过确认的独立命令。`keepsail decision` 组只保留 `reconcile` 与 `betray` 两个命令：现有 9 条 tier-2 记录的正文写着这两个
   命令名，第 2 个 Change 把 reconcile 改为 Change 追溯里的声明时，连同这两个命令和整个组一起删除；
   这些正文在第 2 个 Change 之后的第一次批量认可里改写，避免同一批记录被重新认可两次。`knowledge check` 是全仓一致性检查
-  （原 `decision check`）；加 `--change <id>` 时同时检查该 Change 的交付义务（原 `knowledge check <change>`）。
+  （原 `decision check`）；加 `--change <id>` 时同时检查该 Change 的交付义务（原 `knowledge check <change>`），`--paths` 照旧用于
+  检查声明为独立的动作是否依赖未解决的 challenge。
 
 ### RECOGNITION 认可只由认可的人或流程做出
 
@@ -209,7 +225,8 @@ checkpoint；`core/reducer.py` 纳入范围以登记历史事件类型；`knowle
 - 本 Change 的 agent 或评审者对某条记录的某个版本提出 challenge（声明依赖路径或 global）。challenge 不解除约束；
   依赖它的路径上的动作阻塞，独立工作可以继续（同现行）。
 - 阻塞在以下任一情况下解除：
-  1. 认可流程给出 `uphold` 结论（约束维持，工作照约束做）：issuer/process 在认可策略内；
+  1. 认可流程给出 `uphold` 结论（约束维持，工作照约束做）：用 `knowledge import --evidence`，类别为认可策略里已有的
+     `disposition`，决定为 `uphold`，对象为该 challenge；issuer/process 必须在策略里登记了 `disposition` 类别（策略文件不改）；
   2. owner 授权的豁免（`not_applicable`，带 `human_authorization`）：该 Change 不受此版本约束；
   3. 被质疑的版本不再生效（经认可被取代或退役，并已进入本 Change 的树）：challenge 随之失效，交付按新集合过期重做。
 - 结论记在该 Change 的本地日志，随 attestation 进入追溯；合并闸门核对：依赖未解决 challenge 的路径不能有改动，
@@ -229,7 +246,8 @@ base 的记录从 base 的配置目录读，head 的记录从 head 的配置目�
    且其记录的字段摘要与 head 上的字段一致。缩小生效约束（constraint 改 guidance、适用范围不再覆盖原范围、退役）
    还必须带 `human_authorization`。base 上未改动的旧记录（含 `legacy-ratify`）照旧有效。
 4. 用 head 上的记录和 code subject 清单计算适用集合，扣除本 Change 中有 owner 授权的豁免后，与本 Change 最后一次交付一致；
-   未解决的 challenge 按现行规则处理。
+   未解决的 challenge 按 CHALLENGE 处理；code subject 中的 `knowledge_basis` 与这次交付的 basis 一致（交付在代码评审后刷新，
+   就需要重新 `done` 并取得对新代码对象的评审，同现行）。
 5. 新增的 attestation 若仍带旧的 knowledge-checkpoint，拒绝（合并后的 Change 都用 knowledge-trace/v1）。
 6. 不读取任何历史 attestation 或 checkpoint。
 
@@ -272,7 +290,8 @@ base 的记录从 base 的配置目录读，head 的记录从 head 的配置目�
 ### DOCS 文档
 
 改写 `docs/knowledge.md`；更新 `docs/implementation-architecture.md`、`docs/knowledge-context.md`、
-`docs/adopting.md`、`docs/architecture-fitness.md`、`docs/limitations.md`、`docs/cli-reference.md`（生成）、`docs/state-machine.md`（生成）、
+`docs/adopting.md`、`docs/architecture-fitness.md`、`docs/limitations.md`、`docs/README.md`、
+`docs/product-foundations.md`（只改指向旧目录的链接）、`docs/cli-reference.md`（生成）、`docs/state-machine.md`（生成）、
 `docs/product-architecture-coverage.md`（覆盖情况），以及 AGENTS.md 模板与本仓库 AGENTS.md、示例 AGENTS.md。
 
 ### GATE-CHANGE 闸门与 CI 改动声明
@@ -281,19 +300,23 @@ base 的记录从 base 的配置目录读，head 的记录从 head 的配置目�
 Change，不使用保留的 `RISK-BOUNDARY` 承诺，也不需要 `policy accept`（会被拒绝）。下列改动由 owner 2026-12-01 明确授权，
 经本计划的认可审查放行；CI 层由分支保护负责：
 
-1. CI 作业 `attest-verify` 的知识验证语义（见 GATE）。本 Change 自己仍由 base 上的旧验证器验证。
+1. CI 作业 `attest-verify` 的知识验证语义（见 GATE），以及 v2/v3 中知识载荷的格式：字段名仍是 `knowledge_checkpoint`，
+   内容改为 `knowledge-trace/v1`，读取器随之改变。本 Change 自己仍由 base 上的旧验证器验证。
 2. CI 作业 `decision-check`：命令改为 `keepsail knowledge check --gate-reconcile`，扫描目录与锚点关键字改名，
    新增记录 frontmatter 校验；tier-1 可执行检查、dangling 检查、正文哈希锁与 tier-2 suspect 检查照旧保留。
 3. `merge-gate.yml` 中 `candidate-acceptance` 的测试列表（其中的知识测试文件被删除或改写）。
 4. decision 的认可从此受 `.harness/knowledge-recognition.yaml` 约束（收紧，不放宽）。策略文件本身不改。
+5. Stop hook 的提交前一致性检查（authoring-time）改为读取 `docs/knowledge/`，行为不变。
 
-已知缺口，另开 issue：keepsail 的风险边界检测不覆盖 `.harness/knowledge-recognition.yaml` 与 CI workflow，
+已知缺口，另开 issue：keepsail 的风险边界检测不覆盖 `.harness/knowledge-recognition.yaml`、新增的 `.harness/knowledge.yaml`
+（`records_dir`）与 CI workflow，
 这两类改动对使用者不会被标出。
 
 ## 本 Change 自己按旧义务交付
 
 - 合并闸门用 **base 的代码**验证新 attestation（`merge-gate.yml` 从 BASE_SHA 安装验证器）。所以本 Change 的
-  attestation 必须是旧格式：普通 v2 + knowledge-checkpoint/v2，基于 base `745b240` 的闭包。
+  attestation 必须是旧格式：普通 v2 + knowledge-checkpoint/v2。`745b240` 只固定 CLI 的代码；checkpoint 的基线取
+  `attest write` 时的实际可信基线（main 前进了就先并入 main 再写）。
 - 本地 `keepsail` 是从工作树 editable 安装的，实现过程中它的行为会变。为此，本 Change 的全部生命周期命令
   （plan ready、implementation start/record、knowledge deliver、done、review import、attest write）都用一个
   从 `745b240` 非 editable 安装的固定版本执行：`<venvs>/keepsail-745b240`。新代码只由测试和一个
@@ -303,7 +326,8 @@ Change，不使用保留的 `RISK-BOUNDARY` 承诺，也不需要 `policy accept
   作业装的是 head 的代码，检查的也是同一套新规则。固定版本只认旧目录，做不了这些。
 - 记录相关的实施顺序：
   1. 实现新载体、`knowledge recognize` 和 `knowledge check`，改名目录与锚点，迁移现有 25 条记录（见 CARRIER）。
-  2. 本 Change 的改动使 4 条 ratified 记录的正文不再成立。由 owner 在自己的终端用新的 `knowledge recognize` 处理
+  2. 本 Change 的改动使 4 条现有 ratified 记录（`d-events-append-only`、`d-decision-records`、`d-dangling-check`、
+     `d-keepsail-pitfall-is-proposed-decision`）的正文不再成立，另需新建 1 条记录。由 owner 在自己的终端用新的 `knowledge recognize` 处理
      （作者起草文字，owner 确认并执行）：
      - `d-events-append-only`：正文收窄为"Change 生命周期事件日志"，`--decision ratify`（重新认可新正文）；
      - 新记录 `d-knowledge-records`：`authority: constraint`，`applies_to: {global: true}`，`source` 指向本计划，
@@ -317,7 +341,7 @@ Change，不使用保留的 `RISK-BOUNDARY` 承诺，也不需要 `policy accept
      `d-decision-records` 外的 8 条，加上新记录，共 9 条。按它们正文的指示，由作者逐条复核锚定的代码，仍成立则用新 CLI 执行 `decision reconcile`，写明理由；
      不成立则 `decision betray` 并停下来问 owner。
   4. 提交前 `knowledge check --gate-reconcile` 必须通过（与 CI 的 decision-check 作业相同）。
-- **唯一的例外：本 Change 自己不按新协议交付。**它的交付义务按旧协议在旧账本上计算（当前适用约束为空集），
+- **唯一的例外（owner 2026-12-01 决定）：本 Change 自己不按新协议交付。**它的交付义务按旧协议在旧账本上计算（当前适用约束为空集），
   新目录中的记录（含新记录）从本 Change 合并后才对后续 Change 生效，与"改策略的 Change 按旧义务交付"同理。
   新协议的交付、检查、豁免、challenge 裁决与闸门，在临时仓库的端到端演示中完整走一遍，结果附在 PR 中。
 - 计划审查和代码审查都用认可的 `dsh-subagent-review`（现行 v1 流程，第 2 个 Change 才改评审包）。
@@ -364,6 +388,8 @@ Change，不使用保留的 `RISK-BOUNDARY` 承诺，也不需要 `policy accept
 10. **历史不受影响**：现有 `.harness/attestations/` 字节不变；含旧知识事件的日志能正常推导所有 Change 的状态。
 10a. **legacy 记录可 reconcile**：一条 `legacy-ratify` 记录只改了 `reconciled_*`，新闸门接受；改了 `applies_to`
     而没有新认可，拒绝。
+10b. **本 Change 的例外**：本 Change 的旧协议交付为空集，其 v2 attestation 由旧验证器通过；合并后的第一个 Change
+    在新 worktree 中交付时收到 `d-knowledge-records` 等全局记录。
 11. **成本不随历史增长**：在有 50 个已合并 Change 的合成仓库上，attest verify 的 git 调用数与只有 1 个时相同。
 
 ### 已有限制（不在本 Change 解决）
