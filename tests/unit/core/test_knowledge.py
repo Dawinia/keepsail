@@ -457,6 +457,15 @@ def test_challenge_blocks_dependent_work_until_uphold(workspace):
     assert report(w.root, "change-a")["constraints"]  # the constraint still applies
 
 
+def test_challenge_on_paths_this_change_does_not_touch_does_not_block_it(workspace):
+    w = workspace
+    digest = w.recognize(version())
+    cid = _challenge(w, digest, w.deliver()["delivery_id"], dependent_paths=["docs/other"])
+    view = report(w.root, "change-a")
+    assert view["unresolved_challenges"] == [cid]
+    assert not any(b.startswith("unresolved challenge") for b in view["blocking_reasons"])
+
+
 def test_challenge_lapses_when_the_version_is_replaced(workspace):
     w = workspace
     digest = w.recognize(version())

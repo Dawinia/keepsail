@@ -563,6 +563,14 @@ def _context(state: Any, extra_paths: list[str] | None = None) -> dict[str, Any]
     }
 
 
+def _depends(challenge: dict[str, Any], paths: list[str]) -> bool:
+    deps = challenge.get("dependent_paths") or []
+    if challenge.get("dependency") == "global" or not deps:
+        return True
+    return any(p == d or p.startswith(d + "/") or d.startswith(p + "/")
+               for p in paths for d in deps)
+
+
 def _view(ledger: dict[str, Any], policy: dict[str, Any], change: str,
           context: dict[str, Any], versions: list[dict[str, Any]]) -> dict[str, Any]:
     """The applicable set, its basis and this Change's trace: one pure computation."""
@@ -600,7 +608,9 @@ def _view(ledger: dict[str, Any], policy: dict[str, Any], change: str,
                     or challenge["version_digest"] not in current)
         if not resolved:
             unresolved[cid] = challenge
-            blockers.append(f"unresolved challenge: {cid}")
+            if _depends(challenge, context["paths"]):
+                # Work on the disputed constraint's paths waits; independent work does not.
+                blockers.append(f"unresolved challenge: {cid}")
     basis = digest_record({
         "policy": policy["policy_digest"],
         "approval_id": context["approval_id"], "plan_subject_id": context["plan_subject_id"],

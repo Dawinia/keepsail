@@ -81,11 +81,14 @@ These events are legal but leave the state unchanged (informational sensor signa
 - `gate_bypassed`
 - `implementation_recorded`
 - `knowledge_checkpointed`
+- `knowledge_concluded`
 - `knowledge_delivered`
 - `knowledge_imported`
+- `knowledge_noted`
 - `knowledge_operation_v2`
 - `knowledge_proposed`
 - `knowledge_recorded`
+- `knowledge_supplied`
 - `merged_reverted`
 - `plan_revision_submitted`
 - `plan_withdrawn`

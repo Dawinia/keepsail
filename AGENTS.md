@@ -231,37 +231,40 @@ HEAD changes alone do not require plan approval again. Changed commitments or
 relaxed restrictions require a new plan candidate and recognized review approval.
 Applicable code review and verification must still cover the exact current implementation.
 
-### Decision conformance
+### Knowledge conformance
 
-Ratified decisions under `docs/decisions/` are binding: keepsail
-hash-locks each decision's text and, where configured, attaches an executable
-check. Treat `keepsail decision check` as a LOCAL SENSOR you consult while
-you work — CI runs it too as the un-bypassable floor, so keep it green locally.
+Ratified knowledge records under `docs/knowledge/` (the directory is configurable)
+are binding: keepsail hash-locks each record's text, delivers applicable records to
+each Change, and, where configured, runs a record's executable check. Treat
+`keepsail knowledge check` as a LOCAL SENSOR you consult while you work — CI runs it
+too as the un-bypassable floor, so keep it green locally.
 
 - **At natural checkpoints** (a chunk done, before you commit) run
-  `keepsail decision check --changed`. A non-zero exit means you violated a
-  ratified decision or edited a ratified decision's body text — fix it before
+  `keepsail knowledge check --changed`. A non-zero exit means you violated a
+  ratified record or edited a ratified record's text — fix it before
   continuing; don't push the drift downstream to CI.
-- **Don't hand-edit the body of a ratified decision.** Its text is hash-locked;
-  re-ratifying (`keepsail decision ratify <id>`) is the only unlock, and is
-  a deliberate, recorded act.
-- **Hit a trap worth remembering?** Record it with
-  `keepsail decision new <id> --text "..."`. Filing costs nothing — a
-  `proposed` record is excluded from every `decision check` verdict — and unlike a
-  note it has an exit: `ratify` once you can state the rule (arm it with a check if
-  you can), `retire` once it stops being true. **Do not attach a `@decision:`
+- **Never recognize knowledge yourself.** `keepsail knowledge recognize` is the
+  owner's (or a recognized process's) act; it needs an interactive confirmation or a
+  recognized conclusion. Don't hand-edit a record's status, authority, applicability
+  or text either: the merge gate rejects any such change without a recognition.
+- **Hit a trap worth remembering?** Propose it with
+  `keepsail knowledge new <id> --text "..." --authority constraint|guidance
+  --global|--path <p> --source "..."`.
+  Filing costs nothing — a `proposed` record is excluded from every `knowledge check`
+  verdict and has no authority — and unlike a note it has an exit: the owner
+  recognizes it once the rule can be stated (arm it with a check if you can), or
+  retires it once it stops being true. **Do not attach a `@knowledge:`
   sentinel to it until it is ratified** — a sentinel naming a proposed id is a
   dangling-up reference, which is a hard CI failure. Filing is free; anchoring is
   not. Do not open a scratch notes file or a pitfall directory either; a record with
   no lifecycle has no way to stop being wrong.
-- **Attaching an executable check to a decision?** Before you propose it, run
-  `keepsail decision ratify <id> --dry-run` to confirm the check actually
-  bites (runs the bite-test without ratifying).
-- `keepsail decision check` (full) and `keepsail doc check` are also
+- **Attaching an executable check to a record?** Before you propose it, run
+  `keepsail knowledge bite-test <id>` to confirm the check actually bites.
+- `keepsail knowledge check` (full) and `keepsail doc check` are also
   CI gates — keep both green locally so a push never bounces.
 
-**Arming a decision with a check (the craft).** A check is a shell snippet that
-exits nonzero when a decision is violated; `ratify` bite-tests it so it can't be
+**Arming a record with a check (the craft).** A check is a shell snippet that
+exits nonzero when a record is violated; recognition bite-tests it so it can't be
 hollow. Writing one that catches violations without false positives is judgment —
 yours, not the tool's — and the recipe is:
 
@@ -274,10 +277,10 @@ yours, not the tool's — and the recipe is:
 - A denylist is coarse by construction (`^import` misses `from X import …` forms);
   widen deliberately and record the ceiling in the decision body.
 - **Scope the grep to source paths (e.g. `src/`), never `.`** — at ratify the
-  check runs over the whole tree, so a bare `.` scans the decision file itself
+  check runs over the whole tree, so a bare `.` scans the record file itself
   (which holds the counterexample) and reports "check fails on current code".
 - Add a check + a minimal counterexample, then
-  `keepsail decision ratify <id> --dry-run` until it reports `bites`:
+  `keepsail knowledge bite-test <id>` until it reports `bites`:
 
   ```check
   ! grep -rn '<brittle pattern>' <scoped paths>
