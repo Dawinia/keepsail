@@ -20,12 +20,13 @@ from keepsail.engineering.attestation import (
     parse_name_status,
     verify_attestations,
 )
-from tests.unit.core.test_knowledge import Workspace, git, policy, version
+from tests.unit.core.test_knowledge import Workspace, git, policy
 
 
 class BootstrapWorkspace(Workspace):
     def __init__(self, root: Path):
         self.root, self.runner, self.counter = root, CliRunner(), 0
+        self.change = "change-a"
         (root / ".harness").mkdir()
         self.review = {
             "version": "review-recognition/v1", "enabled": True,
@@ -123,7 +124,6 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
     assert shown["policy_candidate"] == {
         "status": "candidate", "policy_digest": policy()["policy_digest"]
     }
-    w.submit("propose", w.operation(version=version()), code=2)
     w.submit("import", w.operation(evidence={}), code=2)
     w.cli("knowledge", "deliver", "change-a", "--operation-id", "no-authority",
           "--expected-revision", w.revision(), code=3)
@@ -162,7 +162,7 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
     event = json.loads(original_attestation.splitlines()[-1])
     event.update(type="knowledge_checkpointed", payload={})
     att.write_text(original_attestation + json.dumps(event) + "\n", encoding="utf-8")
-    with pytest.raises(ApprovalError, match="not activated"):
+    with pytest.raises(ApprovalError, match="retired knowledge checkpoint"):
         _knowledge_attestation(tmp_path, att, state, base="main", head=valid_head)
     att.write_text(original_attestation, encoding="utf-8")
     w.candidate()
@@ -230,7 +230,7 @@ def test_first_candidate_cannot_hide_corrupt_knowledge_ledger(tmp_path):
     w.candidate()
     log = tmp_path / ".harness/events.jsonl"
     with log.open("a", encoding="utf-8") as stream:
-        stream.write('{"type":"knowledge_imported"')
+        stream.write('{"type":"knowledge_supplied"')
     before = log.read_bytes()
     w.cli("knowledge", "show", code=2)
     assert log.read_bytes() == before
