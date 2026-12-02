@@ -6,23 +6,32 @@
 # reviewer (`dsh-subagent-review`) in place of `codex-subagent-review`, because
 # the Codex CLI on this machine cannot reach its backend. The owner made this
 # decision in the delivery task for change 2026-11-07-product-architecture-alignment.
+#
+# 2026-12-02: the owner recognized one fresh, read-only `codex exec` session
+# (`codex-exec-review`, model gpt-6.1-terra, reasoning effort high) in place of
+# `dsh-subagent-review`, because the Codex CLI reaches its backend again. The owner
+# made this decision in the delivery task for change 2026-12-02-codex-review-recognition.
 version: review-recognition/v1
 enabled: true
 process:
-  id: dsh-subagent-review
-  version: dsh-subagent-review/v1
+  id: codex-exec-review
+  version: codex-exec-review/v1
   kinds:
     - plan
     - code
   issuers:
-    - dsh-subagent
+    - codex-exec
   evidence_forms:
     - json
   requirements:
     execution:
       boundary: outside-keepsail-core
       invoker: implementation-agent
-      reviewer: independent-dsh-subagent
+      reviewer: independent-codex-exec-session
+      transport: one-fresh-codex-exec-session-per-review
+      model: gpt-6.1-terra
+      reasoning_effort: high
+      sandbox: read-only
     subject: exact-frozen-plan-or-code-subject
     retention:
       object_identifier: required
@@ -39,13 +48,13 @@ process:
       blocking_finding: fix-and-re-review
       per_review_confirmation: not_required
     owner_recognition:
-      id: owner-recognition-2026-11-07-dsh-subagent
+      id: owner-recognition-2026-12-02-codex-exec
       source: owner-authorization-in-current-delivery-task
-      recorded_on: "2026-11-07"
+      recorded_on: "2026-12-02"
       decision: recognize
       scope:
         - plan-review
         - code-review
       historical_effect: no-retroactive-change-to-prior-skips
       scope_boundary: no-expansion-beyond-this-process
-  policy_digest: a1252a5daa13211a06c28bae75494dcd93a73baa66aa9ca4aa930849b8ceb6a9
+  policy_digest: 877023bf76001c1d6c59a96adbee0c644125103e3979e408c7162e617f7cedff
