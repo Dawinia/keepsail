@@ -1,0 +1,11 @@
+# Repository doc-refs scope (keepsail doc refs). The defaults plus one archived review
+# record that cites identifiers the knowledge-trace Change deleted
+# (2026-12-01-git-resident-knowledge); historical evidence keeps its original text.
+doc_paths:
+  include: ["**/*.md", "*.md"]
+  exclude:
+    - "docs/plans/**"
+    - "docs/cli-reference.md"
+    - "docs/state-machine.md"
+    - "examples/**"
+    - "docs/evidence/knowledge-cli-pilot/coverage-impact-independent-review.md"

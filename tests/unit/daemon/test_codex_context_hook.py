@@ -59,7 +59,7 @@ def test_finalize_rechecks_new_approval_and_requires_fresh_returns(tmp_path, con
     w.cli("review", "import", "change-a", "--evidence", str(w.write(evidence)))
     w.cli("change", "context", "change-a", "--entry", entry["entry_id"],
           "--finalize-acquisition", code=2)
-    assert w.cli("knowledge", "show")["data"]["observations"] == []
+    assert w.cli("knowledge", "show", "--change", "change-a")["data"]["trace"]["observations"] == []
     fresh = w.cli("change", "context", "change-a", "--entry", entry["entry_id"])["data"]
     assert fresh["manifest_id"] != packet["manifest_id"]
     w.cli("change", "context", "change-a", "--entry", entry["entry_id"],
@@ -102,7 +102,8 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
     assert observed["complete"] is True
     assert observed["native_acquisition"] == "pending"
     assert "--finalize-acquisition" in observed["next_command"]
-    assert workspace.cli("knowledge", "show")["data"]["observations"] == []
+    assert workspace.cli(
+        "knowledge", "show", "--change", "change-a")["data"]["trace"]["observations"] == []
     # Exercise the real prompt dispatch: complete outer pages must not silence this hint.
     from io import StringIO
 
@@ -135,19 +136,21 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
 
     raw_directory = context_path(tmp_path, *receipt_parts(entry, read_manifest(tmp_path, entry)))
     assert raw_directory.exists()
-    partial = workspace.cli("knowledge", "show")["data"]
+    partial = workspace.cli("knowledge", "show", "--change", "change-a")["data"]["trace"]
     assert len(partial["context_observations"]) == 1
     assert partial["observations"] == []
     assert not entry_readiness(tmp_path, "change-a", "codex-a", "src/db/file.py")["ready"]
     result = workspace.cli("change", "context", "change-a", "--entry", packet["entry_id"],
                             "--finalize-acquisition")["data"]
     assert result["native_acquisition"] == "recorded"
-    assert len(workspace.cli("knowledge", "show")["data"]["observations"]) == 1
+    assert len(workspace.cli(
+        "knowledge", "show", "--change", "change-a")["data"]["trace"]["observations"]) == 1
     assert not raw_directory.exists()
     before = (tmp_path / ".harness/events.jsonl").read_bytes()
     workspace.cli("change", "context", "change-a", "--entry", packet["entry_id"],
                    "--finalize-acquisition")
-    assert len(workspace.cli("knowledge", "show")["data"]["observations"]) == 1
+    assert len(workspace.cli(
+        "knowledge", "show", "--change", "change-a")["data"]["trace"]["observations"]) == 1
     assert (tmp_path / ".harness/events.jsonl").read_bytes() == before
 
 
@@ -177,7 +180,8 @@ def test_startup_binds_once_and_compact_invalidates_old_entry(tmp_path, context_
     # Public finalization must reject the replaced epoch, not revive its supply.
     workspace.cli("change", "context", "change-a", "--entry", entry["entry_id"],
                   "--finalize-acquisition", code=2)
-    assert workspace.cli("knowledge", "show")["data"]["observations"] == []
+    assert workspace.cli(
+        "knowledge", "show", "--change", "change-a")["data"]["trace"]["observations"] == []
 
 
 def test_automatic_compact_keeps_root_turn_but_requires_new_entry_returns(
@@ -260,7 +264,7 @@ def test_codex_complete_cli_returns_require_observed_root_turn(tmp_path, context
     workspace.cli("change", "context", "change-a", "--entry", entry["entry_id"],
                    "--finalize-acquisition")
     assert entry_readiness(tmp_path, "change-a", "codex-a", "src/db/file.py")["ready"]
-    view = workspace.cli("knowledge", "show")["data"]
+    view = workspace.cli("knowledge", "show", "--change", "change-a")["data"]["trace"]
     observations = view["observations"]
     assert {o["version_digest"] for o in observations} == {version, second}
     assert len(view["context_observations"]) == 1

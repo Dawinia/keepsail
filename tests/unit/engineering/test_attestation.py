@@ -133,7 +133,7 @@ def test_v1_authorized_delivery_selects_v3_by_default(tmp_path, monkeypatch, mod
 
 
 @pytest.mark.parametrize("mode", ["accepted"])
-@pytest.mark.parametrize("requested_format", ["v2", "v1-bootstrap"])
+@pytest.mark.parametrize("requested_format", ["v2"])
 def test_v1_authorized_policy_change_rejects_explicit_older_format(
     tmp_path, monkeypatch, mode, requested_format,
 ):

@@ -148,7 +148,7 @@ keepsail attest write [OPTIONS] SLUG
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `SLUG` | text | *required* |  |
-| `--format` | {v2\|v3\|v1-bootstrap} | — | Output version; an activated delivery policy selects v3 by default. Otherwise the knowledge policy selects v2 or v1. Explicit formats never fall back. v1-bootstrap is limited to reader-first upgrades. |
+| `--format` | {v2\|v3} | — | Output version; an activated delivery policy selects v3 by default. Otherwise the knowledge policy selects v2 or v1. Explicit formats never fall back. |
 | `--disclose-gate-bypass` | text | — | Disclose+justify that the gate was bypassed during this change (clears the merge-gate blocker). |
 
 **Exit codes:**
@@ -312,7 +312,7 @@ keepsail change start [OPTIONS] SLUG
 
 ## keepsail decision
 
-Author, ratify, and check decision records.
+Reconcile or betray a tier-2 knowledge record (see `keepsail knowledge` for the rest).
 
 ```
 keepsail decision COMMAND [ARGS...]
@@ -337,81 +337,6 @@ keepsail decision betray [OPTIONS] DECISION_ID
 - `2` not a ratified tier-2 decision (or missing --justification)
 - `3` no `.harness/`
 
-## keepsail decision check
-
-Whole-repo dangling check + executable checks: up=block(2) / down=warn / record error=3.
-
-```
-keepsail decision check [OPTIONS]
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `--changed` | flag | `False` | Only run checks whose anchored files moved. |
-| `--gate-reconcile` | flag | `False` | Merge-boundary teeth: exit 2 on any suspect/unreconciled tier-2 decision (default mode only warns). |
-
-**Exit codes:**
-
-- `0` clean, or only warnings (dangling-down / tier-2 review-needed)
-- `2` dangling-up / integrity / tier-1 check failure; or (with --gate-reconcile) a suspect/unreconciled tier-2 decision
-- `3` record/config error or no `.harness/`
-
-## keepsail decision list
-
-List decisions (optionally filtered); --dangling shows the down set.
-
-```
-keepsail decision list [OPTIONS]
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `--status` | {proposed\|ratified\|superseded\|retired} | — |  |
-| `--dangling` | flag | `False` | Show ratified decisions with no code anchor. |
-
-**Exit codes:**
-
-- `0` success
-- `3` no `.harness/`
-
-## keepsail decision new
-
-Create a `proposed` decision at docs/decisions/<id>.md.
-
-```
-keepsail decision new [OPTIONS] DECISION_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `DECISION_ID` | text | *required* |  |
-| `--text` | text | *required* | One-line decision. |
-
-**Exit codes:**
-
-- `0` success
-- `2` invalid id, or id already exists (case-folded)
-- `3` no `.harness/` (run `init` first)
-
-## keepsail decision ratify
-
-Mark a proposed decision ratified (stamps who/when + bite-tests its check).
-
-```
-keepsail decision ratify [OPTIONS] DECISION_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `DECISION_ID` | text | *required* |  |
-| `--dry-run` | flag | `False` | Run the bite-test only; do not ratify. |
-
-**Exit codes:**
-
-- `0` success
-- `2` no such decision, or not in `proposed` state
-- `3` no `.harness/`
-
 ## keepsail decision reconcile
 
 Record a tier-2 re-review verdict (code still satisfies D); re-stamp the baseline.
@@ -430,61 +355,6 @@ keepsail decision reconcile [OPTIONS] DECISION_ID
 
 - `0` success
 - `2` not a ratified tier-2 decision, or no code anchors
-- `3` no `.harness/`
-
-## keepsail decision retire
-
-Retire a decision (tombstone): no successor, not anchorable, not dangling-down.
-
-```
-keepsail decision retire [OPTIONS] DECISION_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `DECISION_ID` | text | *required* |  |
-
-**Exit codes:**
-
-- `0` success
-- `2` no such decision
-- `3` no `.harness/`
-
-## keepsail decision show
-
-Show a decision's fields + the code anchors currently pointing at it.
-
-```
-keepsail decision show [OPTIONS] DECISION_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `DECISION_ID` | text | *required* |  |
-
-**Exit codes:**
-
-- `0` success
-- `2` no such decision
-- `3` no `.harness/`
-
-## keepsail decision supersede
-
-Retire <old_id> in favor of a ratified <new_id>; link both directions.
-
-```
-keepsail decision supersede [OPTIONS] OLD_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `OLD_ID` | text | *required* |  |
-| `--by` | text | *required* | The ratified successor id. |
-
-**Exit codes:**
-
-- `0` success
-- `2` missing decision, or successor not ratified
 - `3` no `.harness/`
 
 ## keepsail doc
@@ -728,24 +598,43 @@ keepsail init [OPTIONS]
 
 ## keepsail knowledge
 
-Deliver explicit constraints and retain knowledge versions and impact evidence.
+Knowledge records (Git) and each Change's delivery, statements and conclusions.
 
 ```
 keepsail knowledge COMMAND [ARGS...]
 ```
 
-## keepsail knowledge check
+## keepsail knowledge bite-test
 
-Check unresolved obligations; this never grants execution permission.
+Run a record's executable check against the tree and its counterexample; writes nothing.
 
 ```
-keepsail knowledge check [OPTIONS] CHANGE
+keepsail knowledge bite-test [OPTIONS] RECORD_ID
 ```
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `CHANGE` | text | *required* |  |
-| `--paths` | text (repeatable) | — | Declared independent action paths (segment prefixes). |
+| `RECORD_ID` | text | *required* |  |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
+## keepsail knowledge check
+
+Record conformance (anchors, text locks, executable checks; up=block(2), down=warn, record error=3) and, with --change, that Change's delivery obligations.
+
+```
+keepsail knowledge check [OPTIONS]
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `--change` | text | — | Also check this Change's knowledge delivery obligations. |
+| `--paths` | text (repeatable) | — | With --change: declared independent action paths (segment prefixes). |
+| `--changed` | flag | `False` | Only run checks whose anchored files moved. |
+| `--gate-reconcile` | flag | `False` | Merge-boundary teeth: exit 2 on any suspect/unreconciled tier-2 decision (default mode only warns). |
 
 **Exit codes:**
 
@@ -758,7 +647,7 @@ keepsail knowledge check [OPTIONS] CHANGE
 
 ## keepsail knowledge deliver
 
-Persist the exact finite constraint set before writing it to stdout.
+Retain the exact applicable set (record versions and texts) before printing it.
 
 ```
 keepsail knowledge deliver [OPTIONS] CHANGE
@@ -781,7 +670,7 @@ keepsail knowledge deliver [OPTIONS] CHANGE
 
 ## keepsail knowledge import
 
-Import an exact recognition, applicability or impact conclusion.
+Import a conclusion about one Change: applicability (apply / not_applicable exemption) or an uphold that resolves a challenge.
 
 ```
 keepsail knowledge import [OPTIONS]
@@ -789,7 +678,7 @@ keepsail knowledge import [OPTIONS]
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `--evidence` | text | *required* | JSON operation with original conclusion: - or workspace file. |
+| `--evidence` | text | *required* | JSON operation with a recognized process's conclusion: - or workspace file. |
 
 **Exit codes:**
 
@@ -800,30 +689,71 @@ keepsail knowledge import [OPTIONS]
 - `4` trusted Git lookup failed
 - `5` concurrent revision or operation identity conflict
 
-## keepsail knowledge propose
+## keepsail knowledge list
 
-Retain an immutable candidate; this does not grant authority.
+List knowledge records with status, authority and applicability.
 
 ```
-keepsail knowledge propose [OPTIONS]
+keepsail knowledge list [OPTIONS]
 ```
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `--record` | text | *required* | JSON knowledge operation: - for stdin or workspace file. |
+| `--status` | {proposed\|ratified\|superseded\|retired} | — |  |
 
 **Exit codes:**
 
-- `0` success (a retained reject conclusion does not grant authority)
-- `1` I/O or internal error
-- `2` malformed/unrecognized evidence, corrupt knowledge, or unmet obligation
-- `3` missing or invalid activated configuration
-- `4` trusted Git lookup failed
-- `5` concurrent revision or operation identity conflict
+- `0` success
+- `1` generic error
+
+## keepsail knowledge new
+
+Propose a candidate record; it has no authority until it is recognized.
+
+```
+keepsail knowledge new [OPTIONS] RECORD_ID
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `RECORD_ID` | text | *required* |  |
+| `--text` | text | *required* | The record body (one line or more). |
+| `--authority` | {constraint\|guidance} | *required* |  |
+| `--global` | flag | `False` | Applies to all work. |
+| `--path` | text (repeatable) | — | Applies to work touching this path prefix. |
+| `--source` | text (repeatable) | *required* | Where this comes from (owner's words, review, incident); repeatable. |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
+## keepsail knowledge recognize
+
+Recognize records: the only way a record gains, changes or loses authority.
+
+```
+keepsail knowledge recognize [OPTIONS] RECORD_IDS...
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `RECORD_IDS...` | text | *required* |  |
+| `--decision` | {ratify\|supersede\|retire\|reject} | *required* |  |
+| `--by` | text | *required* | An issuer named by the trusted policy. |
+| `--process` | text | *required* | A recognition process named by the trusted policy. |
+| `--change` | text | *required* | The governing Change that carries this recognition; other Changes see it after that Change merges into the trusted base. |
+| `--superseded-by` | text | — | Successor record for --decision supersede. |
+| `--evidence` | text | — | A recognized process's conclusion (JSON, - or file) instead of an interactive confirmation. |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
 
 ## keepsail knowledge record
 
-Record acquisition, statement, challenge or execution, preserving its category.
+Record a statement, challenge, acquisition or emitted output for one Change.
 
 ```
 keepsail knowledge record [OPTIONS]
@@ -844,16 +774,16 @@ keepsail knowledge record [OPTIONS]
 
 ## keepsail knowledge show
 
-Read current and historical knowledge, original evidence and operation revision.
+Show knowledge records, the operation revision and optionally a Change's trace.
 
 ```
-keepsail knowledge show [OPTIONS] [IDENTIFIER]
+keepsail knowledge show [OPTIONS] [RECORD_ID]
 ```
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `[IDENTIFIER]` | text | — |  |
-| `--version` | text | — |  |
+| `[RECORD_ID]` | text | — |  |
+| `--change` | text | — | Also show this Change's trace and its operation revision. |
 
 **Exit codes:**
 

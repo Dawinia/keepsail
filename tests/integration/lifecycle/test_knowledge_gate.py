@@ -1,0 +1,246 @@
+"""Knowledge at the merge gate: records at base and head, and this Change's own trace."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from keepsail.core.approval import ApprovalError, make_code_subject
+from keepsail.core.reducer import derive_state
+from keepsail.engineering.attestation import (
+    _knowledge_attestation,
+    parse_name_status,
+    verify_attestations,
+)
+from tests.unit.core.test_knowledge import Workspace, git, version, write_record
+
+CONFIG = {
+    "layers": {"baseline": {"enabled": False}, "framework_adapter": {"enabled": False},
+               "user_checks": {"enabled": True}},
+    "defaults": {"timeout_seconds": 30, "must_pass": True, "capture": "none",
+                 "workdir": ".", "env": {}},
+    "execution": {"mode": "sequential", "max_parallelism": 1, "fail_fast": False},
+    "checks": [{"id": "ok", "command": [sys.executable, "-c", "pass"]}],
+    "adapter_provided": [],
+}
+
+
+def review(w: Workspace, slug: str, kind: str, subject: str, eid: str) -> None:
+    evidence = {
+        "version": "review-evidence/v1",
+        "evidence_id": eid,
+        "kind": kind,
+        "subject_id": subject,
+        "decision": "approve",
+        "issuer": "owner",
+        "process": {"id": "owner-review", "version": "1"},
+        "original_evidence": {"decision": "approve", "source": "isolated test fixture"},
+        "provenance": {"policy_digest": w.review["process"]["policy_digest"]},
+    }
+    w.cli("review", "import", slug, "--evidence", str(w.write(evidence)))
+
+
+def on_main(w: Workspace, message: str, action) -> None:
+    """Advance the trusted base (owner-controlled, inside this fixture only)."""
+    branch = git(w.root, "branch", "--show-current")
+    git(w.root, "switch", "-q", "main")
+    action()
+    git(w.root, "add", "-A", "docs/knowledge")
+    git(w.root, "commit", "-qm", message)
+    git(w.root, "switch", "-q", branch)
+    git(w.root, "merge", "-q", "--no-edit", "main")
+
+
+def implement(w: Workspace, text: str = "postgresql") -> None:
+    (w.root / "src/db").mkdir(parents=True, exist_ok=True)
+    (w.root / "src/db/choice.txt").write_text(text, encoding="utf-8")
+    git(w.root, "add", "src/db/choice.txt")
+    git(w.root, "commit", "-qm", "implement")
+    log = w.root / ".harness/events.jsonl"
+    approval = derive_state(log)["change-a"].effective_approval["approval_id"]
+    subject = make_code_subject(w.root, change_id="change-a", approval_id=approval, base="main")
+    assessment = {
+        "assessment": {"approval_id": approval, "affected_commitments": ["db"],
+                       "conclusion": "within_approval", "reasons": ["Implement the choice"],
+                       "references": ["src/db/choice.txt"]},
+        "coverage": [{"path": row["path"]} for row in subject["manifest"]],
+    }
+    w.cli("implementation", "record", "change-a", "--assessment", str(w.write(assessment)))
+
+
+def complete(w: Workspace) -> Path:
+    """done, code review and attestation; returns the committed attestation path."""
+    w.cli("done", "change-a")
+    log = w.root / ".harness/events.jsonl"
+    code = derive_state(log)["change-a"].current_code_subject["subject_id"]
+    review(w, "change-a", "code", code, "code-a")
+    w.cli("attest", "write", "change-a")
+    att = w.root / ".harness/attestations/v2/change-a.jsonl"
+    git(w.root, "add", str(att.relative_to(w.root)))
+    git(w.root, "commit", "-qm", "attest")
+    return att
+
+
+def verdict(w: Workspace):
+    diff = parse_name_status(git(w.root, "diff", "--name-status", "main...HEAD"))
+    return verify_attestations(w.root, diff, base="main", head="HEAD")
+
+
+@pytest.fixture
+def gate_workspace(tmp_path: Path) -> Workspace:
+    w = Workspace(tmp_path, verification_config=CONFIG)
+    on_main(w, "recognize database-choice", lambda: write_record(w.root, version(), change=None))
+    return w
+
+
+def test_full_delivery_passes_and_the_gate_reads_only_base_and_head(gate_workspace, monkeypatch):
+    from keepsail.core import knowledge_records
+
+    w = gate_workspace
+    implement(w)
+    w.deliver()
+    att = complete(w)
+    record = json.loads(att.read_text(encoding="utf-8"))
+    assert record["knowledge_checkpoint"]["schema_version"] == "knowledge-trace/v1"
+    assert any(row["type"] == "knowledge_supplied" for row in record["lifecycle"])
+    seen: list[str] = []
+    original = knowledge_records.records_at_commit
+
+    def spy(root, commit):
+        seen.append(commit)
+        return original(root, commit)
+
+    monkeypatch.setattr(knowledge_records, "records_at_commit", spy)
+    result = verdict(w)
+    assert result.ok, result.blockers
+    assert sorted(set(seen)) == sorted({git(w.root, "rev-parse", "main"),
+                                        git(w.root, "rev-parse", "HEAD")})
+
+
+def test_done_requires_the_current_delivery(gate_workspace):
+    w = gate_workspace
+    implement(w)
+    w.cli("done", "change-a", code=2)  # the record in main was never delivered
+    w.deliver()
+    w.cli("done", "change-a")
+
+
+def test_in_flight_change_follows_the_version_effective_in_main(gate_workspace):
+    """Scenario 4/6: v2 lands in main while change-a was built against v1."""
+    w = gate_workspace
+    implement(w)
+    w.deliver()
+    on_main(w, "replace database-choice", lambda: write_record(
+        w.root, version(body="Do not use PostgreSQL"), change=None))
+    w.cli("done", "change-a", code=2)
+    delivered = w.deliver()
+    assert delivered["constraints"][0]["body"] == "Do not use PostgreSQL"
+    assert verdict_after_completion(w).ok
+
+
+def verdict_after_completion(w: Workspace):
+    complete(w)
+    return verdict(w)
+
+
+def test_exemption_needs_owner_authorization_and_reaches_the_gate(gate_workspace):
+    w = gate_workspace
+    implement(w)
+    from keepsail.core.knowledge import report
+
+    digest = report(w.root, "change-a")["constraints"][0]["version_digest"]
+    subject = f"database-choice@{digest}"
+    exemption = w.evidence("applicability", subject, "not_applicable",
+                           target_change_id="change-a",
+                           authorization_effect="requires-human-authorization",
+                           human_authorization={"by": "owner", "statement": "exempt change-a"})
+    w.submit("import", w.operation(evidence=exemption))
+    delivered = w.deliver()
+    assert delivered["constraints"] == [] and delivered["exemptions"][0]["subject"] == subject
+    result = verdict_after_completion(w)
+    assert result.ok, result.blockers
+
+
+def test_gate_rejects_a_direct_edit_of_a_recognized_record(gate_workspace):
+    w = gate_workspace
+    implement(w)
+    w.deliver()
+    att = complete(w)
+    path = w.root / "docs/knowledge/database-choice.md"
+    path.write_text(path.read_text(encoding="utf-8").replace("authority: constraint",
+                                                              "authority: guidance"),
+                    encoding="utf-8")
+    git(w.root, "commit", "-qam", "quietly weaken the constraint")
+    state = derive_state(att)["change-a"]
+    with pytest.raises(ApprovalError, match="recognition"):
+        _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+
+
+def test_gate_rejects_deleting_a_record(gate_workspace):
+    w = gate_workspace
+    implement(w)
+    w.deliver()
+    att = complete(w)
+    git(w.root, "rm", "-q", "docs/knowledge/database-choice.md")
+    git(w.root, "commit", "-qm", "delete the constraint")
+    state = derive_state(att)["change-a"]
+    with pytest.raises(ApprovalError, match="deleted"):
+        _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+
+
+def test_gate_refuses_a_retired_knowledge_checkpoint_in_a_new_attestation(gate_workspace):
+    w = gate_workspace
+    implement(w)
+    w.deliver()
+    att = complete(w)
+    state = derive_state(att)["change-a"]
+    record = json.loads(att.read_text(encoding="utf-8"))
+    record["knowledge_checkpoint"] = {"schema_version": "knowledge-checkpoint/v2",
+                                      "digest": "0" * 64}
+    from keepsail.core.approval import digest_record
+
+    record["digest"] = digest_record({k: v for k, v in record.items() if k != "digest"})
+    att.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    with pytest.raises(ApprovalError, match="retired knowledge checkpoint"):
+        _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+
+
+def test_two_processes_cannot_overwrite_the_same_revision(gate_workspace):
+    w = gate_workspace
+    revision = w.revision()
+    w.cli("knowledge", "deliver", "change-a", "--operation-id", "first",
+          "--expected-revision", revision)
+    w.cli("knowledge", "deliver", "change-a", "--operation-id", "second",
+          "--expected-revision", revision, code=5)
+
+
+def test_gate_rejects_a_record_recognized_in_another_unmerged_change(gate_workspace):
+    """A record recognized in Change B cannot ride along in Change A before B merges."""
+    w = gate_workspace
+    write_record(w.root, version(knowledge_id="db-pool", body="Pool connections"),
+                 change="change-b")
+    git(w.root, "add", "docs/knowledge")
+    git(w.root, "commit", "-qm", "carry another Change's record")
+    implement(w)
+    assert [v["knowledge_id"] for v in w.deliver()["constraints"]] == ["database-choice"]
+    att = complete(w)
+    state = derive_state(att)["change-a"]
+    with pytest.raises(ApprovalError, match="recognized for another Change"):
+        _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+
+
+def test_a_candidate_filed_after_the_attestation_does_not_fail_the_gate(gate_workspace):
+    w = gate_workspace
+    implement(w)
+    w.deliver()
+    att = complete(w)
+    write_record(w.root, version(knowledge_id="later-idea", body="Maybe cache"),
+                 status="proposed", change=None)
+    git(w.root, "add", "docs/knowledge")
+    git(w.root, "commit", "-qm", "file a candidate")
+    state = derive_state(att)["change-a"]
+    _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+

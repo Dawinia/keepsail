@@ -25,7 +25,7 @@ __all__ = [
 
 # 10-state decision table from lifecycle-event-model §3.7. Verbatim copy —
 # every (decision, reason) pair must match the spec's Gate 矩阵 exactly.
-# @decision:d-keepsail-single-gate-policy
+# @knowledge:d-keepsail-single-gate-policy
 PRE_TOOL_USE_DECISIONS: dict[str, tuple[str, str]] = {
     "INTENT_DECLARED": ("block", "INTENT_DECLARED: plan not drafted yet"),
     "AWAITING_PLAN_REVIEW": ("block", "AWAITING_PLAN_REVIEW: plan review in progress"),
@@ -52,7 +52,7 @@ PRE_TOOL_USE_DECISIONS: dict[str, tuple[str, str]] = {
 # where plan revision legitimately happens (AWAITING_PLAN_REVIEW stays frozen;
 # INTENT_DECLARED has no recorded artifact yet; PLAN_APPROVED onward already allow all
 # edits, so the carve-out is moot there).
-# @decision:d-keepsail-single-gate-policy
+# @knowledge:d-keepsail-single-gate-policy
 PLAN_ARTIFACT_ALLOW_STATES: frozenset[str] = frozenset({"PLAN_REJECTED"})
 
 # States whose default is `block` but where an edit to a path matching the owner's
@@ -62,7 +62,7 @@ PLAN_ARTIFACT_ALLOW_STATES: frozenset[str] = frozenset({"PLAN_REJECTED"})
 # authoring happens. PLAN_REJECTED deliberately does NOT appear here — it already has
 # the `plan_artifacts` carve-out above, whose "replaced wholesale on each plan_ready"
 # revocation semantics a second pattern-based source would dilute.
-# @decision:d-keepsail-single-gate-policy
+# @knowledge:d-keepsail-single-gate-policy
 PLAN_PATH_ALLOW_STATES: frozenset[str] = frozenset({"INTENT_DECLARED"})
 
 # Per-change scratch area, allowed in EVERY state (including terminal ones). It is
@@ -72,7 +72,7 @@ PLAN_PATH_ALLOW_STATES: frozenset[str] = frozenset({"INTENT_DECLARED"})
 # will enter git as product") instead of a second per-state table. The gate appends
 # `/<change_id>/` and compares against the CANONICALIZED path, so `..` and symlink
 # escapes out of this prefix resolve elsewhere and block.
-# @decision:d-keepsail-single-gate-policy
+# @knowledge:d-keepsail-single-gate-policy
 SCRATCH_ROOT: str = ".harness/scratch"
 
 # Only the explicitly selected Claude context integration consumes this tool set.

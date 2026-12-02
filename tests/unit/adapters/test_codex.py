@@ -133,7 +133,7 @@ def test_codex_stop_should_check_and_feedback_delegate():
     a = CodexAdapter()
     assert a.stop_should_check({"stop_hook_active": True}) is False
     assert a.stop_should_check({"stop_hook_active": False}) is True
-    v = Verdict(violations=[Violation("d-core-is-base", "x", "docs/decisions/d-core-is-base.md")])
+    v = Verdict(violations=[Violation("d-core-is-base", "x", "docs/knowledge/d-core-is-base.md")])
     obj = json.loads(a.format_stop_feedback(v))
     assert obj["decision"] == "block" and "d-core-is-base" in obj["reason"]
     assert set(obj) == {"decision", "reason"}  # reason-ONLY (spike: extra fields break Codex Stop)

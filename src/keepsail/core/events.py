@@ -28,17 +28,29 @@ CORE_EVENT_TYPES: frozenset[str] = frozenset(
 
 # Per lifecycle-event-model §3.6: extension events (sensor-emitted /
 # user-initiated / system-detected / sensor lifecycle)
+# Each Change's own knowledge trace (records themselves live in Git).
 KNOWLEDGE_EVENT_TYPES = frozenset(
+    {
+        "knowledge_supplied",
+        "knowledge_noted",
+        "knowledge_concluded",
+    }
+)
+# The former ledger-wide knowledge protocol. Retained in existing logs, read by
+# nothing, never written again; their meaning lives in committed attestations.
+HISTORICAL_KNOWLEDGE_EVENT_TYPES = frozenset(
     {
         "knowledge_proposed",
         "knowledge_imported",
         "knowledge_delivered",
         "knowledge_recorded",
         "knowledge_operation_v2",
+        "knowledge_checkpointed",
     }
 )
 
-EXTENSION_EVENT_TYPES: frozenset[str] = KNOWLEDGE_EVENT_TYPES | frozenset(
+_ALL_KNOWLEDGE: frozenset[str] = KNOWLEDGE_EVENT_TYPES | HISTORICAL_KNOWLEDGE_EVENT_TYPES
+EXTENSION_EVENT_TYPES: frozenset[str] = _ALL_KNOWLEDGE | frozenset(
     {
         # sensor-emitted (state-changing)
         "plan_approved",
@@ -83,7 +95,6 @@ EXTENSION_EVENT_TYPES: frozenset[str] = KNOWLEDGE_EVENT_TYPES | frozenset(
         "plan_withdrawn",
         "policy_authorization_imported",
         "policy_change_accepted",
-        "knowledge_checkpointed",
         "historical_change_recovered",
     }
 )
@@ -124,7 +135,7 @@ class Actor:
     identifier: str
 
 
-# @decision:d-events-append-only
+# @knowledge:d-events-append-only
 @dataclass(frozen=True)
 class Event:
     """A single event in events.jsonl. Frozen — events are immutable.

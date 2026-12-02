@@ -18,7 +18,7 @@ from keepsail.core.decisions import Decision
 
 
 def _write_decision(root: Path, id: str, check: str, authoring: bool):
-    d = root / "docs" / "decisions"
+    d = root / "docs" / "knowledge"
     d.mkdir(parents=True, exist_ok=True)
     at = "authoring_time: true\n" if authoring else ""
     # Build at column 0 — do NOT dedent an interpolated conditional line (the inserted
@@ -40,7 +40,7 @@ def test_failing_opted_in_check_is_a_violation(tmp_path: Path):
     _write_decision(tmp_path, "d-fail", check="false", authoring=True)
     v = run_authoring_check(tmp_path)
     assert [x.decision_id for x in v.violations] == ["d-fail"]
-    assert v.violations[0].decision_doc_path == "docs/decisions/d-fail.md"
+    assert v.violations[0].decision_doc_path == "docs/knowledge/d-fail.md"
 
 
 def test_not_opted_in_is_skipped(tmp_path: Path):
@@ -50,7 +50,7 @@ def test_not_opted_in_is_skipped(tmp_path: Path):
 
 def test_superseded_opted_in_check_is_skipped(tmp_path: Path):
     _write_decision(tmp_path, "d-old", check="false", authoring=True)
-    path = tmp_path / "docs" / "decisions" / "d-old.md"
+    path = tmp_path / "docs" / "knowledge" / "d-old.md"
     path.write_text(path.read_text().replace("status: ratified", "status: superseded"))
     assert run_authoring_check(tmp_path).violations == []
 
@@ -63,7 +63,7 @@ def test_passing_check_is_clean(tmp_path: Path):
 def test_integrity_violated_decision_is_skipped(tmp_path: Path):
     # A ratified, opted-in decision whose body no longer matches its ratified hash must
     # NOT have its arbitrary shell check run in the interactive loop (trust control).
-    d = tmp_path / "docs" / "decisions"
+    d = tmp_path / "docs" / "knowledge"
     d.mkdir(parents=True)
     (d / "d-tampered.md").write_text(
         textwrap.dedent("""\
@@ -95,7 +95,7 @@ def test_core_module_is_adapter_free():
 # --- Verdict shape ----------------------------------------------------------------
 
 def test_verdict_and_violation_are_plain_data():
-    v = Verdict(violations=[Violation("d", "detail", "docs/decisions/d.md")])
+    v = Verdict(violations=[Violation("d", "detail", "docs/knowledge/d.md")])
     assert v.violations[0].decision_id == "d"
 
 

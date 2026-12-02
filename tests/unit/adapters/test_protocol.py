@@ -297,7 +297,7 @@ def test_default_format_stop_feedback_is_empty():
         def agents_md_subsection(self) -> str:
             return ""
 
-    v = Verdict(violations=[Violation("d", "x", "docs/decisions/d.md")])
+    v = Verdict(violations=[Violation("d", "x", "docs/knowledge/d.md")])
     assert _Bare().format_stop_feedback(v) == ""
 
 

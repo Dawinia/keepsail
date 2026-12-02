@@ -65,8 +65,7 @@ def test_attest_write_creates_file(tmp_path):
     assert (tmp_path / ".harness" / "attestations" / "s.jsonl").exists()
 
 
-@pytest.mark.parametrize("output_format", ["v1-bootstrap"] + (
-    ["v2"] if attest_mod.ATTESTATION_FORMAT == "v2" else []))
+@pytest.mark.parametrize("output_format", ["v2"])
 def test_explicit_format_without_policy_fails_before_writing(tmp_path, output_format):
     _init(tmp_path)
     events = tmp_path / ".harness/events.jsonl"

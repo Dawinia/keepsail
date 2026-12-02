@@ -5,16 +5,20 @@ ratified_by: dawinialo@163.com
 ratified_at: '2026-10-23T14:02:36.491824Z'
 supersedes: d-single-gate-policy
 ratified_text_hash: sha256:d1c0a806764e84409b7e35ca60d5f70ef52d7dc8fb1a3f4c7f23a809df5080cc
-last_reconciled_by: dawinialo@163.com
-last_reconciled_at: '2026-10-27T14:35:44.418049Z'
+last_reconciled_by: agent:claude-code
+last_reconciled_at: '2026-12-01T12:11:40.656155Z'
 last_reconcile_kind: self
-last_reconcile_justification: 'Reviewed full decisions/gate diff: existing lifecycle
-  matrix and authoring path sets unchanged. Selected entry control and missing-state
-  policy live in gates.decisions; hook and gate CLI consume the same context_gate_inputs
-  and pure gate. Added readiness never grants work authorization or changes lifecycle
-  states. 96 gate tests passed; independent exact code review remains required.'
+last_reconcile_justification: gates/decisions.py changes only the anchor keyword in
+  four sentinels; the gate policy is still defined only in this module and read by
+  the in-process gate.
+authority: constraint
+applies_to:
+  global: true
+recognition:
+  decision: legacy-ratify
+  note: ratified before Git-resident knowledge records; pending owner batch review
 reconciled_anchors:
-  src/keepsail/gates/decisions.py: sha256:3b415033b7492047cf634cf8a1198933d0169f640bd4bbb27cc28f22c202727d
+  src/keepsail/gates/decisions.py: sha256:280e13f763e6d8966b46d8b4b5ecb240f64ff57a0cce6eafb5250fb4fefae6ef
 ---
 Gate policy lives in one module (gates.decisions); the in-process gate reads it, neither invents nor forks policy.
 

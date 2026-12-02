@@ -3,10 +3,11 @@
 
 Whole-repo invariant. Referential integrity only (design §4): blocks anchors
 that name no ratified decision; warns about ratified decisions with no anchor.
-``docs/decisions/**`` is ALWAYS excluded from anchor scanning so records never
+the records directory (``docs/knowledge/**`` by default) is ALWAYS excluded from
+anchor scanning so records never
 self-match.
 """
-# @decision:d-dangling-check
+# @knowledge:d-dangling-check
 from __future__ import annotations
 
 import hashlib
@@ -22,8 +23,15 @@ from keepsail.core.decisions import (
 )
 from keepsail.core.source_scope import load_source_scope
 
-ANCHOR_KEYWORD = "@decision:"
-ALWAYS_EXCLUDE = ["docs/decisions/**"]
+ANCHOR_KEYWORD = "@knowledge:"
+ALWAYS_EXCLUDE = ["docs/knowledge/**"]
+
+
+def always_exclude(workspace_root: Path) -> list[str]:
+    """The records directory is never scanned for anchors, so records never self-match."""
+    from keepsail.core.decisions import records_dir_name
+
+    return [records_dir_name(workspace_root).rstrip("/") + "/**"]
 
 
 @dataclass
@@ -80,7 +88,7 @@ def run_check(workspace_root: Path) -> CheckResult:
     # unreconciled_tier2, which exits 2 under `--gate-reconcile`: the home becomes advice
     # that breaks CI. (Filing stays free either way; anchoring never was — a sentinel
     # naming a non-ratified id is dangling-up.)
-    # @decision:d-keepsail-pitfall-is-proposed-decision
+    # @knowledge:d-keepsail-pitfall-is-proposed-decision
     ratified = {d.id for d in decisions if d.status == "ratified"}
 
     integrity_violations: list[IntegrityViolation] = []
@@ -107,7 +115,7 @@ def run_check(workspace_root: Path) -> CheckResult:
         workspace_root,
         file_globs=include,
         keyword=ANCHOR_KEYWORD,
-        exclude_globs=exclude + ALWAYS_EXCLUDE,
+        exclude_globs=exclude + always_exclude(workspace_root),
     )
     anchored_ids = set(locations.keys())
 

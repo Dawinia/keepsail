@@ -4,7 +4,6 @@ import os
 import subprocess
 import sys
 from dataclasses import replace
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -156,6 +155,13 @@ def test_failed_validation_does_not_create_a_completion_journal(tmp_path: Path, 
         writer.emit(pair()[1])
 
 
+def _knowledge_revision(path):
+    from keepsail.core.knowledge import change_revision, load_ledger, load_policy
+
+    ledger, _ = load_ledger(path, load_policy(path.parent.parent), _content=path.read_bytes())
+    return change_revision(ledger, "delivery")
+
+
 def test_completion_recovers_a_partial_suffix_with_active_knowledge(tmp_path, monkeypatch):
     from tests.integration.lifecycle.policy_repo import OWNER_PROCESS, PolicyRepo, v2_policy
     from tests.unit.core.test_knowledge import policy as knowledge_policy
@@ -168,13 +174,13 @@ def test_completion_recovers_a_partial_suffix_with_active_knowledge(tmp_path, mo
     path = repo.harness / "events.jsonl"
     repo.approve(change, OWNER_PROCESS, policy, start=False)
     repo.ok("knowledge", "deliver", change, "--operation-id", "for-start",
-            "--expected-revision", sha256(path.read_bytes()).hexdigest())
+            "--expected-revision", _knowledge_revision(path))
     repo.ok("implementation", "start", change)
     (repo.root / "feature.txt").write_bytes(b"feature\n")
     repo.commit("feature")
     repo.record(change, ["feature.txt"])
     repo.ok("knowledge", "deliver", change, "--operation-id", "for-completion",
-            "--expected-revision", sha256(path.read_bytes()).hexdigest())
+            "--expected-revision", _knowledge_revision(path))
     before = path.read_bytes()
 
     def interrupt_append(writer, data, suffix):

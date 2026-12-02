@@ -84,7 +84,9 @@ def strict_events(text: str, change: str | None = None) -> list[Event]:
                       "unknown or nested source event")
                 _need(not event.type.startswith("knowledge_") and
                       "knowledge_basis" not in json.dumps(event.payload),
-                      "knowledge dependency closure is not supported by recovery v1")
+                      "recovery v1 restores only Changes delivered without the knowledge "
+                      "protocol (v1 attestations); knowledge-protocol deliveries keep their "
+                      "trace in their v2/v3 attestation")
             out.append(event)
     return out
 
@@ -270,10 +272,12 @@ def prepare_recovery(
     _need(code_event is not None, "missing code approval")
     assert code_event is not None
     subject = validate_code_subject(code_event.payload.get("code_subject"), change_id=change)
-    # The first protocol deliberately excludes historical knowledge closure.
+    # Recovery v1 reads only v1 attestations, which a knowledge-protocol delivery never
+    # produces (it writes v2/v3 with its own knowledge trace).
     from keepsail.core.knowledge import load_policy
     _need(load_policy(root, ref=subject["base"]) is None,
-          "historical active knowledge requires unsupported dependency closure")
+          "recovery v1 does not restore knowledge-protocol deliveries; their v2/v3 "
+          "attestation retains the trace")
     recognition = load_recognition(root, ref=subject["base"])
     verified_git: set[tuple[str, str]] = set()
 

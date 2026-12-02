@@ -2,7 +2,7 @@
 
 Walks a workspace and collects every `<keyword><id>` sentinel comment present in
 source, where `<keyword>` is supplied by the caller. The current callers are
-`decision check` and `decision show`, which pass `@decision:` to locate decision
+`knowledge check` and `decision reconcile`, which pass `@knowledge:` to locate record
 anchors in the codebase. The keyword is a required argument: the scanner makes no
 assumption about which anchor namespace it is asked to find.
 
@@ -125,9 +125,9 @@ def scan_sentinel_locations(
     Args:
         root: directory to scan (typically the workspace root).
         file_globs: optional list of glob patterns to restrict which files are read.
-        keyword: anchor prefix to match (e.g. ``@decision:``).
+        keyword: anchor prefix to match (e.g. ``@knowledge:``).
         exclude_globs: optional list of glob patterns (relative to ``root``) for
-            files to skip entirely (e.g. ``["docs/decisions/**"]``).
+            files to skip entirely (e.g. ``["docs/knowledge/**"]``).
     """
     pattern = _build_re(keyword)
     locations: dict[str, list[tuple[str, int]]] = {}
@@ -169,9 +169,9 @@ def scan_sentinels(
             "filter to nothing" (returns empty set) — pass `None` if you want
             "no filter." The sentinels `"**/*"` and `"**"` are treated as
             "match all" because fnmatch does not implement recursive `**`.
-        keyword: anchor prefix to match (e.g. ``@decision:``).
+        keyword: anchor prefix to match (e.g. ``@knowledge:``).
         exclude_globs: optional list of glob patterns (relative to ``root``) for
-            files to skip entirely (e.g. ``["docs/decisions/**"]``).
+            files to skip entirely (e.g. ``["docs/knowledge/**"]``).
 
     Returns:
         A set of anchor IDs (the ``<id>`` portion after the keyword).

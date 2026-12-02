@@ -90,17 +90,11 @@ def test_process_recovery_exposes_v2_without_rewriting_v1(tmp_path, context_work
     v2 = workspace.recognize(fixtures.version(body="PostgreSQL 17+", previous=v1))
     blocked = edit("fixture-session-b", 2)
     assert "refresh" in blocked.stderr
-    view = workspace.cli("change", "resume", "change-a")["data"]["knowledge"]
-    impact = next(i for i in view["impacts"] if i["status"] != "resolved")
-    frozen = {k: v for k, v in impact.items()
-              if k not in {"impact_id", "status", "disposition_id", "disposition"}}
-    evidence = workspace.evidence("disposition", impact["impact_id"], "continue",
-                                  impact=frozen, use_version=v2)
-    workspace.submit("import", workspace.operation(evidence=evidence))
+    # The changed record makes the delivery stale; refreshing the context delivers v2.
     retrieve(second)
     edit("fixture-session-b", 0)
-    history = workspace.cli("knowledge", "show")["data"]
-    assert {v["version_digest"] for v in history["versions"]} == {v1, v2}
+    history = workspace.cli("knowledge", "show", "--change", "change-a")["data"]["trace"]
+    assert {v["version_digest"] for v in history["supply_history"]} == {v1, v2}
     assert {o["session_id"] for o in history["observations"]} == {
         "fixture-session-a", "fixture-session-b",
     }

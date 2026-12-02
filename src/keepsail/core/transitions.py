@@ -12,13 +12,14 @@ This table is consumed by:
 
 from typing import Literal
 
-from keepsail.core.events import KNOWLEDGE_EVENT_TYPES
+from keepsail.core.events import HISTORICAL_KNOWLEDGE_EVENT_TYPES, KNOWLEDGE_EVENT_TYPES
 from keepsail.core.state import TERMINAL_STATES
 
 INVALID: Literal["__INVALID__"] = "__INVALID__"
 
 # Per spec §3.6: events that never change state (informational sensor signals + system audit)
-_INFORMATIONAL: frozenset[str] = KNOWLEDGE_EVENT_TYPES | frozenset(
+_KNOWLEDGE: frozenset[str] = KNOWLEDGE_EVENT_TYPES | HISTORICAL_KNOWLEDGE_EVENT_TYPES
+_INFORMATIONAL: frozenset[str] = _KNOWLEDGE | frozenset(
     {
         "verification_passed",
         "verification_failed",
@@ -41,13 +42,12 @@ _INFORMATIONAL: frozenset[str] = KNOWLEDGE_EVENT_TYPES | frozenset(
         "plan_withdrawn",
         "policy_authorization_imported",
         "policy_change_accepted",
-        "knowledge_checkpointed",
     }
 )
 
 # Per spec §3.7 Reachability table — explicit (current_state, event_type) -> target.
 # Order: happy path → reject/restart loops → terminal.
-# @decision:d-fixed-transition-matrix
+# @knowledge:d-fixed-transition-matrix
 _TRANSITIONS: dict[tuple[str, str], str] = {
     # === Happy path ===
     ("INTENT_DECLARED", "plan_ready"): "AWAITING_PLAN_REVIEW",

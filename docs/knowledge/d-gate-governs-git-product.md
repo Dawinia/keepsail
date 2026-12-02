@@ -4,16 +4,19 @@ status: ratified
 ratified_by: dawinialo@163.com
 ratified_at: '2026-07-29T13:14:27.000496Z'
 ratified_text_hash: sha256:5614ab4fe81201905d53b409478e0e56c63af05ff01b2d5c7b0b3a0ca8f7692b
-last_reconciled_by: dawinialo@163.com
-last_reconciled_at: '2026-10-27T14:35:43.836165Z'
+last_reconciled_by: agent:claude-code
+last_reconciled_at: '2026-12-01T12:11:37.539134Z'
 last_reconcile_kind: self
-last_reconcile_justification: Reviewed full gate diff and canonical whitelist branches.
-  Existing scratch/plan path allowances are unchanged, canonicalized, disjoint and
-  independent of gitignore. Optional entry prerequisites only tighten otherwise allowed
-  product edits; no new product/config path allowance. 96 gate tests passed; independent
-  exact code review remains required.
+last_reconcile_justification: pre_tool_use.py changes only the anchor keyword; the
+  hard-coded path allowances and their derivation are unchanged.
+authority: constraint
+applies_to:
+  global: true
+recognition:
+  decision: legacy-ratify
+  note: ratified before Git-resident knowledge records; pending owner batch review
 reconciled_anchors:
-  src/keepsail/gates/pre_tool_use.py: sha256:cdfb8ef62c1e4018899c2871c50b9fa77130a68e67c219970c712896813822b5
+  src/keepsail/gates/pre_tool_use.py: sha256:5c708aebc5088610378bcb8c5ce75614ce2205a4f85b77bb46888a3ca421c14f
 ---
 The pre-tool-use gate governs files that will enter git as product; its allowances are hard-coded path whitelists, never derived from gitignore status.
 

@@ -310,7 +310,7 @@ def enable_repo_merge_settings() -> None:
         flip so the caller's advisory can be specific.
     """
     for flag in ("allow_auto_merge=true", "allow_squash_merge=true"):
-        # @decision:d-keepsail-gh-cli-not-rest
+        # @knowledge:d-keepsail-gh-cli-not-rest
         args = ["gh", "api", "-X", "PATCH", "/repos/{owner}/{repo}", "-f", flag]
         try:
             subprocess.run(args, capture_output=True, text=True, check=True)

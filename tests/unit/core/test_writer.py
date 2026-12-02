@@ -4,7 +4,6 @@ import subprocess
 import sys
 import textwrap
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -109,7 +108,9 @@ def test_ordinary_batch_git_subject_keeps_the_live_knowledge_basis(tmp_path, mon
 
     monkeypatch.setattr("keepsail.core.emit_validation._validate_authority", observe_authority)
     writer.emit_many([_make_event("first"), _make_event("second")])
-    assert git_knowledge == [sha256(prefix).hexdigest(), None]
+    from keepsail.core.knowledge import load_ledger
+
+    assert git_knowledge == [load_ledger(events, None, _content=prefix)[1], None]
 
 
 def test_writer_appends_multiple_events(tmp_path: Path):

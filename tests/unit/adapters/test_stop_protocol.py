@@ -20,7 +20,7 @@ def test_block_feedback_empty_when_clean():
 def test_block_feedback_is_decision_block_reason_naming_the_decision():
     v = Verdict(violations=[Violation(
         decision_id="d-core-is-base", detail="core imports sensors",
-        decision_doc_path="docs/decisions/d-core-is-base.md")])
+        decision_doc_path="docs/knowledge/d-core-is-base.md")])
     obj = json.loads(sp.block_feedback(v))
     assert obj["decision"] == "block"
     assert "d-core-is-base" in obj["reason"]

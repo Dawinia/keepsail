@@ -13,7 +13,7 @@ high-confidence dead reference as a genuinely stale pointer would. The gate exit
 is a separate CI job from `doc check`, which passes independently.
 
 The cost is not the wrong diagnosis; it is where the hit lands. A decision body is
-hash-locked at `ratify`, and `AWAITING_CODE_REVIEW` freezes `docs/decisions/` with no
+hash-locked at `ratify`, and `AWAITING_CODE_REVIEW` freezes `docs/knowledge/` with no
 CLI-reachable way back (see `d-no-recovery-from-awaiting-code-review`). Learning this after
 `done` therefore costs a re-ratify plus a full plan cycle. That is exactly what it cost the
 change that produced this record.

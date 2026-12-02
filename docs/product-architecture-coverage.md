@@ -95,8 +95,8 @@ implementation roadmap or permission to alter the normative architecture.
 
 The table above remains the dated bfcdb007 audit. The new
 [CLI contract](knowledge.md), [implementation plan](plans/2026-10-24-explicit-constraints-implementation.md)
-and [PostgreSQL lifecycle test](../tests/integration/lifecycle/test_knowledge_delivery.py)
-describe a later, bounded implementation. This section does not rewrite that
+and PostgreSQL lifecycle test (`tests/integration/lifecycle/test_knowledge_delivery.py`, removed on
+2026-12-01; see the dated section at the end) describe a later, bounded implementation. This section does not rewrite that
 historical verdict or assert full architectural acceptance.
 
 | Capability | New implementation and remaining limit |
@@ -186,3 +186,21 @@ visibility rules remain. The 2026-11-10 plan file itself is not rewritten.
 `d-policy-replay-offline-v3` supersedes `d-policy-replay-offline-v2` (no identity
 input). The acceptance record is not cryptographic identity; owner/agent
 distinction remains #158.
+
+## 2026-12-01 Git-resident knowledge records
+
+Change `2026-12-01-git-resident-knowledge` ([plan](plans/2026-12-01-git-resident-knowledge.md))
+replaces the per-checkout knowledge ledger. This section records the new implementation;
+earlier sections remain dated observations.
+
+| Capability | Current implementation and bounded evidence |
+|---|---|
+| C1 | Long-lived knowledge is records in Git ([records](../src/keepsail/core/decisions.py), [rules](../src/keepsail/core/knowledge_records.py)); every checkout, clone and CI job reads the same records at a commit. A Change's own lifecycle and trace stay in the log of its checkout; continuing one Change in another checkout is not supported. |
+| C3 | [Delivery](../src/keepsail/core/knowledge.py) supplies ratified records that are global or match a Change's paths, with text and recognition; the basis binds the applicable result, not raw paths. A fresh clone receives base constraints without seeding ([test](../tests/unit/core/test_knowledge.py)). |
+| C4 | Only issuers or processes named by the trusted recognition policy change a record's authority; changing or ending an effective constraint needs human authorization. Agents only propose candidates. Capture points and decay signals are later Changes. |
+| C5 | The [merge gate](../src/keepsail/core/attestation_replay.py) compares records at base and head (no deletion; recognized changes only) and replays only the Change's own knowledge events ([tests](../tests/integration/lifecycle/test_knowledge_gate.py)). A record changed in main makes an in-flight delivery stale; keeping an older version is an owner-authorized exemption. Challenges block dependent work until upheld, exempted or replaced. |
+| C6 | Deliveries retain the supplied record versions, text and recognition; the attestation carries the Change's own knowledge events and a `knowledge-trace/v1` reference. No checkpoint closure is retained or re-verified. |
+
+Delivery to plan authors and reviewers, session-start delivery and reconcile-as-statement
+are the next Change; candidate capture and decay signals follow.
+

@@ -125,12 +125,12 @@ def test_outer_section_has_decision_conformance(tmp_path: Path) -> None:
     render_keepsail_section(tmp_path, agents, "0.1.0")
 
     text = agents.read_text()
-    assert "### Decision conformance" in text
-    assert "keepsail decision check --changed" in text
-    assert "keepsail decision ratify <id> --dry-run" in text
+    assert "### Knowledge conformance" in text
+    assert "keepsail knowledge check --changed" in text
+    assert "keepsail knowledge bite-test <id>" in text
     assert "keepsail doc check" in text
     # The section sits inside the managed outer block (before the end marker).
-    assert text.index("### Decision conformance") < text.index(
+    assert text.index("### Knowledge conformance") < text.index(
         "<!-- keepsail section end -->"
     )
 
@@ -140,13 +140,13 @@ def test_decision_conformance_has_arming_recipe(tmp_path: Path) -> None:
     agents = tmp_path / "AGENTS.md"
     render_keepsail_section(tmp_path, agents, "0.1.0")
     text = agents.read_text(encoding="utf-8")
-    assert "Arming a decision" in text
+    assert "Arming a record" in text
     assert "brittle one-token signature" in text
     assert "context-only (tier-3)" in text  # the do-NOT-arm rung
     assert "```check" in text
     assert "```counterexample" in text
     # The recipe sits inside the managed outer block (before the end marker).
-    assert text.index("Arming a decision") < text.index(
+    assert text.index("Arming a record") < text.index(
         "<!-- keepsail section end -->"
     )
 
@@ -203,7 +203,7 @@ def test_section_states_where_negative_knowledge_goes(tmp_path: Path) -> None:
     render_keepsail_section(tmp_path, agents, "0.1.0")
 
     text = agents.read_text()
-    assert "keepsail decision new" in text
+    assert "keepsail knowledge new" in text
     assert "proposed" in text
     # No parallel corpus is offered as an alternative home.
     assert "pitfall directory" in text
@@ -211,7 +211,7 @@ def test_section_states_where_negative_knowledge_goes(tmp_path: Path) -> None:
     # sends an agent that files a trap and anchors it into a dangling-up CI failure.
     assert "until it is ratified" in text
     # It lives in the managed outer block, not an agent-specific subsection.
-    assert text.index("keepsail decision new") < text.index(
+    assert text.index("keepsail knowledge new") < text.index(
         "<!-- keepsail section end -->"
     )
 

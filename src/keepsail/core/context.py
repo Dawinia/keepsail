@@ -19,7 +19,6 @@ from keepsail.core.approval import (
     resolve_contract_base,
     validate_approval,
 )
-from keepsail.core.decisions import compute_body_hash, load_decisions
 from keepsail.core.events import EventSchemaError, effective_event_lines, parse_event_line
 from keepsail.core.file_lock import exclusive_file_lock
 from keepsail.core.knowledge import (
@@ -29,7 +28,9 @@ from keepsail.core.knowledge import (
     CONTEXT_OBSERVATION_SCHEMA,
     KnowledgeError,
     KnowledgeInputs,
+    change_revision,
     check,
+    current_delivery,
     read_inputs,
     report,
 )
@@ -40,7 +41,7 @@ from keepsail.core.state import ChangeState
 from keepsail.core.ulid import new_event_id
 
 SCHEMA = "agent-context/v2"
-AUTHORITY_SCHEMA = "context-authority/v3"
+AUTHORITY_SCHEMA = "context-authority/v4"
 PAGE_BYTES = 24 * 1024
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _AUTHORITY_FIELDS = (
@@ -73,14 +74,17 @@ def context_authority_digest(authority: dict[str, Any], *, schema: str = AUTHORI
             "id", "version", "body", "ratified_by", "ratified_at",
         )} for rule in authority["conventions"]],
         "knowledge": {k: authority["knowledge"].get(k) for k in (
-            "coverage", "constraints", "evaluated", "recognition_evidence",
-            "impacts", "challenges", "blocking_reasons", "limits",
+            ("coverage", "constraints", "guidance", "evaluated", "recognition_evidence",
+             "exemptions", "unresolved_challenges", "challenges", "blocking_reasons", "limits")
+            if schema == AUTHORITY_SCHEMA else
+            ("coverage", "constraints", "evaluated", "recognition_evidence",
+             "impacts", "challenges", "blocking_reasons", "limits")
         )},
         "problems": authority["problems"],
     }
     if schema == "context-authority/v2":
         basis["knowledge"]["basis_digest"] = authority["knowledge"].get("basis_digest")
-    elif schema != AUTHORITY_SCHEMA:
+    elif schema not in {"context-authority/v3", AUTHORITY_SCHEMA}:
         raise KnowledgeError("unknown authority interpretation", code="context_unavailable")
     return digest_record(basis)
 
@@ -438,7 +442,7 @@ def _manifest_at(root: Path, entry: dict[str, Any], mid: str) -> dict[str, Any]:
     if interpretation is None:
         authority_digest = digest_record({k: content[k] for k in _AUTHORITY_FIELDS
                                          if k != "authorization_lineage" or k in content})
-    elif interpretation in {"context-authority/v2", AUTHORITY_SCHEMA} and (
+    elif interpretation in {"context-authority/v2", "context-authority/v3", AUTHORITY_SCHEMA} and (
         content.get("authority_schema") == interpretation
     ):
         authority_digest = context_authority_digest(content, schema=interpretation)
@@ -720,18 +724,17 @@ def entry_readiness(root: Path, change: str, session: str,
             reasons.append("CLI observer is not recognized")
         delivery = ledger["deliveries"].get(manifest["delivery_id"])
         knowledge = current["knowledge"]
-        if delivery is None or delivery["constraints"] != knowledge["constraints"]:
+        if delivery is None or (delivery["constraints"], delivery["guidance"]) != (
+                knowledge["constraints"], knowledge["guidance"]):
             reasons.append("entry delivery does not bind the current exact version set")
-        current_supply = any(d["change_id"] == change
-                             and d["basis_digest"] == knowledge["basis_digest"]
-                             and d["constraints"] == knowledge["constraints"]
-                             for d in ledger["deliveries"].values())
+        current_supply = current_delivery(ledger, change, knowledge) is not None
         if not current_supply:
             reasons.append("current constraints require an exact retained delivery")
             if compact is not None and not missing:
-                command = entry_supply_command(entry, knowledge["basis_digest"], replay.revision)
+                command = entry_supply_command(entry, knowledge["basis_digest"],
+                                               change_revision(replay.ledger, change))
         acquired = acquired_versions(ledger, entry, manifest)
-        for version in knowledge["constraints"] or []:
+        for version in (knowledge["constraints"] or []) + (knowledge["guidance"] or []):
             if version["version_digest"] not in acquired:
                 reasons.append(f"current entry acquisition missing: {version['knowledge_id']}")
                 if not missing and entry.get("harness") == "codex":
@@ -740,7 +743,8 @@ def entry_readiness(root: Path, change: str, session: str,
                  else [action_path] if action_path else [])
         if paths:
             action_knowledge = report(root, change, extra_paths=paths, inputs=replay)
-            if action_knowledge["constraints"] != knowledge["constraints"] or any(
+            if (action_knowledge["constraints"], action_knowledge["guidance"]) != (
+                    knowledge["constraints"], knowledge["guidance"]) or any(
                 reason.startswith("unknown applicability:")
                 and reason not in (knowledge["blocking_reasons"] or [])
                 for reason in action_knowledge["blocking_reasons"]
@@ -774,12 +778,14 @@ def context_gate_inputs(root: Path, change: str, session: str,
     """The same current-state/readiness seam for the selected hook and gate CLI."""
     try:
         validate_slug(change)
+        log = root / ".harness/events.jsonl"
         for _attempt in range(2):
+            before = sha256(log.read_bytes()).hexdigest() if log.exists() else None
             replay = read_inputs(root)
             state = replay.states.get(change)
             value = entry_readiness(root, change, session, action_path, inputs=replay)
-            current_revision = sha256((root / ".harness/events.jsonl").read_bytes()).hexdigest()
-            if current_revision == replay.revision:
+            after = sha256(log.read_bytes()).hexdigest() if log.exists() else None
+            if before == after:
                 break
         else:
             raise KnowledgeError("knowledge changed during action; retry with current facts")
@@ -889,24 +895,11 @@ def project_context(root: Path, change: str, *,
     approval = validate_approval(state.effective_approval, change_id=change) if (
         state.effective_approval is not None
     ) else None
-    decisions, errors = load_decisions(root)
-    problems = [f"decision unavailable: {e}" for e in errors]
     declarations, declaration_errors = _project_statements(root, change, ledger)
-    problems.extend(declaration_errors)
-    conventions = []
-    for decision in sorted(decisions, key=lambda d: d.id):
-        if decision.status != "ratified":
-            continue
-        if compute_body_hash(decision.body) != decision.ratified_text_hash:
-            problems.append(f"ratified decision text drift: {decision.id}")
-        conventions.append({
-            "id": decision.id, "version": decision.ratified_text_hash,
-            "body": decision.body, "ratified_by": decision.ratified_by,
-            "ratified_at": decision.ratified_at,
-            "source": decision.path.relative_to(root).as_posix() if decision.path else None,
-            "source_digest": sha256(decision.path.read_bytes()).hexdigest()
-            if decision.path else None,
-        })
+    problems = list(declaration_errors)
+    # Records are delivered through the knowledge set (constraints and guidance);
+    # the separate "conventions" list of v3 is merged into it in v4.
+    conventions: list[dict[str, Any]] = []
     identity = {
         "root": root.as_posix(), "change_id": change,
         "current_state": state.current_state,
@@ -915,8 +908,9 @@ def project_context(root: Path, change: str, *,
         "head": resolve_commit(root), "trusted_base": resolve_contract_base(root),
     }
     current = {key: knowledge.get(key) for key in (
-        "coverage", "basis_digest", "context", "constraints", "evaluated",
-        "recognition_evidence", "impacts", "challenges", "blocking_reasons", "limits",
+        "coverage", "basis_digest", "context", "constraints", "guidance", "evaluated",
+        "recognition_evidence", "exemptions", "unresolved_challenges", "challenges",
+        "blocking_reasons", "limits",
     )}
     # Mechanical history is recoverable, but is not a repeated body of working
     # instructions. Its digest still invalidates the packet on any path change.
@@ -941,13 +935,13 @@ def project_context(root: Path, change: str, *,
     # Observation/delivery appends are intentionally excluded from this fingerprint.
     authority_digest = context_authority_digest(authority)
     history: dict[tuple[str, str | None, str | None], dict[str, Any]] = {}
-    unresolved_versions = {i["old_version"] for i in knowledge.get("impacts", [])
-                           if i["status"] != "resolved"}
+    unresolved_versions = {knowledge["challenges"][c]["version_digest"]
+                           for c in knowledge.get("unresolved_challenges", [])}
     for delivery_id, delivery in ledger["deliveries"].items():
         if delivery["change_id"] != change:
             continue
         context = delivery["context"]
-        for version in delivery["constraints"]:
+        for version in delivery["constraints"] + delivery["guidance"]:
             key = (version["version_digest"], context.get("approval_id"),
                    context.get("plan_subject_id"))
             if key not in history:

@@ -180,10 +180,9 @@ def test_same_entry_keeps_exact_acquisition_after_mechanical_coverage_update(
     recorded = w.runner.invoke(fixtures.main, ["--workspace", str(tmp_path), "--json",
         "implementation", "record", "change-a", "--assessment", "-"], input=json.dumps(assessment))
     assert recorded.exit_code == 0, recorded.output
-    pending = entry_readiness(tmp_path, "change-a", identity["session_id"])
-    assert set(pending["blocking_reasons"]) == {
-        "current constraints require an exact retained delivery"}
-    assert "knowledge deliver" in pending["next_command"]
+    # #147: the basis binds the applicable result, so a coverage-only update keeps
+    # the delivery (and this entry's acquisition) current without a new supply.
+    assert entry_readiness(tmp_path, "change-a", identity["session_id"])["ready"]
     supplied = w.deliver()
     assert entry_readiness(tmp_path, "change-a", identity["session_id"])["ready"]
     assert read_manifest(tmp_path, entry)["manifest_id"] == original["manifest_id"]
@@ -241,7 +240,7 @@ def test_revision_restores_referenced_frozen_approval_and_unreplaced_restriction
     (tmp_path / "plan.md").write_text("Unapproved disk text\n")
     preview = workspace.cli("change", "context", "change-a", "--preview")["data"]
     prior = preview["authorization_lineage"][0]
-    assert prior["approval_id"] == "approval:plan-1"
+    assert prior["approval_id"] == "approval:plan-change-a"
     assert prior["subject"]["artifacts"][0]["content"] == "# Persist with PostgreSQL\n"
     assert preview["authorization"]["subject"]["prior_approval"] == prior["approval_id"]
 
@@ -288,7 +287,7 @@ def test_only_complete_actual_cli_returns_make_current_entry_ready(tmp_path, con
                               "--statement", str(workspace.write(statement)))["data"]
     assert declared["recorded"]
     assert declared["authority_effect"] == "unchanged"
-    knowledge = workspace.cli("knowledge", "show")["data"]
+    knowledge = workspace.cli("knowledge", "show", "--change", "change-a")["data"]["trace"]
     assert knowledge["statements"][-1]["decision"] == "adopt"
     start_session(tmp_path, {**payload, "source": "compact"},
                   cli_executable="C:/tools/keepsail.exe", change="change-a")
@@ -395,4 +394,54 @@ def test_project_only_declarations_recover_as_self_reports_in_new_epoch(
     assert challenge["recognized_disposition"] is None
     assert all(d["source_entry_id"] == entry["entry_id"] for d in declarations)
     assert all(d["source_entry_id"] != next_entry["entry_id"] for d in declarations)
-    assert workspace.cli("knowledge", "show")["data"]["statements"] == []
+    assert workspace.cli(
+        "knowledge", "show", "--change", "change-a")["data"]["trace"]["statements"] == []
+
+
+def test_supply_command_uses_this_changes_revision_when_another_change_has_knowledge(
+    tmp_path, context_workspace,
+):
+    """Code review 2: the generated deliver command must pass the per-Change revision."""
+
+    from keepsail.core.context import entry_command, entry_readiness
+    from keepsail.core.knowledge import change_revision, load_ledger, load_policy, read_inputs
+    from keepsail.daemon.context_hook import observe_return, start_session
+    from tests.unit.core import test_knowledge as fixtures
+
+    w = context_workspace
+    branch = fixtures.git(tmp_path, "branch", "--show-current")
+    w.change = "change-b"  # a second Change with its own knowledge trace in the same log
+    w._approve()
+    w.deliver()
+    fixtures.git(tmp_path, "switch", "-q", branch)
+    w.change = "change-a"
+    w.recognize(fixtures.version())
+    identity = {"session_id": "fixture-two-changes", "cwd": str(tmp_path)}
+    entry = start_session(tmp_path, {**identity, "hook_event_name": "SessionStart",
+                                    "source": "startup"}, cli_executable="keepsail",
+                          change="change-a")
+    result = w.runner.invoke(fixtures.main, ["--workspace", str(tmp_path), "--json", "change",
+        "context", "change-a", "--entry", entry["entry_id"]])
+    assert result.exit_code == 0, result.output
+    observe_return(tmp_path, {**identity, "hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_use_id": "fixture-two-changes-return",
+        "tool_input": {"command": entry_command(entry)},
+        "tool_response": {"stdout": result.stdout, "stderr": "", "interrupted": False}})
+    assert entry_readiness(tmp_path, "change-a", identity["session_id"])["ready"]
+    # Make the retained delivery no longer current (as after a basis change) while the
+    # entry's acquisition stays complete: readiness must offer a supply command.
+    replay = read_inputs(tmp_path)
+    for delivery in replay.ledger["deliveries"].values():
+        if delivery["change_id"] == "change-a":
+            delivery["basis_digest"] = "0" * 64
+    readiness = entry_readiness(tmp_path, "change-a", identity["session_id"], inputs=replay)
+    assert not readiness["ready"]
+    command = readiness["next_command"] or ""
+    ledger, global_revision = load_ledger(tmp_path / ".harness/events.jsonl", load_policy(tmp_path))
+    own = change_revision(ledger, "change-a")
+    assert own != global_revision
+    assert "knowledge deliver" in command and own in command, command
+    assert global_revision not in command
+    # The revision it names is accepted by deliver (a new operation; the content is current).
+    w.cli("knowledge", "deliver", "change-a", "--operation-id", "after-supply-hint",
+          "--expected-revision", own)

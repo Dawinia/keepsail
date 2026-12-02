@@ -1,31 +1,51 @@
 ---
 id: d-keepsail-pitfall-is-proposed-decision
 status: ratified
-ratified_by: dawinialo@163.com
-ratified_at: '2026-10-23T14:02:36.208295Z'
+ratified_by: keepsail-product-owner
+ratified_at: '2026-12-01T09:40:30.197132Z'
 supersedes: d-pitfall-is-proposed-decision
-ratified_text_hash: sha256:53fd2da031aba215d2b8a4a4a3a17e279506dedbda5ef7f7c8f78e03ce3646db
-last_reconciled_by: dawinialo@163.com
-last_reconciled_at: '2026-10-23T14:05:09.130140Z'
+ratified_text_hash: sha256:bdddf2753dfdaf8cf0cc9ef25fe59b8227a1fdcba4c7bc910d534061b78060c7
+last_reconciled_by: agent:claude-code
+last_reconciled_at: '2026-12-01T12:11:39.614684Z'
 last_reconcile_kind: self
-last_reconcile_justification: 'Read ratified set comprehension: still excludes proposed;
-  sentinel remains on that comprehension. Filing and dangling-anchor behavior unchanged;
-  no parallel pitfall records introduced.'
+last_reconcile_justification: decision_check.py still builds the ratified set from
+  status == ratified only, so a proposed record stays absent from every verdict and
+  free to file; the sentinel still sits on that comprehension. The other changes are
+  the anchor keyword and the configured records directory.
+authority: constraint
+applies_to:
+  global: true
+source:
+- docs/plans/2026-12-01-git-resident-knowledge.md (owner decisions of 2026-12-01)
+recognition:
+  decision: ratify
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-01T09:40:30.197132Z'
+  fields_digest: sha256:b0946a22642830f3f5e5e6c7d53c73ad5ec17491ec970eacc50702d462faebfa
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-01T09:40:30.197132Z'
+    statement: interactive confirmation 'recognize 4' of ratify for d-knowledge-records
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-events-append-only
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-dangling-check
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-keepsail-pitfall-is-proposed-decision
+      (applies_to, authority, status, superseded_by, supersedes, text_hash)
 reconciled_anchors:
-  src/keepsail/core/decision_check.py: sha256:a3f0db0624c9c69f88ea5ffc5614dd9409e82ba7bb8a7842b094ea6d33374ada
+  src/keepsail/core/decision_check.py: sha256:8b4876bf0ebc87e0e8e3749684c8d8582d7c243c06a34e4aef86e1d6d43ea30a
 ---
 Negative knowledge is recorded as a proposed decision record; Keepsail grows no parallel pitfall corpus.
 
 "Don't do this / here be dragons / doing X also requires Y" is recorded with
-`decision new`, which creates a `status: proposed` record. That state is the vessel:
+`knowledge new`, which creates a `status: proposed` record. That state is the vessel:
 filing one is free — it is absent from the `ratified` set comprehension in
 `core/decision_check.py` that drives every verdict, and it stays out of the tier
-tally — and unlike a note it has an exit: `ratify` once the rule can be stated,
+tally — and unlike a note it has an exit: recognition by a recognized issuer once the rule can be stated,
 `retire` once it stops being true. There is no parallel pitfall directory, no pitfall
 record type, and no hand-maintained maturity labels or usage counters.
 
 **Filing is free; anchoring is not.** `dangling_up` is computed against the ratified set,
-so a `@decision:` sentinel naming a proposed id is a dangling-up reference and a hard CI
+so a `@knowledge:` sentinel naming a proposed id is a dangling-up reference and a hard CI
 failure. Do not anchor a record until it is ratified. The unqualified form of the claim
 above — "a proposed record cannot fail CI" — is false, and stating it that way sends an
 agent that files a trap and then anchors it at the site it describes, which is standing
@@ -50,10 +70,10 @@ could not.
 
 (b) *`core/decisions.py` is deliberately un-anchored.* It holds the four-state
 lifecycle and the `decision_tier` ladder, but it is already anchored by
-`d-decision-records`, whose subject *is* that shape. A second anchor on the same file
+`d-knowledge-records`, whose subject *is* that shape. A second anchor on the same file
 would spend reconcile budget without raising a signal the first one does not.
 
-(c) *`cli/decision.py` is deliberately un-anchored.* Its `ratify` accepts `proposed`
+(c) *`cli/knowledge.py` is deliberately un-anchored.* Its `recognize` accepts `proposed`
 (the exit path out of proposed), which is a genuine precondition, but the file churns
 for unrelated reasons and anchoring it would spend the reconcile budget on noise.
 
