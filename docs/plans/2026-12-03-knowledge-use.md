@@ -8,6 +8,19 @@ stage: plan
 关联：#166（教程文档）、#168（只改 source 导致交付过期）。来源：`docs/plans/2026-12-01-git-resident-knowledge.md`
 列出的第 2 个 Change。#167 放到第 3 个 Change；#169 不做；#170 等 owner 决定。
 
+## 修订说明（修订 1）
+
+第 1 轮计划审查（认可流程 `codex-exec-review`，证据 `codex-plan-f189b2a70cb7-9d4022d-20261203`）拒绝，2 个阻塞问题经核对属实：
+
+1. **修订后的范围被当成新旧范围的并集。**`_context`（`core/knowledge.py:566-580`）以状态中已有的 `scope.files` 为起点再加
+   `extra_paths`；计划被拒后把范围从 A 换成 B，算出来的是 A ∪ B，`plan_ready` 写入 B 之后这份交付立刻不再当前。写入端的
+   `prepare`（`:817-822`）也不带前瞻路径重算。改为：plan 阶段的路径上下文是"这次 `plan_ready` 生效后的状态"，范围用替换而不是追加，
+   交付请求带上这份范围，`prepare` 用同一份范围重算（见 PLAN-DELIVERY）。新增缩小/替换范围后再导出的测试。
+2. **新流程不完整，且沿用了不兼容的流程版本。**策略改为 `codex-exec-review/v2` 后，按旧 PROCEDURE 导入 `codex-exec-review/v1`
+   的证据会被 `core/approval.py:780-781` 拒绝。附录改为给出完整的新 PROCEDURE（v2 身份、导出文件的保留与哈希）。
+
+非阻塞项一并处理：增加锚定文件改名的测试、写入端新旧比较的测试；导出测试走真实的批准与 code subject 迁移，不只构造 basis。
+
 ## 要解决的问题
 
 产品目的是“决策和知识约束 agent”。第 1 个 Change 把知识放进了 Git，但 agent 干活的关键节点还拿不到约束，也没人对照约束检查：
@@ -37,8 +50,12 @@ stage: plan
 
 - 交付义务扩展到 `plan_ready`：可信基线启用了认可策略时，`plan_ready` 之前必须有一份与当前适用集合一致的交付，且没有阻塞项。
   其余交付点（`implementation_started`、`implementation_complete`、`code_review_passed`、`merged`）不变。
-- plan 阶段的路径上下文是 `plan ready --scope` 的估计范围。`knowledge deliver` 新增 `--scope`（与 `plan ready` 相同的格式），
-  `plan ready` 用同一份范围计算适用集合（`report(..., extra_paths=files)`）。没有路径上下文时，非 global 约束仍按现行规则得到 unknown 并阻塞。
+- plan 阶段的路径上下文是**这次 `plan_ready` 生效后的状态**：范围取本次 `--scope`（**替换**状态中已有的 `scope.files`，不追加；
+  不给 `--scope` 时取 reducer 在这次事件后保留的范围），再加上会保留下来的实际覆盖与 code subject 路径（只有实施后修订计划时才非空）。
+  `_context` 增加一个 `scope_override` 参数实现这一点，`extra_paths` 的追加语义不变。
+- `knowledge deliver` 新增 `--scope`（与 `plan ready` 相同的格式）。交付请求带上这份范围；写入端 `prepare` 用请求中的范围重算适用集合，
+  与交付比较；`plan ready` 的检查（`validate_event` 对 `plan_ready`）用事件载荷中的范围重算。三处用同一个 `scope_override`。
+  `plan_ready` 写入之后状态中的范围就是这份范围，交付在后续交付点仍然当前。没有路径上下文时，非 global 约束仍按现行规则得到 unknown 并阻塞。
 - plan subject 中的 `knowledge_basis` 取这份交付的 basis，不再在有阻塞项时照样写入。
 - 计划被拒后修订再 `plan ready`，适用集合按新的范围重新检查。
 
@@ -55,7 +72,7 @@ stage: plan
 
 `.harness/review-recognition.yaml` 的 process 改动（格式仍是 `review-recognition/v1`）：
 
-- `version: codex-exec-review/v2`；
+- `version: codex-exec-review/v2`（导入证据的 `process.version` 必须随之改为 v2，否则 `core/approval.py:780-781` 拒绝；完整流程见附录 B）；
 - `requirements` 新增：
   ```yaml
   knowledge:
@@ -76,8 +93,9 @@ owner 看过逐项变化后执行 `keepsail policy accept 2026-12-03-knowledge-u
 
 ### PROCEDURE 流程约定的更新
 
-`docs/plans/2026-12-02-codex-review-recognition.md` 中 PROCEDURE 的第 1 步（评审包内容）加入 `knowledge-export.json`，
-第 4、5 步加入它的哈希。这份约定以本计划的附录形式给出新版本（不改那份已归档的计划），从本 Change 合并后的下一个 Change 起使用。
+本计划附录 B 给出完整的新 PROCEDURE（取代 `docs/plans/2026-12-02-codex-review-recognition.md` 中的版本，那份已归档的计划不改），
+从 owner `policy accept` 且本 Change 合并之后的下一个 Change 起使用。与旧版的差别只有：流程版本为 `codex-exec-review/v2`；
+评审包加入 `knowledge-export.json`；提示词加入约束段落；`verdict.json` 与导入证据记录导出文件的 SHA-256。
 
 ### SESSION 会话开始
 
@@ -156,11 +174,15 @@ owner 看过逐项变化后执行 `keepsail policy accept 2026-12-03-knowledge-u
 
 1. 启用策略，没有交付就 `plan ready`：拒绝，提示 `knowledge deliver --scope`；交付后通过，plan subject 的 basis 等于交付的 basis。
 2. 有路径约束、`plan ready` 不给 `--scope`：unknown 阻塞；给出匹配范围后通过。
+2a. 计划被拒后把范围从 A 换成 B（缩小与替换两种）：按 B 交付、`plan ready` 通过，只适用于 A 的约束不在交付中；之后 `knowledge export --for plan`
+   对新 plan subject 成功。写入端 `prepare` 对带旧范围的交付请求拒绝（新旧比较）。
 3. 只改某条记录的 `source` 并提交：在途交付仍是当前的（#168）；改正文：交付过期，原因指出那条记录。
 4. `knowledge export --for plan`：交付当前且 basis 与 plan subject 一致时输出约束正文；交付过期或 basis 不符时报错。code 同理。
+   这两条走真实的 `plan ready` → 导入批准 → `implementation start` → `done`（生成 code subject）迁移，不只构造 basis。
 5. 改了某条 tier-2 记录的锚定文件、没有 reconcile note：`knowledge check --change`、`done`、闸门都拒绝；写 note 后通过；
    写 note 后再改锚定文件：拒绝，要求重新声明。
-6. 锚定文件没被改到：不需要 note。锚点从文件中删除（base 有、head 无）：需要 note。
+6. 锚定文件没被改到：不需要 note。锚点从文件中删除（base 有、head 无）：需要 note。锚定文件改名（两端都计入变更）：需要 note，
+   note 的指纹按 head 上的新路径。
 7. 闸门读取 base 与 head 的记录和锚点，不读工作树；新 note 在 attestation 快照中的重放结果与本地一致。
 8. 旧记录带 `reconciled_*` 字段：可解析，`knowledge check` 警告；`keepsail decision` 已不存在。
 9. 默认 SessionStart：有活动 Change 时输出可读约束清单；无活动 Change 时列出 global 约束；未启用策略时无输出。
@@ -192,7 +214,37 @@ owner 看过逐项变化后执行 `keepsail policy accept 2026-12-03-knowledge-u
 - challenge 的沉淀入口与腐烂信号（第 3 个 Change，含 #167）；#169；#170。
 - 第一次批量认可（之后单独的 Change）。
 
-## 附录：评审提示词中关于约束的段落（模板）
+## 附录 A：评审提示词中关于约束的段落（模板）
 
 > 评审包中的 `knowledge-export.json` 是本对象绑定的适用约束（keepsail 导出，原样）。除你自己的判断外，还要逐条对照这些约束检查本对象；
 > 这份清单不是检查范围的上限。认为某条约束不适用或已过时，明确写出理由。违反一条 constraint 是阻塞问题。
+
+## 附录 B：`codex-exec-review/v2` 的 PROCEDURE（完整）
+
+由实施 agent 在 keepsail 之外执行，keepsail 不启动评审者：
+
+1. **冻结对象**：先提交。评审包放在 `.harness/scratch/<slug>/<plan|code>-review-N/`，含 `manifest.json`（change、subject id、commit、
+   各输入文件的 SHA-256、上一轮的 evidence_id 与决定）。内容：
+   - 计划评审：候选计划（提交中的 blob 原样）、修订 diff、上一轮原文、owner 任务说明、产品文档；
+   - 代码评审：已批准计划、实施 diff、code subject、验证摘要、实施记录、上一轮原文；
+   - 两者都含 `knowledge-export.json`：`keepsail knowledge export <change> --for <plan|code>` 的原样输出，其中的 subject id 必须等于 manifest。
+     命令失败就不评审，先按它给出的下一步处理。
+2. **运行**：每次评审启动一个全新的会话，不复用、不 resume、不 fork。在 Git Bash 中运行
+   `codex exec -s read-only -m gpt-6.1-terra -c model_reasoning_effort="high" --json -o <包>/last-message.txt -C <仓库> - < <包>/review-prompt.txt > <包>/codex-events.jsonl`。
+   不加 `--ephemeral`，不加任何绕过沙箱或确认的参数。没有中间协调者。提示词要求按冻结的提交读仓库，对照产品文档判断，包含附录 A 的段落，
+   并在回答末尾恰好给出三行：`SUBJECT: <subject id>`、`COMMIT: <commit>`、`DECISION: APPROVE` 或 `DECISION: REJECT`。
+3. **判定是否有结论**：进程退出码非 0、出现 `turn.failed`、`last-message.txt` 为空、末尾三行缺失、多于一行 DECISION、DECISION 不是
+   `APPROVE`/`REJECT`、SUBJECT 或 COMMIT 与 manifest 不符、rollout 的 `turn_context` 中模型、推理强度或沙箱与认可策略不符，都视为没有结论：
+   不导入，记下原因后重新运行一个新会话。实施 agent 不改写、不补充、不替评审者解释结论。
+4. **保留**：`review-artifacts/<slug>/<plan|code>-review-N/` 下保存 `response.txt`（`last-message.txt` 原样）与 `verdict.json`（subject、commit、
+   决定行、thread_id、CLI 版本、模型、推理强度、沙箱、rollout 路径的 `<CODEX_HOME>` 相对形式及其 SHA-256、response、manifest 与
+   `knowledge-export.json` 的 SHA-256）。keepsail 闸门不允许写该目录时，保存在评审包的 `retained/` 下，状态允许后再移过去，并在 verdict 中注明。
+   不写绝对路径、用户名或邮箱。
+5. **导入**：`keepsail review import <change> --evidence -`，证据对象的顶层字段：
+   - `version: review-evidence/v1`；`evidence_id: codex-<plan|code>-<subject 前 12 位>-<head 前 7 位>-<YYYYMMDD>`；
+   - `kind`、`subject_id`（等于 manifest 与回答中的 SUBJECT 行）；`decision: approve|reject`（由 DECISION 行映射）；
+   - `process: {id: codex-exec-review, version: codex-exec-review/v2}`，`issuer: codex-exec`，`form: json`；
+   - 同一对象已有结论时加 `supersedes: <上一条 evidence_id>`；
+   - `provenance`：policy_digest（导入时可信基线上的认可策略摘要）、change_id、reviewer_kind `independent_codex_exec_session`、cli_version、model、
+     reasoning_effort、sandbox、thread_id、rollout 路径形式与 SHA-256、invoker、transport；
+   - `original_evidence`：决定行、commit、`response_verbatim`、response、manifest 与 `knowledge_export_sha256`。
