@@ -863,7 +863,10 @@ def prepare(
     _need(state is not None, "unknown governing Change")
     if event_type == SUPPLY_EVENT:
         scope = normalized.get("scope")
-        _need(scope is None or _strings(scope), "delivery scope must be a list of paths")
+        # An empty list is a valid scope estimate (plan ready accepts `--scope []`).
+        _need(scope is None or (isinstance(scope, list)
+                                and all(isinstance(p, str) and p for p in scope)),
+              "delivery scope must be a list of paths")
         view = report(root, normalized["change_id"], inputs=inputs, scope=scope)
         expected = {k: view[k] for k in ("change_id", "constraints", "guidance", "basis_digest",
                                          "evaluated", "context", "exemptions")}

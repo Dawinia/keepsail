@@ -134,7 +134,7 @@ def anchors_at_commit(root: Path, commit: str, include: list[str],
                       exclude: list[str]) -> dict[str, set[str]]:
     """record id -> files carrying its anchor in `commit` (git grep, no checkout)."""
     proc = subprocess.run(
-        ["git", "grep", "-l", "-z", "-I", "-F", ANCHOR_KEYWORD, commit, "--"],
+        ["git", "grep", "-l", "-z", "-a", "-F", ANCHOR_KEYWORD, commit, "--"],
         cwd=root, capture_output=True,
     )
     if proc.returncode not in (0, 1):
@@ -183,22 +183,11 @@ def anchors_in_workspace(root: Path, include: list[str],
 
     locations = scan_sentinel_locations(root, file_globs=include, keyword=ANCHOR_KEYWORD,
                                         exclude_globs=exclude)
-    # The scanner already skips non-UTF-8 files; symlinks are not regular blobs at the gate,
-    # and a file Git classifies as binary (a NUL byte in its first 8000 bytes, the rule
-    # `git grep -I` applies on the commit side) carries no anchor there either.
-    found = {rid: {f for f, _ in locs if _text_like(root / f)}
+    # Same anchors as `knowledge check` (the scanner: UTF-8 text, NUL bytes allowed),
+    # minus symlinks, which are not regular blobs at the gate.
+    found = {rid: {f for f, _ in locs if not (root / f).is_symlink()}
              for rid, locs in locations.items()}
     return {rid: files for rid, files in found.items() if files}
-
-
-def _text_like(path: Path) -> bool:
-    if path.is_symlink():
-        return False
-    try:
-        with path.open("rb") as handle:
-            return b"\0" not in handle.read(8000)
-    except OSError:
-        return False
 
 
 def fingerprints_at_commit(root: Path, commit: str, files: Iterable[str]) -> dict[str, str]:

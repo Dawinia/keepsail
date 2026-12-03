@@ -157,6 +157,22 @@ def test_export_follows_the_real_transitions(use_workspace):
     export(w, "change-b", "code", code=2)
 
 
+def test_an_empty_replacement_scope_can_be_delivered(use_workspace):
+    w = use_workspace
+    deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    subject = state(w, "change-b").pending_revision["subject"]["subject_id"]
+    reject_plan(w, "change-b", subject, "reject-b")
+    out = plan_ready(w, "change-b", "[]", code=2)["output"]
+    assert "exact retained delivery" in out or "--scope" in out   # old scope does not hold
+    delivered = deliver(w, "change-b", "[]")
+    assert delivered["change_id"] == "change-b"
+    # The delivery obligation is now met; what remains is the existing rule that a path
+    # constraint with no scope to judge it against has unknown applicability.
+    out = plan_ready(w, "change-b", "[]", code=2)["output"]
+    assert "unknown applicability" in out and "exact retained delivery" not in out
+
+
 def test_plan_export_is_only_for_awaiting_plan_review(use_workspace):
     """A revision redeclared during implementation leaves the state; no plan export there."""
     w = use_workspace
@@ -376,7 +392,10 @@ def test_a_non_utf8_file_carries_no_anchor_on_either_side(anchored_workspace):
                            notes=[]) == []
 
 
-def test_a_file_git_treats_as_binary_carries_no_anchor_on_either_side(anchored_workspace):
+def test_an_anchor_in_a_file_with_a_nul_byte_counts_everywhere(anchored_workspace):
+    """knowledge check recognizes it, so the reconcile obligation does too, locally and
+    at the gate (git grep -a, not -I)."""
+    from keepsail.core.knowledge import read_inputs
     from keepsail.core.knowledge_records import records_at_commit
     from keepsail.core.reconcile import commit_problems
 
@@ -385,12 +404,18 @@ def test_a_file_git_treats_as_binary_carries_no_anchor_on_either_side(anchored_w
     w.deliver()
     (w.root / "src/zero_byte.py").write_bytes(b"# @knowledge:d-store\n\0\n")
     git(w.root, "add", "src/zero_byte.py")
-    w.cli("knowledge", "check", "--change", "change-a")
+    out = w.cli("knowledge", "check", "--change", "change-a", code=2)
+    assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
     git(w.root, "commit", "-qm", "add nul")
     head = git(w.root, "rev-parse", "HEAD")
     records = records_at_commit(w.root, head).records.values()
+    missing = commit_problems(w.root, base="main", head=head, head_records=records, notes=[])
+    assert [(p.record_id, p.reason) for p in missing] == [("d-store", "missing")]
+    w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "binary-ish home")
+    notes = list(read_inputs(w.root).ledger["reconciles"])
+    assert "src/zero_byte.py" in notes[-1]["anchors"]
     assert commit_problems(w.root, base="main", head=head, head_records=records,
-                           notes=[]) == []
+                           notes=notes) == []
 
 
 def test_commit_scope_takes_the_records_dir_from_the_commit(anchored_workspace):
