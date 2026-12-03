@@ -183,10 +183,22 @@ def anchors_in_workspace(root: Path, include: list[str],
 
     locations = scan_sentinel_locations(root, file_globs=include, keyword=ANCHOR_KEYWORD,
                                         exclude_globs=exclude)
-    # The scanner already skips non-UTF-8 files; symlinks are not regular blobs at the gate.
-    found = {rid: {f for f, _ in locs if not (root / f).is_symlink()}
+    # The scanner already skips non-UTF-8 files; symlinks are not regular blobs at the gate,
+    # and a file Git classifies as binary (a NUL byte in its first 8000 bytes, the rule
+    # `git grep -I` applies on the commit side) carries no anchor there either.
+    found = {rid: {f for f, _ in locs if _text_like(root / f)}
              for rid, locs in locations.items()}
     return {rid: files for rid, files in found.items() if files}
+
+
+def _text_like(path: Path) -> bool:
+    if path.is_symlink():
+        return False
+    try:
+        with path.open("rb") as handle:
+            return b"\0" not in handle.read(8000)
+    except OSError:
+        return False
 
 
 def fingerprints_at_commit(root: Path, commit: str, files: Iterable[str]) -> dict[str, str]:

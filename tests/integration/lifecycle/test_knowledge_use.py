@@ -376,6 +376,23 @@ def test_a_non_utf8_file_carries_no_anchor_on_either_side(anchored_workspace):
                            notes=[]) == []
 
 
+def test_a_file_git_treats_as_binary_carries_no_anchor_on_either_side(anchored_workspace):
+    from keepsail.core.knowledge_records import records_at_commit
+    from keepsail.core.reconcile import commit_problems
+
+    w = anchored_workspace
+    implement_a(w, "src/db/choice.txt", "postgresql")
+    w.deliver()
+    (w.root / "src/zero_byte.py").write_bytes(b"# @knowledge:d-store\n\0\n")
+    git(w.root, "add", "src/zero_byte.py")
+    w.cli("knowledge", "check", "--change", "change-a")
+    git(w.root, "commit", "-qm", "add nul")
+    head = git(w.root, "rev-parse", "HEAD")
+    records = records_at_commit(w.root, head).records.values()
+    assert commit_problems(w.root, base="main", head=head, head_records=records,
+                           notes=[]) == []
+
+
 def test_commit_scope_takes_the_records_dir_from_the_commit(anchored_workspace):
     from keepsail.core.reconcile import source_scope_at
 
