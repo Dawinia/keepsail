@@ -157,6 +157,27 @@ def test_export_follows_the_real_transitions(use_workspace):
     export(w, "change-b", "code", code=2)
 
 
+def test_plan_export_is_only_for_awaiting_plan_review(use_workspace):
+    """A revision redeclared during implementation leaves the state; no plan export there."""
+    w = use_workspace
+    deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    subject = state(w, "change-b").pending_revision["subject"]["subject_id"]
+    review(w, "change-b", "plan", subject, "plan-b")
+    deliver(w, "change-b")
+    w.cli("implementation", "start", "change-b")
+    result = w.runner.invoke(
+        __import__("keepsail.cli", fromlist=["main"]).main,
+        ["--workspace", str(w.root), "plan", "redeclare", "change-b", "--reason", "revise",
+         "--plan", "plan.md", "--commitment", "db=Use PostgreSQL 16"])
+    assert result.exit_code == 0, result.output
+    after = state(w, "change-b")
+    assert after.current_state == "IMPLEMENTATION_IN_PROGRESS"
+    assert (after.pending_revision or {}).get("status") == "pending"
+    out = export(w, "change-b", "plan", code=2)
+    assert "AWAITING_PLAN_REVIEW" in out["errors"][0]["message"]
+
+
 def test_export_refuses_when_the_delivery_went_stale_during_review(use_workspace):
     w = use_workspace
     deliver(w, "change-b", "[src/db/a.py]")
@@ -336,6 +357,23 @@ def test_a_non_ascii_path_counts_locally_as_at_the_gate(anchored_workspace):
     records = records_at_commit(w.root, head).records.values()
     assert commit_problems(w.root, base="main", head=head, head_records=records,
                            notes=notes) == []
+
+
+def test_a_non_utf8_file_carries_no_anchor_on_either_side(anchored_workspace):
+    from keepsail.core.knowledge_records import records_at_commit
+    from keepsail.core.reconcile import commit_problems
+
+    w = anchored_workspace
+    implement_a(w, "src/db/choice.txt", "postgresql")
+    w.deliver()
+    (w.root / "src/latin.py").write_bytes("# @knowledge:d-store caf\xe9\n".encode("latin-1"))
+    git(w.root, "add", "src/latin.py")
+    w.cli("knowledge", "check", "--change", "change-a")
+    git(w.root, "commit", "-qm", "add latin-1")
+    head = git(w.root, "rev-parse", "HEAD")
+    records = records_at_commit(w.root, head).records.values()
+    assert commit_problems(w.root, base="main", head=head, head_records=records,
+                           notes=[]) == []
 
 
 def test_commit_scope_takes_the_records_dir_from_the_commit(anchored_workspace):

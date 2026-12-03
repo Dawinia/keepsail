@@ -149,12 +149,26 @@ def anchors_at_commit(root: Path, commit: str, include: list[str],
             name = name[len(prefix):]
         if _in_scope(name, include, exclude):
             files.add(name)
-    from keepsail.core.git_objects import regular_blob_texts
+    from keepsail.core.git_objects import regular_blob_bytes
 
     found: dict[str, set[str]] = {}
     if not files:
         return found
-    for name, text in regular_blob_texts(root, commit, sorted(files)).items():
+    # The same files the working-tree side reads: regular UTF-8 text only. A symlink or a
+    # non-UTF-8 file carries no anchor on either side. Git failures still raise.
+    tree = subprocess.run(["git", "ls-tree", "-z", commit, "--", *sorted(files)], cwd=root,
+                          capture_output=True, check=True).stdout
+    regular = set()
+    for entry in tree.split(b"\0"):
+        if entry:
+            header, raw_name = entry.split(b"\t", 1)
+            if header.split()[0] in {b"100644", b"100755"}:
+                regular.add(raw_name.decode("utf-8"))
+    for name in sorted(files & regular):
+        try:
+            text = regular_blob_bytes(root, commit, name).decode("utf-8")
+        except UnicodeDecodeError:
+            continue
         for rid in anchors_in_text(text):
             found.setdefault(rid, set()).add(name)
     return found
@@ -169,7 +183,10 @@ def anchors_in_workspace(root: Path, include: list[str],
 
     locations = scan_sentinel_locations(root, file_globs=include, keyword=ANCHOR_KEYWORD,
                                         exclude_globs=exclude)
-    return {rid: {f for f, _ in locs} for rid, locs in locations.items()}
+    # The scanner already skips non-UTF-8 files; symlinks are not regular blobs at the gate.
+    found = {rid: {f for f, _ in locs if not (root / f).is_symlink()}
+             for rid, locs in locations.items()}
+    return {rid: files for rid, files in found.items() if files}
 
 
 def fingerprints_at_commit(root: Path, commit: str, files: Iterable[str]) -> dict[str, str]:

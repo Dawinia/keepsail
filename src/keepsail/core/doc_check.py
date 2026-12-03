@@ -208,7 +208,8 @@ class DocCheckResult:
 # the CLI layer, so core does not import it.
 
 # `keepsail` as a word (not keepsail/ or keepsail-hook), then the rest of the code piece.
-_INVOCATION = re.compile(r"(?<![\w/.-])keepsail(?=[ \t])([^\n]*)")
+# The tokens stop at a shell separator, so `keepsail a && keepsail b` checks both.
+_INVOCATION = re.compile(r"(?<![\w/.-])keepsail(?=[ \t])([^\n;&|]*)")
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 

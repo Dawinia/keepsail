@@ -1001,6 +1001,9 @@ def export_for_review(root: Path, change: str, kind: str, *,
     concluded = {e.get("subject_id") for e in state.evidence_references}
     if kind == "plan":
         pending = state.pending_revision or {}
+        _need(state.current_state == "AWAITING_PLAN_REVIEW",
+              f"no plan subject awaits review in {state.current_state} (the plan export is "
+              "valid only in AWAITING_PLAN_REVIEW)")
         _need(pending.get("status") == "pending",
               "no plan subject awaits review (it has a conclusion or none was submitted); "
               "the export is not used after a conclusion")

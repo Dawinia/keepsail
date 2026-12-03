@@ -38,6 +38,12 @@ def test_only_code_is_checked() -> None:
     assert command_resolves(("knowledge", "reconcile")) and command_resolves(("done", "x"))
 
 
+def test_every_invocation_on_a_line_is_checked() -> None:
+    text = "```bash\nkeepsail init && keepsail decision check; keepsail verify | tee x\n```\n"
+    assert [t for _, t in taught_commands(text)] == [("init",), ("decision", "check"),
+                                                     ("verify",)]
+
+
 def test_global_options_do_not_hide_the_command() -> None:
     assert command_resolves(("--json", "verify"))
     assert command_resolves(("--verbose", "init"))
