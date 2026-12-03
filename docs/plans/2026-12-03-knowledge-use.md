@@ -8,6 +8,18 @@ stage: plan
 关联：#166（教程文档）、#168（只改 source 导致交付过期）。来源：`docs/plans/2026-12-01-git-resident-knowledge.md`
 列出的第 2 个 Change。#167 放到第 3 个 Change；#169 不做；#170 等 owner 决定。
 
+## 修订说明（修订 2）
+
+第 2 轮计划审查（证据 `codex-plan-c76ce6e3c2a0-d2a764b-20261203`）确认修订 1 的两个问题已解决，另提出 2 个阻塞问题，经核对属实：
+
+1. **批准会改变 basis，plan 导出在批准后无法成立。**basis 含 `approval_id` 与 `plan_subject_id`（`core/knowledge.py:632-638`），
+   导入批准后交付即过期，新交付的 basis 也不可能等于批准前写入 plan subject 的 basis。改为：plan 导出只在该 plan subject 等待计划评审时有效
+   （它的用途就是这一轮评审），批准或拒绝之后拒绝并说明原因；code 导出只在当前 code subject 等待代码评审时有效。删除"交付在后续交付点
+   仍然当前"这句错误陈述：批准后照现行规则重新交付（basis 含批准，是现行行为）。场景 4 按真实迁移改写。
+2. **只记了导出的哈希，没保留原文。**改为导出原文随导入证据保存：`original_evidence.knowledge_export_verbatim`（与 `response_verbatim` 同样做法），
+   进入本 Change 的本地日志和 attestation；`review-artifacts` 下同时保存一份副本。闸门暂不允许写 `review-artifacts` 时先留在评审包的
+   `retained/` 下，导入证据本身不受影响。
+
 ## 修订说明（修订 1）
 
 第 1 轮计划审查（认可流程 `codex-exec-review`，证据 `codex-plan-f189b2a70cb7-9d4022d-20261203`）拒绝，2 个阻塞问题经核对属实：
@@ -55,7 +67,7 @@ stage: plan
   `_context` 增加一个 `scope_override` 参数实现这一点，`extra_paths` 的追加语义不变。
 - `knowledge deliver` 新增 `--scope`（与 `plan ready` 相同的格式）。交付请求带上这份范围；写入端 `prepare` 用请求中的范围重算适用集合，
   与交付比较；`plan ready` 的检查（`validate_event` 对 `plan_ready`）用事件载荷中的范围重算。三处用同一个 `scope_override`。
-  `plan_ready` 写入之后状态中的范围就是这份范围，交付在后续交付点仍然当前。没有路径上下文时，非 global 约束仍按现行规则得到 unknown 并阻塞。
+  `plan_ready` 写入之后状态中的范围就是这份范围。计划获批后 basis 含批准（现行行为），`implementation_started` 之前照现行规则重新交付。没有路径上下文时，非 global 约束仍按现行规则得到 unknown 并阻塞。
 - plan subject 中的 `knowledge_basis` 取这份交付的 basis，不再在有阻塞项时照样写入。
 - 计划被拒后修订再 `plan ready`，适用集合按新的范围重新检查。
 
@@ -64,8 +76,10 @@ stage: plan
 - 新命令 `keepsail knowledge export <change> --for plan|code`，只读，不写事件。输出 JSON：change、对应的 subject id
   （plan：最近一次 plan subject；code：当前 code subject）、basis 摘要，以及最近一次交付中的约束和 guidance，每条包含
   id、authority、applies_to、文本哈希与正文。
-- 只有在交付是当前的、且交付的 basis 等于该 subject 记录的 `knowledge_basis` 时才输出，否则报错并给出下一步
-  （重新 `knowledge deliver`，或刷新 subject）。这保证评审者看到的约束就是这个 subject 绑定的那一份。
+- 只在该 subject 正等待评审时有效：`--for plan` 要求 Change 处于 `AWAITING_PLAN_REVIEW` 且最近一次 plan subject 尚无结论；
+  `--for code` 要求处于 `AWAITING_CODE_REVIEW` 且当前 code subject 尚无结论。此时还要求交付是当前的、交付的 basis 等于该 subject 记录的
+  `knowledge_basis`。任一条件不满足就报错并给出原因与下一步（重新 `knowledge deliver`、刷新 subject，或"该对象已有结论，不再导出"）。
+  这保证评审者看到的约束就是这个 subject 绑定的那一份；批准会改变 basis，所以导出不在结论之后使用。
 - 未启用认可策略时，命令报“无交付义务”并退出非 0，不猜测。
 
 ### RISK-BOUNDARY 认可流程要求评审包包含约束导出
@@ -87,7 +101,8 @@ stage: plan
 - keepsail 核心仍不解释 `requirements`，不校验评审者是否用了导出；导出命令只保证内容与 subject 一致。
 - 评审提示词（流程外约定，本计划附带一份模板，见 PROCEDURE）写明：除评审者自己的判断外，还要逐条对照导出中的约束；
   清单不是检查范围的上限；认为某条约束不适用或已过时，要明确写出。
-- 评审包中的导出文件随评审包保存，其 SHA-256 写进 `verdict.json` 和导入证据的 `original_evidence`。
+- 导出原文随导入证据保存：`original_evidence.knowledge_export_verbatim`（原样）与 `knowledge_export_sha256`，因此进入本 Change 的本地日志与
+  attestation，可在任何时候还原评审者收到的约束；`review-artifacts` 下另存副本，`verdict.json` 记录其 SHA-256。
 
 owner 看过逐项变化后执行 `keepsail policy accept 2026-12-03-knowledge-use`；作者不代为执行。
 
@@ -177,8 +192,10 @@ owner 看过逐项变化后执行 `keepsail policy accept 2026-12-03-knowledge-u
 2a. 计划被拒后把范围从 A 换成 B（缩小与替换两种）：按 B 交付、`plan ready` 通过，只适用于 A 的约束不在交付中；之后 `knowledge export --for plan`
    对新 plan subject 成功。写入端 `prepare` 对带旧范围的交付请求拒绝（新旧比较）。
 3. 只改某条记录的 `source` 并提交：在途交付仍是当前的（#168）；改正文：交付过期，原因指出那条记录。
-4. `knowledge export --for plan`：交付当前且 basis 与 plan subject 一致时输出约束正文；交付过期或 basis 不符时报错。code 同理。
-   这两条走真实的 `plan ready` → 导入批准 → `implementation start` → `done`（生成 code subject）迁移，不只构造 basis。
+4. 走真实迁移：`knowledge deliver` → `plan ready` → `export --for plan` 成功（输出等于交付的约束正文，subject 为该 plan subject）→ 导入批准 →
+   `export --for plan` 拒绝（已有结论）→ 重新交付（basis 含批准）→ `implementation start` → `done`（生成 code subject）→ `export --for code` 成功 →
+   导入代码批准 → `export --for code` 拒绝。另测：等待评审期间交付过期（如记录正文改了）时导出拒绝；计划被拒后 `export --for plan` 拒绝，
+   修订并再次 `plan ready` 后对新 subject 成功。
 5. 改了某条 tier-2 记录的锚定文件、没有 reconcile note：`knowledge check --change`、`done`、闸门都拒绝；写 note 后通过；
    写 note 后再改锚定文件：拒绝，要求重新声明。
 6. 锚定文件没被改到：不需要 note。锚点从文件中删除（base 有、head 无）：需要 note。锚定文件改名（两端都计入变更）：需要 note，
@@ -238,7 +255,8 @@ owner 看过逐项变化后执行 `keepsail policy accept 2026-12-03-knowledge-u
    不导入，记下原因后重新运行一个新会话。实施 agent 不改写、不补充、不替评审者解释结论。
 4. **保留**：`review-artifacts/<slug>/<plan|code>-review-N/` 下保存 `response.txt`（`last-message.txt` 原样）与 `verdict.json`（subject、commit、
    决定行、thread_id、CLI 版本、模型、推理强度、沙箱、rollout 路径的 `<CODEX_HOME>` 相对形式及其 SHA-256、response、manifest 与
-   `knowledge-export.json` 的 SHA-256）。keepsail 闸门不允许写该目录时，保存在评审包的 `retained/` 下，状态允许后再移过去，并在 verdict 中注明。
+   `knowledge-export.json` 的 SHA-256），以及 `knowledge-export.json` 原样副本。keepsail 闸门不允许写该目录时，保存在评审包的 `retained/` 下，
+   状态允许后再移过去，并在 verdict 中注明。导出原文的权威保存位置是第 5 步的导入证据，不依赖这个目录。
    不写绝对路径、用户名或邮箱。
 5. **导入**：`keepsail review import <change> --evidence -`，证据对象的顶层字段：
    - `version: review-evidence/v1`；`evidence_id: codex-<plan|code>-<subject 前 12 位>-<head 前 7 位>-<YYYYMMDD>`；
@@ -247,4 +265,5 @@ owner 看过逐项变化后执行 `keepsail policy accept 2026-12-03-knowledge-u
    - 同一对象已有结论时加 `supersedes: <上一条 evidence_id>`；
    - `provenance`：policy_digest（导入时可信基线上的认可策略摘要）、change_id、reviewer_kind `independent_codex_exec_session`、cli_version、model、
      reasoning_effort、sandbox、thread_id、rollout 路径形式与 SHA-256、invoker、transport；
-   - `original_evidence`：决定行、commit、`response_verbatim`、response、manifest 与 `knowledge_export_sha256`。
+   - `original_evidence`：决定行、commit、`response_verbatim`、`knowledge_export_verbatim`（`knowledge-export.json` 原样），以及 response、manifest
+     与 `knowledge_export_sha256`。导入前核对 `knowledge_export_verbatim` 中的 subject id 等于 `subject_id`。
