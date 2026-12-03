@@ -14,6 +14,20 @@ from keepsail.core.paths import HarnessNotInitialized, find_harness_root
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 
 
+def command_resolves(words: tuple[str, ...]) -> bool:
+    """Whether `keepsail <words>` names a real command (a group's second word must be one
+    of its subcommands)."""
+    from keepsail.cli import main
+
+    ctx = click.Context(main)
+    command = main.get_command(ctx, words[0])
+    if command is None:
+        return False
+    if isinstance(command, click.Group) and len(words) > 1:
+        return command.get_command(click.Context(command, parent=ctx), words[1]) is not None
+    return True
+
+
 def _resolve(ctx: click.Context, sub: str) -> Path:
     try:
         return find_harness_root(Path(ctx.obj.get("workspace") or "."))
@@ -31,11 +45,13 @@ def doc_group() -> None:
 @click.option("--fix", is_flag=True, help="Regenerate drifted docs in place.")
 @click.pass_context
 def check_cmd(ctx: click.Context, fix: bool) -> None:
-    """Regen-and-diff every registered derived doc. Honors global --json."""
+    """Regen-and-diff every registered derived doc, and resolve the commands the registered
+    `command_docs` teach against this CLI. Honors global --json."""
     root = _resolve(ctx, "doc check")
 
-    result = run_doc_check(root, fix=fix)
-    status: Status = "fail" if (result.drift or result.failed or result.errors) else "pass"
+    result = run_doc_check(root, fix=fix, resolves=command_resolves)
+    status: Status = ("fail" if (result.drift or result.failed or result.errors
+                                 or result.unknown_commands) else "pass")
 
     if ctx.obj.get("json"):
         click.echo(json_envelope(
@@ -47,6 +63,8 @@ def check_cmd(ctx: click.Context, fix: bool) -> None:
                 "drift": [{"path": d.path, "diff": truncate_diff(d.diff)} for d in result.drift],
                 "failed": [{"path": f.path, "command": f.command, "error": f.error}
                            for f in result.failed],
+                "unknown_commands": [{"path": u.path, "line": u.line, "command": u.command}
+                                     for u in result.unknown_commands],
             },
             errors=[{"code": e.code, "message": e.message, "file": e.file}
                     for e in result.errors],
@@ -59,6 +77,9 @@ def check_cmd(ctx: click.Context, fix: bool) -> None:
         for d in result.drift:
             click.echo(f"DRIFT {d.path}", err=True)
             click.echo(d.diff, err=True)
+        for u in result.unknown_commands:
+            click.echo(f"UNKNOWN-COMMAND {u.path}:{u.line} `{u.command}` (no such command)",
+                       err=True)
         if status == "pass":
             click.echo("doc check: clean" if not fix else "doc check: fixed")
     sys.exit(result.exit_code)

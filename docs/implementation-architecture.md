@@ -203,6 +203,9 @@ context-only) is taught in the **"Arming a decision"** recipe in the rendered
 Docs that have a generator (the CLI reference, the state-machine table) are the
 conformance arm's **regen-diff rung**: `doc check` regenerates and diffs them,
 blocking on drift (`--fix` rewrites). Registered in `.harness/derived-docs.yaml`.
+Prose docs listed there under `command_docs` (the walkthroughs and shipped skills) get one
+mechanical check: every `keepsail <command> [<subcommand>]` they show as code must name a
+real command, so a removed command cannot stay taught.
 Prose docs (this file, the README) have no ground truth and are deliberately **out of
 scope** — they are maintained by discipline, not gated. (That gap is the
 sedimentation arm's territory.)

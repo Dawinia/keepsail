@@ -162,7 +162,8 @@ keepsail knowledge reconcile <change> <record-id> --reason "why it still holds"
 
 The note (`knowledge_noted`, kind `reconcile`) carries the record's text hash and the
 fingerprint of every file anchoring it, taken from the working tree; editing that code
-again makes it stale. `done`, `knowledge check --change <change>`, `attest write` and the
+again makes it stale. A Change that removes a record's last anchor states it too (the note
+then names no anchored file). `done`, `knowledge check --change <change>`, `attest write` and the
 merge gate require a current note for every touched record; untouched records need
 nothing. If the record no longer holds, do not reconcile: the owner revises or retires
 it. Records no longer carry reconcile stamps; leftover `reconciled_*` fields are ignored

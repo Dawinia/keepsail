@@ -320,7 +320,7 @@ keepsail doc COMMAND [ARGS...]
 
 ## keepsail doc check
 
-Regen-and-diff every registered derived doc. Honors global --json.
+Regen-and-diff every registered derived doc, and resolve the commands the registered `command_docs` teach against this CLI. Honors global --json.
 
 ```
 keepsail doc check [OPTIONS]

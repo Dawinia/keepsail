@@ -77,5 +77,7 @@ def test_note_shape_is_exact():
         validate_reconcile_note({**note(), "extra": 1})
     with pytest.raises(ValueError):
         validate_reconcile_note({**note(), "reason": " "})
+    # Empty anchors: the Change removed the record's last anchor.
+    validate_reconcile_note({**note(), "anchors": {}})
     with pytest.raises(ValueError):
-        validate_reconcile_note({**note(), "anchors": {}})
+        validate_reconcile_note({**note(), "anchors": {"src/a.py": ""}})

@@ -60,10 +60,12 @@ def validate_reconcile_note(record: Mapping[str, Any]) -> None:
     if not isinstance(record["text_hash"], str) or not record["text_hash"]:
         raise ValueError("reconcile note needs text_hash")
     anchors = record["anchors"]
-    if (not isinstance(anchors, dict) or not anchors
+    # Empty is valid: a Change that removed a record's last anchor reconciles it with no
+    # anchored file left at head.
+    if (not isinstance(anchors, dict)
             or not all(isinstance(k, str) and k and isinstance(v, str) and v
                        for k, v in anchors.items())):
-        raise ValueError("reconcile note needs anchors: a nonempty file -> fingerprint map")
+        raise ValueError("reconcile note needs anchors: a file -> fingerprint map")
     if not isinstance(record["reason"], str) or not record["reason"].strip():
         raise ValueError("reconcile note needs a reason")
 
@@ -160,6 +162,9 @@ def anchors_at_commit(root: Path, commit: str, include: list[str],
 
 def anchors_in_workspace(root: Path, include: list[str],
                          exclude: list[str]) -> dict[str, set[str]]:
+    """Files Git tracks (index), read from the working tree. An untracked file is not part
+    of the Change until it is added, so it counts neither as changed nor as an anchor here;
+    after `git add` it counts locally exactly as the merge gate will see it committed."""
     from keepsail.core.anchor_scanner import scan_sentinel_locations
 
     locations = scan_sentinel_locations(root, file_globs=include, keyword=ANCHOR_KEYWORD,
@@ -184,6 +189,7 @@ def source_scope_at(root: Path, commit: str | None) -> tuple[list[str], list[str
 
     if commit is None:
         include, exclude = load_source_scope(root)
+        return include, exclude + always_exclude(root)
     else:
         import yaml
 
@@ -202,7 +208,13 @@ def source_scope_at(root: Path, commit: str | None) -> tuple[list[str], list[str
                     include = list(sp["include"])
                 if isinstance(sp.get("exclude"), list) and sp["exclude"]:
                     exclude = list(sp["exclude"])
-    return include, exclude + always_exclude(root)
+        # The records directory comes from the same commit, never the working tree.
+        from keepsail.core.decisions import CONFIG_PATH, DEFAULT_RECORDS_DIR, parse_records_config
+
+        config = optional_regular_blob_text(root, commit, CONFIG_PATH)
+        records_dir = (DEFAULT_RECORDS_DIR if config is None
+                       else parse_records_config(yaml.safe_load(config)))
+    return include, [*exclude, records_dir.rstrip("/") + "/**"]
 
 
 # --- Inputs -------------------------------------------------------------------------
@@ -225,9 +237,9 @@ def workspace_problems(root: Path, notes: Iterable[Mapping[str, Any]]) -> list[R
         return []
     base = merge_base_commit(root, resolve_contract_base(root), "HEAD")
     raw = _git(root, "diff", "--name-status", "-z", "--find-renames", base)
+    # Tracked changes only (worktree and index against base): the same file set as the
+    # anchors above, so the local obligation and the gate's agree once committed.
     changed = changed_paths(parse_name_status_z(raw))
-    untracked = _git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0")
-    changed |= set(untracked) - {""}
     if not changed:
         return []
     include, exclude = source_scope_at(root, None)
@@ -278,7 +290,14 @@ def reconcile_note(root: Path, record_id: str, reason: str) -> dict[str, Any]:
     include, exclude = source_scope_at(root, None)
     files = anchors_in_workspace(root, include, exclude).get(record_id, set())
     if not files:
-        raise ValueError(f"{record_id} has no code anchor in the working tree")
+        # The Change may have removed the last anchor: that still owes a statement.
+        from keepsail.core.approval import resolve_contract_base
+        from keepsail.core.scope_match import merge_base_commit
+
+        base = merge_base_commit(root, resolve_contract_base(root), "HEAD")
+        if record_id not in anchors_at_commit(root, base, *source_scope_at(root, base)):
+            raise ValueError(f"{record_id} has no code anchor in the working tree or at "
+                             "the trusted base")
     note = {"kind": RECONCILE_KIND, "record_id": record_id, "text_hash": tier2[record_id],
             "anchors": fingerprints_in_workspace(root, files), "reason": reason}
     validate_reconcile_note(note)

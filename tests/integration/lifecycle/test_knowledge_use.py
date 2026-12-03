@@ -283,6 +283,46 @@ def test_removing_an_anchor_needs_a_statement(anchored_workspace):
     w.deliver()
     out = w.cli("knowledge", "check", "--change", "change-a", code=2)
     assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
+    # The statement for a removed last anchor is satisfiable, locally and at the gate.
+    w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "anchor moved out")
+    w.cli("knowledge", "check", "--change", "change-a")
+    attest(w)
+    result = verdict(w)
+    assert result.ok, result.blockers
+
+
+def test_a_new_anchor_counts_locally_once_added_as_it_will_at_the_gate(anchored_workspace):
+    from keepsail.core.knowledge import read_inputs
+    from keepsail.core.knowledge_records import records_at_commit
+    from keepsail.core.reconcile import commit_problems
+
+    w = anchored_workspace
+    implement_a(w, "src/db/choice.txt", "postgresql")
+    (w.root / "src/extra.py").write_text("# @knowledge:d-store\ny = 1\n", encoding="utf-8")
+    w.deliver()
+    # Untracked: not part of the Change yet, neither changed nor an anchor.
+    w.cli("knowledge", "check", "--change", "change-a")
+    git(w.root, "add", "src/extra.py")
+    out = w.cli("knowledge", "check", "--change", "change-a", code=2)
+    assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
+    w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "a second home")
+    notes = list(read_inputs(w.root).ledger["reconciles"])
+    assert set(notes[-1]["anchors"]) == {"src/store.py", "src/extra.py"}
+    git(w.root, "commit", "-qm", "add extra")
+    head = git(w.root, "rev-parse", "HEAD")
+    records = records_at_commit(w.root, head).records.values()
+    assert commit_problems(w.root, base="main", head=head, head_records=records,
+                           notes=notes) == []
+
+
+def test_commit_scope_takes_the_records_dir_from_the_commit(anchored_workspace):
+    from keepsail.core.reconcile import source_scope_at
+
+    w = anchored_workspace
+    (w.root / ".harness/knowledge.yaml").write_text(
+        "version: knowledge-config/v1\nrecords_dir: elsewhere\n", encoding="utf-8")
+    _, exclude = source_scope_at(w.root, "HEAD")
+    assert "docs/knowledge/**" in exclude and "elsewhere/**" not in exclude
 
 
 

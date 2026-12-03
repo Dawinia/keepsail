@@ -1,63 +1,60 @@
-"""Commands the user-facing walkthroughs teach must exist (#166).
+"""`doc check` resolves the commands the registered prose docs teach (#166).
 
 The tutorial once taught a removed command group; a reader following it got "no such
-command". Every `keepsail <command> [<subcommand>]` these docs show is resolved against
-the real CLI.
+command". Docs listed under `command_docs` in `.harness/derived-docs.yaml` have every
+`keepsail <command> [<subcommand>]` written as code resolved against the real CLI.
 """
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
-import click
-import pytest
+from click.testing import CliRunner
 
 from keepsail.cli import main
+from keepsail.cli.doc import command_resolves
+from keepsail.core.doc_check import check_command_names, load_command_docs, taught_commands
 
 ROOT = Path(__file__).resolve().parents[3]
-DOCS = ["docs/getting-started.md", "docs/concepts.md", "docs/knowledge.md"]
-_INVOCATION = re.compile(r"\bkeepsail((?:\s+[a-z][a-z-]*)+)")
 
 
-def invocations(text: str) -> set[tuple[str, ...]]:
-    found = set()
-    for match in _INVOCATION.finditer(text):
-        found.add(tuple(match.group(1).split()[:2]))
-    return found
+def test_the_repository_walkthroughs_teach_only_real_commands() -> None:
+    docs, errors = load_command_docs(ROOT)
+    assert errors == []
+    assert {"docs/getting-started.md", "docs/concepts.md",
+            "skills/discovering-architecture-norms/SKILL.md"} <= set(docs)
+    assert check_command_names(ROOT, docs, command_resolves) == []
 
 
-def resolves(words: tuple[str, ...]) -> bool:
-    ctx = click.Context(main)
-    command = main.get_command(ctx, words[0])
-    if command is None:
-        return False
-    if isinstance(command, click.Group) and len(words) > 1:
-        sub = command.get_command(click.Context(command, parent=ctx), words[1])
-        # A second word that is not a subcommand may be prose ("keepsail records it").
-        return sub is not None or words[1] not in _subcommand_like(command)
-    return True
+def test_only_code_is_checked() -> None:
+    text = ("keepsail records it in prose.\n"
+            "Run `keepsail decision check` now.\n"
+            "```bash\nkeepsail knowledge betray d-x\nkeepsail knowledge reconcile c d\n```\n")
+    assert taught_commands(text) == [(2, ("decision", "check")), (4, ("knowledge", "betray")),
+                                     (5, ("knowledge", "reconcile"))]
+    assert not command_resolves(("decision", "check"))
+    assert not command_resolves(("knowledge", "betray"))
+    assert command_resolves(("knowledge", "reconcile")) and command_resolves(("done", "x"))
 
 
-def _subcommand_like(group: click.Group) -> set[str]:
-    return {"check", "new", "ratify", "list", "show", "reconcile", "betray", "supersede",
-            "retire"} - set(group.list_commands(click.Context(group)))
+def test_doc_check_blocks_a_removed_command(tmp_path: Path) -> None:
+    (tmp_path / ".harness").mkdir()
+    (tmp_path / ".harness/derived-docs.yaml").write_text(
+        "derived_docs: []\ncommand_docs: [guide.md]\n", encoding="utf-8")
+    (tmp_path / "guide.md").write_text(
+        "keepsail records it.\n\n```bash\nkeepsail decision check\n```\n"
+        "Then `keepsail knowledge check`.\n", encoding="utf-8")
+    result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "doc", "check"])
+    assert result.exit_code == 2, result.output
+    assert "UNKNOWN-COMMAND guide.md:4 `keepsail decision check`" in result.output
+    (tmp_path / "guide.md").write_text("`keepsail knowledge check`\n", encoding="utf-8")
+    result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "doc", "check"])
+    assert result.exit_code == 0, result.output
 
 
-@pytest.mark.parametrize("doc", DOCS)
-def test_every_taught_command_exists(doc: str) -> None:
-    text = (ROOT / doc).read_text(encoding="utf-8")
-    missing = sorted(" ".join(w) for w in invocations(text)
-                     if w[0] in _top_level_like() and not resolves(w))
-    assert missing == [], f"{doc} teaches commands the CLI does not have: {missing}"
-
-
-def _top_level_like() -> set[str]:
-    return set(main.list_commands(click.Context(main))) | {"decision"}
-
-
-def test_the_check_bites_on_the_removed_commands() -> None:
-    old = "Run `keepsail decision check` or `keepsail knowledge betray d-x`."
-    assert sorted(w for w in invocations(old) if not resolves(w)) == [
-        ("decision", "check"), ("knowledge", "betray")]
-    assert resolves(("knowledge", "reconcile")) and resolves(("knowledge", "export"))
+def test_a_missing_command_doc_is_a_registry_error(tmp_path: Path) -> None:
+    (tmp_path / ".harness").mkdir()
+    (tmp_path / ".harness/derived-docs.yaml").write_text(
+        "derived_docs: []\ncommand_docs: [gone.md]\n", encoding="utf-8")
+    result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "doc", "check"])
+    assert result.exit_code == 3, result.output

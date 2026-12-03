@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import difflib
 import os
+import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -181,12 +183,81 @@ class Failed:
 
 
 @dataclass
+class UnknownCommand:
+    path: str
+    line: int
+    command: str  # "keepsail <word> [<word>]" as the doc teaches it
+
+
+@dataclass
 class DocCheckResult:
     in_sync: list[InSync] = field(default_factory=list)
     drift: list[Drift] = field(default_factory=list)
     failed: list[Failed] = field(default_factory=list)
     errors: list[RegistryError] = field(default_factory=list)
+    unknown_commands: list[UnknownCommand] = field(default_factory=list)
     exit_code: int = EXIT_OK
+
+
+# --- Command names taught by prose docs (#166) ----------------------------------------
+#
+# A walkthrough that teaches a removed command sends its reader to "no such command".
+# Docs listed under `command_docs` in the registry have every `keepsail <cmd> [<sub>]`
+# written as code (a code span or a fenced block) resolved against the real CLI. Prose
+# ("keepsail records it") is not code and is not checked. The resolver is passed in by
+# the CLI layer, so core does not import it.
+
+_INVOCATION = re.compile(r"\bkeepsail((?:[ \t]+[a-z][a-z0-9-]*)+)")
+_CODE_SPAN = re.compile(r"`([^`\n]+)`")
+_FENCE = re.compile(r"^\s*(```|~~~)")
+
+
+def taught_commands(text: str) -> list[tuple[int, tuple[str, ...]]]:
+    """(1-based line, up to two command words) for each `keepsail ...` written as code."""
+    found: list[tuple[int, tuple[str, ...]]] = []
+    fenced = False
+    for number, line in enumerate(text.splitlines(), start=1):
+        if _FENCE.match(line):
+            fenced = not fenced
+            continue
+        pieces = [line] if fenced else _CODE_SPAN.findall(line)
+        for piece in pieces:
+            for match in _INVOCATION.finditer(piece):
+                found.append((number, tuple(match.group(1).split()[:2])))
+    return found
+
+
+def load_command_docs(workspace_root: Path) -> tuple[list[str], list[RegistryError]]:
+    f = derived_docs_file(workspace_root)
+    if not f.is_file():
+        return [], []
+    try:
+        data = yaml.safe_load(f.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
+        return [], [RegistryError("malformed_registry", f"unparseable YAML: {exc}")]
+    entries = data.get("command_docs") if isinstance(data, dict) else None
+    if entries is None:
+        return [], []
+    if not isinstance(entries, list) or not all(isinstance(p, str) and p for p in entries):
+        return [], [RegistryError("malformed_registry",
+                                  "`command_docs` must be a list of paths")]
+    errors = [RegistryError("path_escape", f"path escapes repo: {p!r}")
+              for p in entries if _escapes_repo(workspace_root, p)]
+    errors += [RegistryError("malformed_registry", f"command doc not found: {p!r}")
+               for p in entries
+               if not _escapes_repo(workspace_root, p) and not (workspace_root / p).is_file()]
+    return (list(entries), []) if not errors else ([], errors)
+
+
+def check_command_names(workspace_root: Path, paths: list[str],
+                        resolves: Callable[[tuple[str, ...]], bool]) -> list[UnknownCommand]:
+    unknown: list[UnknownCommand] = []
+    for path in paths:
+        text = (workspace_root / path).read_text(encoding="utf-8")
+        for line, words in taught_commands(text):
+            if not resolves(words):
+                unknown.append(UnknownCommand(path, line, " ".join(("keepsail", *words))))
+    return unknown
 
 
 def _normalize(text: str) -> str:
@@ -239,8 +310,15 @@ def truncate_diff(diff: str) -> str:
     return "".join(lines[:_DIFF_MAX_LINES]) + f"... ({extra} more lines; full diff on stderr)\n"
 
 
-def run_doc_check(workspace_root: Path, *, fix: bool = False) -> DocCheckResult:
+def run_doc_check(
+    workspace_root: Path, *, fix: bool = False,
+    resolves: Callable[[tuple[str, ...]], bool] | None = None,
+) -> DocCheckResult:
     docs, errors = load_derived_docs(workspace_root)
+    command_docs: list[str] = []
+    if resolves is not None:
+        command_docs, command_errors = load_command_docs(workspace_root)
+        errors = errors + command_errors
     if errors:
         return DocCheckResult(errors=errors, exit_code=EXIT_NO_CONFIG)
 
@@ -271,12 +349,15 @@ def run_doc_check(workspace_root: Path, *, fix: bool = False) -> DocCheckResult:
         else:
             result.drift.append(Drift(path=doc.path, diff=diff))
 
+    if resolves is not None:
+        result.unknown_commands = check_command_names(workspace_root, command_docs, resolves)
+
     result.in_sync.sort(key=lambda x: x.path)
     result.drift.sort(key=lambda x: x.path)
     result.failed.sort(key=lambda x: x.path)
     if result.failed:
         result.exit_code = EXIT_EXTERNAL_TOOL
-    elif result.drift:
+    elif result.drift or result.unknown_commands:
         result.exit_code = EXIT_VALIDATION
     else:
         result.exit_code = EXIT_OK
