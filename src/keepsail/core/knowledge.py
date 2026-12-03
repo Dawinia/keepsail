@@ -712,6 +712,14 @@ def delivery_is_current(delivery: dict[str, Any], view: dict[str, Any]) -> bool:
                 and _identity(delivery["guidance"]) == _identity(view["guidance"]))
 
 
+def _well_formed_delivery(delivery: dict[str, Any]) -> bool:
+    entries = [*(delivery.get("constraints") or []), *(delivery.get("guidance") or [])]
+    return (isinstance(delivery.get("constraints"), list)
+            and isinstance(delivery.get("guidance"), list)
+            and all(isinstance(v, dict) and isinstance(v.get("knowledge_id"), str)
+                    and isinstance(v.get("version_digest"), str) for v in entries))
+
+
 def latest_delivery(ledger: dict[str, Any], change: str) -> tuple[str, dict[str, Any]] | None:
     latest = [(did, d) for did, d in ledger["deliveries"].items() if d["change_id"] == change]
     return (str(latest[-1][0]), latest[-1][1]) if latest else None
@@ -859,7 +867,13 @@ def prepare(
         view = report(root, normalized["change_id"], inputs=inputs, scope=scope)
         expected = {k: view[k] for k in ("change_id", "constraints", "guidance", "basis_digest",
                                          "evaluated", "context", "exemptions")}
-        _need(normalized.get("delivery") == expected,
+        supplied = normalized.get("delivery")
+        # The same comparison as current_delivery and the merge gate (#168): the same
+        # records by id and authority digest under the same basis. A source or
+        # recognition-detail edit between computing and writing does not make it stale.
+        _need(isinstance(supplied, dict) and set(supplied) == set(expected)
+              and supplied.get("change_id") == view["change_id"]
+              and _well_formed_delivery(supplied) and delivery_is_current(supplied, view),
               "delivery does not equal the current applicable set")
     trial = deepcopy(ledger)
     result = _apply(trial, event_type, normalized, policy)

@@ -698,3 +698,29 @@ def test_a_source_only_edit_keeps_the_delivery_current(workspace: Workspace):
     view = report(w.root, "change-a", inputs=inputs)
     assert current_delivery(inputs.ledger, "change-a", view) is None
     assert "changed: database-choice" in stale_detail(inputs.ledger, "change-a", view)
+
+
+def test_the_writer_uses_the_same_delivery_comparison(workspace: Workspace):
+    """#168 at the writer: a delivery computed before a source-only edit is still written;
+    one computed before a text edit is refused."""
+    from keepsail.cli.knowledge import _submit
+    from keepsail.core.knowledge import SUPPLY_EVENT
+
+    w = workspace
+    w.recognize(version())
+
+    def request(op: str) -> dict:
+        view = report(w.root, "change-a")
+        return {"schema_version": PROTOCOL, "operation_id": op,
+                "expected_revision": w.revision(), "change_id": "change-a",
+                "delivery": {k: view[k] for k in ("change_id", "constraints", "guidance",
+                                                  "basis_digest", "evaluated", "context",
+                                                  "exemptions")}}
+
+    before_source_edit = request("writer-source")
+    w.recognize({**version(), "source": ["owner: Use PostgreSQL", "later note"]})
+    _submit(w.root, SUPPLY_EVENT, before_source_edit)
+    before_text_edit = request("writer-text")
+    w.recognize(version(body="持久化统一 PostgreSQL 16"))
+    with pytest.raises(KnowledgeError, match="does not equal the current applicable set"):
+        _submit(w.root, SUPPLY_EVENT, before_text_edit)

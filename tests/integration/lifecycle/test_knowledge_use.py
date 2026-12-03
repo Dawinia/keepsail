@@ -315,6 +315,29 @@ def test_a_new_anchor_counts_locally_once_added_as_it_will_at_the_gate(anchored_
                            notes=notes) == []
 
 
+def test_a_non_ascii_path_counts_locally_as_at_the_gate(anchored_workspace):
+    from keepsail.core.knowledge import read_inputs
+    from keepsail.core.knowledge_records import records_at_commit
+    from keepsail.core.reconcile import commit_problems
+
+    w = anchored_workspace
+    implement_a(w, "src/db/choice.txt", "postgresql")
+    w.deliver()
+    name = "src/数据.py"
+    (w.root / name).write_text("# @knowledge:d-store\ny = 1\n", encoding="utf-8")
+    git(w.root, "add", name)
+    out = w.cli("knowledge", "check", "--change", "change-a", code=2)
+    assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
+    w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "a second home")
+    notes = list(read_inputs(w.root).ledger["reconciles"])
+    assert set(notes[-1]["anchors"]) == {"src/store.py", name}
+    git(w.root, "commit", "-qm", "add non-ascii")
+    head = git(w.root, "rev-parse", "HEAD")
+    records = records_at_commit(w.root, head).records.values()
+    assert commit_problems(w.root, base="main", head=head, head_records=records,
+                           notes=notes) == []
+
+
 def test_commit_scope_takes_the_records_dir_from_the_commit(anchored_workspace):
     from keepsail.core.reconcile import source_scope_at
 

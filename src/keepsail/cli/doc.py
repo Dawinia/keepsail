@@ -1,6 +1,7 @@
 """`doc` subgroup — regen-and-diff gate for derivable docs (design 2026-06-11)."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -13,18 +14,29 @@ from keepsail.core.doc_refs import scan_doc_refs
 from keepsail.core.paths import HarnessNotInitialized, find_harness_root
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 
+_WORD = re.compile(r"[a-z][a-z0-9-]*")
 
-def command_resolves(words: tuple[str, ...]) -> bool:
-    """Whether `keepsail <words>` names a real command (a group's second word must be one
-    of its subcommands)."""
+
+def command_resolves(tokens: tuple[str, ...]) -> bool:
+    """Whether `keepsail <tokens>` names a real command. Global options before the command
+    are skipped (with their value when they take one); a group's next word must be one of
+    its subcommands. A placeholder (`<command>`) or a bare option is not a claim."""
     from keepsail.cli import main
 
     ctx = click.Context(main)
-    command = main.get_command(ctx, words[0])
+    takes_value = {name for p in main.params if isinstance(p, click.Option)
+                   and not p.is_flag and not p.count for name in p.opts}
+    i = 0
+    while i < len(tokens) and tokens[i].startswith("-"):
+        i += 2 if tokens[i] in takes_value else 1
+    if i >= len(tokens) or not _WORD.fullmatch(tokens[i]):
+        return True
+    command = main.get_command(ctx, tokens[i])
     if command is None:
         return False
-    if isinstance(command, click.Group) and len(words) > 1:
-        return command.get_command(click.Context(command, parent=ctx), words[1]) is not None
+    rest = tokens[i + 1:]
+    if isinstance(command, click.Group) and rest and _WORD.fullmatch(rest[0]):
+        return command.get_command(click.Context(command, parent=ctx), rest[0]) is not None
     return True
 
 

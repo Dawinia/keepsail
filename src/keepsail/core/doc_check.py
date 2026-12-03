@@ -207,13 +207,15 @@ class DocCheckResult:
 # ("keepsail records it") is not code and is not checked. The resolver is passed in by
 # the CLI layer, so core does not import it.
 
-_INVOCATION = re.compile(r"\bkeepsail((?:[ \t]+[a-z][a-z0-9-]*)+)")
+# `keepsail` as a word (not keepsail/ or keepsail-hook), then the rest of the code piece.
+_INVOCATION = re.compile(r"(?<![\w/.-])keepsail(?=[ \t])([^\n]*)")
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
 
 def taught_commands(text: str) -> list[tuple[int, tuple[str, ...]]]:
-    """(1-based line, up to two command words) for each `keepsail ...` written as code."""
+    """(1-based line, the tokens after `keepsail`) for each `keepsail ...` written as code.
+    The resolver skips global options (`keepsail --json verify`) and reads the command."""
     found: list[tuple[int, tuple[str, ...]]] = []
     fenced = False
     for number, line in enumerate(text.splitlines(), start=1):
@@ -223,7 +225,9 @@ def taught_commands(text: str) -> list[tuple[int, tuple[str, ...]]]:
         pieces = [line] if fenced else _CODE_SPAN.findall(line)
         for piece in pieces:
             for match in _INVOCATION.finditer(piece):
-                found.append((number, tuple(match.group(1).split()[:2])))
+                tokens = tuple(match.group(1).split()[:8])
+                if tokens:
+                    found.append((number, tokens))
     return found
 
 
@@ -256,7 +260,7 @@ def check_command_names(workspace_root: Path, paths: list[str],
         text = (workspace_root / path).read_text(encoding="utf-8")
         for line, words in taught_commands(text):
             if not resolves(words):
-                unknown.append(UnknownCommand(path, line, " ".join(("keepsail", *words))))
+                unknown.append(UnknownCommand(path, line, " ".join(("keepsail", *words[:4]))))
     return unknown
 
 
