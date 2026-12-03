@@ -468,8 +468,6 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
     Shared by the explicit-slug path and the no-arg active-change path so the
     two never drift. Honours the `--json` flag (structured envelope vs Markdown).
     """
-    import json
-
     from keepsail.core.knowledge import KnowledgeError, report
     try:
         if failure is not None:
@@ -512,9 +510,35 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
     else:
         text = _render_resume_markdown(cs, recent)
         if knowledge["coverage"] != "not_recorded":
-            text += "\n\n## Knowledge and unresolved matters\n" + json.dumps(
-                knowledge, ensure_ascii=False, indent=2)
+            from keepsail.core.knowledge import render_knowledge
+
+            text += "\n\n" + render_knowledge(
+                {**knowledge, "change_id": slug},
+                heading=f"Knowledge that applies to {slug}")
         click.echo(text)
+
+
+def _emit_global_knowledge(ctx: click.Context, root: Path) -> None:
+    """Best-effort: a session-start hook must never fail the session."""
+    if ctx.obj.get("json"):
+        return
+    from keepsail.core.approval import ApprovalError
+    from keepsail.core.knowledge import (
+        KnowledgeError,
+        global_versions,
+        load_policy,
+        render_knowledge,
+    )
+
+    try:
+        if load_policy(root) is None:
+            return
+        versions = global_versions(root)
+    except (KnowledgeError, ApprovalError, OSError, ValueError):
+        return
+    view = {"constraints": [v for v in versions if v["authority"] == "constraint"],
+            "guidance": [v for v in versions if v["authority"] != "constraint"]}
+    click.echo(render_knowledge(view, heading="Global knowledge (no active Change)"))
 
 
 @change_group.command("resume")
@@ -582,7 +606,9 @@ def resume(ctx: click.Context, slug: str | None) -> None:
         # No-arg active-change mode (best-effort, used by SessionStart hook).
         active = read_active_change_id(root)
         if active is None:
-            # No active change → nothing to inject. Silent success.
+            # No active change: with an activated knowledge policy, the global records
+            # still bind any work this session starts; otherwise nothing to inject.
+            _emit_global_knowledge(ctx, root)
             sys.exit(EXIT_OK)
         inputs, derived, failure = _resume_inputs(root)
         cs = derived.get(active)

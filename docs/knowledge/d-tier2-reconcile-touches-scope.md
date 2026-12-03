@@ -1,6 +1,18 @@
 ---
 id: d-tier2-reconcile-touches-scope
-status: proposed
+status: retired
+recognition:
+  decision: reject
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-03T13:26:41.582135Z'
+  change_id: 2026-12-03-knowledge-use
+  fields_digest: sha256:5bf98066091bac08c82aa26d939bf0e41c1afec80c2dd31afa0a7a4b6562b8b9
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-03T13:26:41.582135Z'
+    statement: interactive confirmation 'recognize 1' of reject for d-tier2-reconcile-touches-scope
+      (status)
 ---
 PROPOSED (unsettled): reconciling a tier-2 decision rewrites its own .md, so that file must be in the change's declared scope or the merge gate blocks it.
 

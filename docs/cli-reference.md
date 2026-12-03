@@ -310,53 +310,6 @@ keepsail change start [OPTIONS] SLUG
 - `3` no `.harness/` (run `init` first)
 - `5` `state.yaml` lock contention
 
-## keepsail decision
-
-Reconcile or betray a tier-2 knowledge record (see `keepsail knowledge` for the rest).
-
-```
-keepsail decision COMMAND [ARGS...]
-```
-
-## keepsail decision betray
-
-Record that the anchored code no longer satisfies D. Does NOT advance the baseline (D stays suspect); resolution is human-only (re-ratify or fix the code).
-
-```
-keepsail decision betray [OPTIONS] DECISION_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `DECISION_ID` | text | *required* |  |
-| `--justification` | text | *required* | Why the changed code no longer satisfies the criterion. |
-
-**Exit codes:**
-
-- `0` success
-- `2` not a ratified tier-2 decision (or missing --justification)
-- `3` no `.harness/`
-
-## keepsail decision reconcile
-
-Record a tier-2 re-review verdict (code still satisfies D); re-stamp the baseline.
-
-```
-keepsail decision reconcile [OPTIONS] DECISION_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `DECISION_ID` | text | *required* |  |
-| `--justification` | text | `''` | Why the code still satisfies the criterion. |
-| `--kind` | {self\|independent} | `'self'` | Disclosure: self-review (same actor as the change) or independent reviewer. |
-
-**Exit codes:**
-
-- `0` success
-- `2` not a ratified tier-2 decision, or no code anchors
-- `3` no `.harness/`
-
 ## keepsail doc
 
 Check that derivable docs match their generators.
@@ -623,7 +576,7 @@ keepsail knowledge bite-test [OPTIONS] RECORD_ID
 
 ## keepsail knowledge check
 
-Record conformance (anchors, text locks, executable checks; up=block(2), down=warn, record error=3) and, with --change, that Change's delivery obligations.
+Record conformance (anchors, text locks, executable checks; up=block(2), down=warn, record error=3) and, with --change, that Change's delivery and reconcile obligations.
 
 ```
 keepsail knowledge check [OPTIONS]
@@ -634,7 +587,6 @@ keepsail knowledge check [OPTIONS]
 | `--change` | text | — | Also check this Change's knowledge delivery obligations. |
 | `--paths` | text (repeatable) | — | With --change: declared independent action paths (segment prefixes). |
 | `--changed` | flag | `False` | Only run checks whose anchored files moved. |
-| `--gate-reconcile` | flag | `False` | Merge-boundary teeth: exit 2 on any suspect/unreconciled tier-2 decision (default mode only warns). |
 
 **Exit codes:**
 
@@ -658,6 +610,29 @@ keepsail knowledge deliver [OPTIONS] CHANGE
 | `CHANGE` | text | *required* |  |
 | `--operation-id` | text | *required* |  |
 | `--expected-revision` | text | *required* |  |
+| `--scope` | text | — | Scope estimate the next `plan ready` will carry (same format as its --scope); replaces the stored scope for this delivery. |
+
+**Exit codes:**
+
+- `0` success (a retained reject conclusion does not grant authority)
+- `1` I/O or internal error
+- `2` malformed/unrecognized evidence, corrupt knowledge, or unmet obligation
+- `3` missing or invalid activated configuration
+- `4` trusted Git lookup failed
+- `5` concurrent revision or operation identity conflict
+
+## keepsail knowledge export
+
+Export the applicable constraints bound to the subject awaiting review (read-only).
+
+```
+keepsail knowledge export [OPTIONS] CHANGE
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `CHANGE` | text | *required* |  |
+| `--for` | {plan\|code} | *required* | The subject awaiting review whose constraints to export. |
 
 **Exit codes:**
 
@@ -750,6 +725,31 @@ keepsail knowledge recognize [OPTIONS] RECORD_IDS...
 
 - `0` success
 - `1` generic error
+
+## keepsail knowledge reconcile
+
+State in CHANGE's trace that tier-2 RECORD_ID still holds for the changed code.
+
+```
+keepsail knowledge reconcile [OPTIONS] CHANGE RECORD_ID
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `CHANGE` | text | *required* |  |
+| `RECORD_ID` | text | *required* |  |
+| `--reason` | text | *required* | Why the record still holds for the changed anchored code. |
+| `--operation-id` | text | — | Defaults to a new id. |
+| `--expected-revision` | text | — | Defaults to the Change's current knowledge revision. |
+
+**Exit codes:**
+
+- `0` success (a retained reject conclusion does not grant authority)
+- `1` I/O or internal error
+- `2` malformed/unrecognized evidence, corrupt knowledge, or unmet obligation
+- `3` missing or invalid activated configuration
+- `4` trusted Git lookup failed
+- `5` concurrent revision or operation identity conflict
 
 ## keepsail knowledge record
 

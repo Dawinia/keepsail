@@ -33,10 +33,6 @@ COMMAND_SPECS = {
         "keepsail.cli.change:change_group",
         "Declare / abandon / list lifecycle changes.",
     ),
-    "decision": CommandSpec(
-        "keepsail.cli.decision:decision_group",
-        "Author, ratify, and check decision records.",
-    ),
     "doc": CommandSpec(
         "keepsail.cli.doc:doc_group",
         "Check that derivable docs match their generators.",

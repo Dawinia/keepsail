@@ -1,22 +1,30 @@
 ---
 id: d-gate-governs-git-product
 status: ratified
-ratified_by: dawinialo@163.com
-ratified_at: '2026-07-29T13:14:27.000496Z'
-ratified_text_hash: sha256:5614ab4fe81201905d53b409478e0e56c63af05ff01b2d5c7b0b3a0ca8f7692b
-last_reconciled_by: agent:claude-code
-last_reconciled_at: '2026-12-01T12:11:37.539134Z'
-last_reconcile_kind: self
-last_reconcile_justification: pre_tool_use.py changes only the anchor keyword; the
-  hard-coded path allowances and their derivation are unchanged.
+ratified_by: keepsail-product-owner
+ratified_at: '2026-12-03T13:26:17.580753Z'
+ratified_text_hash: sha256:2788bc7a5ab8e875b13fe4175566319285cbfd1e5f843354c76880738ce7d418
 authority: constraint
 applies_to:
   global: true
+source:
+- legacy decision ratified by the owner 2026-07-29 (introduced in 6b3a26c)
+- re-review text updated in docs/plans/2026-12-03-knowledge-use.md (RECORDS)
 recognition:
-  decision: legacy-ratify
-  note: ratified before Git-resident knowledge records; pending owner batch review
-reconciled_anchors:
-  src/keepsail/gates/pre_tool_use.py: sha256:5c708aebc5088610378bcb8c5ce75614ce2205a4f85b77bb46888a3ca421c14f
+  decision: ratify
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-03T13:26:17.580753Z'
+  change_id: 2026-12-03-knowledge-use
+  fields_digest: sha256:37b0be918170ef9b875a307d6434b855316e4593c1575524601a62103085a7f4
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-03T13:26:17.580753Z'
+    statement: interactive confirmation 'recognize 9' of ratify for d-dangling-check
+      (text_hash), d-events-append-only (text_hash), d-fixed-transition-matrix (text_hash),
+      d-gate-governs-git-product (text_hash), d-keepsail-identity-resolution-order
+      (text_hash), d-keepsail-pitfall-is-proposed-decision (text_hash), d-keepsail-single-gate-policy
+      (text_hash), d-knowledge-records (text_hash), d-state-pure-fold (text_hash)
 ---
 The pre-tool-use gate governs files that will enter git as product; its allowances are hard-coded path whitelists, never derived from gitignore status.
 
@@ -60,6 +68,7 @@ file, and no added file can make the gate allow a path the whitelists do not nam
 any check written here would pass its bite-test for the wrong reason, i.e. be hollow.
 Re-review by reading the four literals whenever the gate paths change.
 
-Still holds -> `decision reconcile d-gate-governs-git-product`; broken ->
-`decision betray d-gate-governs-git-product` with a justification.
+Still holds -> `keepsail knowledge reconcile <change> d-gate-governs-git-product --reason ...` in the Change that
+modified the anchored code; broken -> do not reconcile: stop and ask the owner to revise or
+retire this record.
 ```

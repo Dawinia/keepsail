@@ -1,22 +1,30 @@
 ---
 id: d-state-pure-fold
 status: ratified
-ratified_by: dawinialo@163.com
-ratified_at: '2026-06-22T19:25:38.517675Z'
-ratified_text_hash: sha256:8a106295b2f00df8c9f657c22e02af8cf6b37cee29ee005e772647d62be48ed0
-last_reconciled_by: agent:claude-code
-last_reconciled_at: '2026-12-01T12:11:41.686701Z'
-last_reconcile_kind: self
-last_reconcile_justification: reducer.py changes only the anchor keyword; derive_state
-  remains a pure left fold.
+ratified_by: keepsail-product-owner
+ratified_at: '2026-12-03T13:26:17.580753Z'
+ratified_text_hash: sha256:a94517168c725fa881f76be5f408e2fb5e00d442a4ee3f185df880802df7ca30
 authority: constraint
 applies_to:
   global: true
+source:
+- legacy decision ratified by the owner 2026-06-22 (introduced in feb28a6)
+- re-review text updated in docs/plans/2026-12-03-knowledge-use.md (RECORDS)
 recognition:
-  decision: legacy-ratify
-  note: ratified before Git-resident knowledge records; pending owner batch review
-reconciled_anchors:
-  src/keepsail/core/reducer.py: sha256:ef290f09d1d6d9b5b3a62773f422000c66f79010771da1b45333c9c479c03250
+  decision: ratify
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-03T13:26:17.580753Z'
+  change_id: 2026-12-03-knowledge-use
+  fields_digest: sha256:4431509d1d0952b4056e061164a2efda859f476adc5c6f8d6e50f8c01e441122
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-03T13:26:17.580753Z'
+    statement: interactive confirmation 'recognize 9' of ratify for d-dangling-check
+      (text_hash), d-events-append-only (text_hash), d-fixed-transition-matrix (text_hash),
+      d-gate-governs-git-product (text_hash), d-keepsail-identity-resolution-order
+      (text_hash), d-keepsail-pitfall-is-proposed-decision (text_hash), d-keepsail-single-gate-policy
+      (text_hash), d-knowledge-records (text_hash), d-state-pure-fold (text_hash)
 ---
 State is a pure left-fold over the event log; never mutated in place.
 
@@ -26,8 +34,8 @@ returns a fresh state and never mutates its inputs or any module-level global in
 place (logging is permitted; referential transparency is about the returned value).
 On any change to reducer.py, re-review the anchored fold: confirm no in-place
 mutation of the accumulator or inputs was introduced and that it stays referentially
-transparent (same events -> same state). If it still holds, `decision reconcile
-d-state-pure-fold`. If purity was broken (in-place mutation or non-determinism
-introduced), do NOT reconcile -- `decision betray d-state-pure-fold` with a
-justification instead.
+transparent (same events -> same state). If it still holds, `keepsail knowledge reconcile <change>
+d-state-pure-fold --reason ...` in the Change that modified it. If purity was broken
+(in-place mutation or non-determinism introduced), do NOT reconcile -- stop and ask the
+owner to revise or retire this record.
 ```

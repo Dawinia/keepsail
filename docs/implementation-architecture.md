@@ -167,7 +167,8 @@ regen-diff > prose rationale*) and a **sedimentation** arm (feedforward: capturi
 decaying knowledge). keepsail builds the conformance arm; the sedimentation arm
 is a future subsystem, not yet implemented. The **checkability tiers** flow from
 this: tier-1 (runnable check → hard anchor, can block); tier-2 (acceptance criterion,
-independent re-review); tier-3 (no executable predicate). These tiers describe
+re-reviewed by each Change that modifies its anchored code — a `knowledge reconcile`
+statement in that Change's trace, required by the merge gate); tier-3 (no executable predicate). These tiers describe
 checkability. They do not lower an applicable constraint's authority: an unchecked
 constraint remains binding and its semantic assessment belongs to the recognized
 process. `knowledge check` prints the historical `hard:context` checkability ratio.
@@ -180,7 +181,10 @@ text and recognition, and each Change keeps its own trace (deliveries, statement
 challenges, observations, exemptions) in the local event log. Recognition is only by
 issuers the trusted policy names (`core/knowledge_records.py`); changing an effective
 constraint needs a person's authorization. A recognized change in the trusted base
-makes an in-flight Change's delivery stale, and it re-delivers and complies.
+makes an in-flight Change's delivery stale, and it re-delivers and complies. Delivery is
+due before `plan_ready` (under the plan's scope estimate), the recognized review packet
+carries `knowledge export` for the exact subject, and session start renders the applicable
+records.
 
 The shared predicate is in `core/knowledge.py` (a pure view over records, Change state
 and that Change's events); CLI, strict event emission and attestation use it. The merge

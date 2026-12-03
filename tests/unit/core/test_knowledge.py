@@ -174,6 +174,7 @@ class Workspace:
         root = self.root
         git(root, "switch", "-qc", f"candidate-{self.change}")
         self.cli("change", "start", self.change, "--framework", "plain")
+        self.deliver(scope="[plan.md, src/db]")
         self.cli(
             "plan",
             "ready",
@@ -233,7 +234,7 @@ class Workspace:
         arg = "--evidence" if command == "import" else "--record"
         return self.cli("knowledge", command, arg, str(self.write(payload)), code=code)["data"]
 
-    def deliver(self) -> dict:
+    def deliver(self, *, scope: str | None = None, code: int = 0) -> dict:
         self.counter += 1
         return self.cli(
             "knowledge",
@@ -243,7 +244,9 @@ class Workspace:
             f"delivery-{self.counter}",
             "--expected-revision",
             self.revision(),
-        )["data"]
+            *(["--scope", scope] if scope is not None else []),
+            code=code,
+        ).get("data", {})
 
     def recognize(self, v: dict, *, decision: str = "ratify") -> str:
         """The owner's recognition for this Change, written as the record file it produces."""
@@ -678,3 +681,20 @@ def test_independence_check_treats_a_parent_path_as_dependent(workspace):
     _challenge(w, digest, w.deliver()["delivery_id"], dependent_paths=["src/db"])
     with pytest.raises(KnowledgeError, match="unresolved dependent challenge"):
         check(w.root, "change-a", paths=["src"])
+
+
+def test_a_source_only_edit_keeps_the_delivery_current(workspace: Workspace):
+    """#168: source is not part of a supplied version's identity; the text is."""
+    from keepsail.core.knowledge import stale_detail
+
+    w = workspace
+    w.recognize(version())
+    w.deliver()
+    w.recognize({**version(), "source": ["owner: Use PostgreSQL", "later note"]})
+    inputs = read_inputs(w.root)
+    assert current_delivery(inputs.ledger, "change-a", report(w.root, "change-a", inputs=inputs))
+    w.recognize(version(body="持久化统一 PostgreSQL 16"))
+    inputs = read_inputs(w.root)
+    view = report(w.root, "change-a", inputs=inputs)
+    assert current_delivery(inputs.ledger, "change-a", view) is None
+    assert "changed: database-choice" in stale_detail(inputs.ledger, "change-a", view)

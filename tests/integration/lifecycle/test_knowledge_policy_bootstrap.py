@@ -173,6 +173,11 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
     assert load_policy(tmp_path) == policy()
     assert derive_state(log)["change-a"].effective_approval == original_plan
     w.cli("change", "start", "change-b", "--framework", "plain")
+    w.cli("plan", "ready", "change-b", "--plan", "plan.md", "--scope",
+          "[plan.md, .harness/knowledge-recognition.yaml]", "--commitment", "P1=test", code=2)
+    w.cli("knowledge", "deliver", "change-b", "--operation-id", "plan-time-delivery",
+          "--expected-revision", w.revision("change-b"), "--scope",
+          "[plan.md, .harness/knowledge-recognition.yaml]")
     w.plan("change-b")
     w.cli("implementation", "start", "change-b", code=2)
     w.cli("knowledge", "deliver", "change-b", "--operation-id", "empty-set-delivery",

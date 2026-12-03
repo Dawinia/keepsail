@@ -10,6 +10,7 @@ another Change's history or a past checkpoint.
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ from keepsail.core.events import (
     _event_from_object,
     effective_event_lines,
 )
+from keepsail.core.reconcile import RECONCILE_KIND, validate_reconcile_note
 from keepsail.core.scope_match import GitScopeError, covered_by_scope, file_text_at_commit
 
 PROTOCOL = "knowledge-trace-op/v1"
@@ -56,7 +58,8 @@ PREREQUISITES = frozenset(
         "merged",
     }
 )
-NOTE_KINDS = frozenset({"statement", "challenge", "acquisition", "context-acquisition", "emitted"})
+NOTE_KINDS = frozenset({"statement", "challenge", "acquisition", "context-acquisition", "emitted",
+                        "reconcile"})
 
 
 class KnowledgeError(ApprovalError):
@@ -387,6 +390,7 @@ def _empty() -> dict[str, Any]:
     return {
         "deliveries": {},
         "statements": [],
+        "reconciles": [],
         "observations": [],
         "context_observations": {},
         "challenges": {},
@@ -433,55 +437,65 @@ def _apply(ledger: dict[str, Any], event_type: str, request: dict[str, Any],
               "knowledge note needs a supported kind")
         assert isinstance(record, dict)
         kind = record["kind"]
-        delivery = ledger["deliveries"].get(record.get("delivery_id"))
-        _need(delivery is not None and delivery["change_id"] == change,
-              "record needs a delivery for this Change")
-        assert delivery is not None
-        supplied = {v["version_digest"]: v for v in delivery["constraints"] + delivery["guidance"]}
-        if kind == "context-acquisition":
-            validate_context_observation(record, policy, change, delivery)
-            identifier = record["observation_id"]
-            _need(identifier not in ledger["context_observations"],
-                  "context observation already recorded by another operation")
-            ledger["context_observations"][identifier] = deepcopy(record)
-        elif kind in {"statement", "challenge"}:
-            _need(record.get("version_digest") in supplied,
-                  "record names a version not supplied in that delivery")
-            _need(record.get("decision") in {"adopt", "reject", "challenge"}
-                  and _text(record.get("reason")), "statement needs decision and reason")
-            ledger["statements"].append({**record, "change_id": change})
-            if kind == "challenge" or record["decision"] == "challenge":
-                _need(_strings(record.get("dependent_paths"))
-                      or record.get("dependency") == "global", "challenge needs dependencies")
-                for path in record.get("dependent_paths", []):
-                    _path(path)
-                ledger["challenges"][op] = {**record, "change_id": change}
-        elif kind == "acquisition":
-            _need(record.get("producer") in policy.get("observation_issuers", []),
-                  "acquisition needs a recognized observer")
-            _need(record.get("schema_version") == ACQUISITION_OBSERVATION_SCHEMA
-                  and set(record) == {
-                "schema_version", "kind", "producer", "delivery_id", "version_digest",
-                "session_id", "entry_id", "returned_content_digest", "observation_id",
-            }, "acquisition has missing or unknown fields")
-            observed = ledger["context_observations"].get(record["observation_id"])
-            _need(observed is not None, "acquisition lacks its context observation")
-            assert observed is not None
-            _need(all(record[k] == observed[k] for k in (
-                "producer", "delivery_id", "session_id", "entry_id",
-            )) and observed["change_id"] == change,
-                  "acquisition observation belongs to another object")
-            _need({"version_digest": record["version_digest"],
-                   "returned_content_digest": record["returned_content_digest"]}
-                  in observed["versions"], "acquisition version is not observed")
-            version = supplied.get(record["version_digest"])
-            _need(version is not None and record["returned_content_digest"]
-                  == sha256(version["body"].encode("utf-8")).hexdigest(),
-                  "acquisition content digest does not match supplied text")
-            ledger["observations"].append({**record, "change_id": change})
+        if kind == RECONCILE_KIND:
+            try:
+                validate_reconcile_note(record)
+            except ValueError as exc:
+                raise KnowledgeError(str(exc)) from exc
+            # Not tied to a delivery: a tier-2 record needs re-review when its anchored
+            # code changes, whether or not it is in this Change's applicable set.
+            ledger["reconciles"].append({**record, "change_id": change})
         else:
-            ledger["statements"].append({**record, "change_id": change,
-                                         "category": "self-reported-output"})
+            delivery = ledger["deliveries"].get(record.get("delivery_id"))
+            _need(delivery is not None and delivery["change_id"] == change,
+                  "record needs a delivery for this Change")
+            assert delivery is not None
+            supplied = {v["version_digest"]: v
+                        for v in delivery["constraints"] + delivery["guidance"]}
+            if kind == "context-acquisition":
+                validate_context_observation(record, policy, change, delivery)
+                identifier = record["observation_id"]
+                _need(identifier not in ledger["context_observations"],
+                      "context observation already recorded by another operation")
+                ledger["context_observations"][identifier] = deepcopy(record)
+            elif kind in {"statement", "challenge"}:
+                _need(record.get("version_digest") in supplied,
+                      "record names a version not supplied in that delivery")
+                _need(record.get("decision") in {"adopt", "reject", "challenge"}
+                      and _text(record.get("reason")), "statement needs decision and reason")
+                ledger["statements"].append({**record, "change_id": change})
+                if kind == "challenge" or record["decision"] == "challenge":
+                    _need(_strings(record.get("dependent_paths"))
+                          or record.get("dependency") == "global", "challenge needs dependencies")
+                    for path in record.get("dependent_paths", []):
+                        _path(path)
+                    ledger["challenges"][op] = {**record, "change_id": change}
+            elif kind == "acquisition":
+                _need(record.get("producer") in policy.get("observation_issuers", []),
+                      "acquisition needs a recognized observer")
+                _need(record.get("schema_version") == ACQUISITION_OBSERVATION_SCHEMA
+                      and set(record) == {
+                    "schema_version", "kind", "producer", "delivery_id", "version_digest",
+                    "session_id", "entry_id", "returned_content_digest", "observation_id",
+                }, "acquisition has missing or unknown fields")
+                observed = ledger["context_observations"].get(record["observation_id"])
+                _need(observed is not None, "acquisition lacks its context observation")
+                assert observed is not None
+                _need(all(record[k] == observed[k] for k in (
+                    "producer", "delivery_id", "session_id", "entry_id",
+                )) and observed["change_id"] == change,
+                      "acquisition observation belongs to another object")
+                _need({"version_digest": record["version_digest"],
+                       "returned_content_digest": record["returned_content_digest"]}
+                      in observed["versions"], "acquisition version is not observed")
+                version = supplied.get(record["version_digest"])
+                _need(version is not None and record["returned_content_digest"]
+                      == sha256(version["body"].encode("utf-8")).hexdigest(),
+                      "acquisition content digest does not match supplied text")
+                ledger["observations"].append({**record, "change_id": change})
+            else:
+                ledger["statements"].append({**record, "change_id": change,
+                                             "category": "self-reported-output"})
         result = {"record_id": op, "kind": kind, "recorded": True}
     elif event_type == CONCLUSION_EVENT:
         evidence = _evidence(request.get("evidence"), policy)
@@ -563,9 +577,18 @@ def load_ledger(path: Path, policy: dict[str, Any] | None, *,
 
 # --- The view of one Change -----------------------------------------------------------
 
-def _context(state: Any, extra_paths: list[str] | None = None) -> dict[str, Any]:
-    scope = state.scope.get("files", [])
-    paths = set(scope if isinstance(scope, list) else [])
+def _context(state: Any, extra_paths: list[str] | None = None,
+             scope: list[str] | None = None) -> dict[str, Any]:
+    """The path context of one Change.
+
+    A given scope replaces the recorded scope estimate (it does not add to it): plan
+    time evaluates the state after the plan_ready being prepared, whose scope replaces
+    the stored one. extra_paths still adds.
+    """
+    if scope is None:
+        recorded = state.scope.get("files", [])
+        scope = recorded if isinstance(recorded, list) else []
+    paths = set(scope)
     for row in state.coverage_manifest:
         paths.add(row["path"])
     if state.current_code_subject:
@@ -665,6 +688,7 @@ def _view(ledger: dict[str, Any], policy: dict[str, Any], change: str,
         "acquisition_coverage": acquisitions,
         "blocking_reasons": blockers,
         "statements": [s for s in ledger["statements"] if s["change_id"] == change],
+        "reconciles": [r for r in ledger["reconciles"] if r["change_id"] == change],
         "observations": [s for s in ledger["observations"] if s["change_id"] == change],
         "context_observations": [s for s in ledger["context_observations"].values()
                                  if s["change_id"] == change],
@@ -675,16 +699,31 @@ def _view(ledger: dict[str, Any], policy: dict[str, Any], change: str,
     }
 
 
-def current_delivery(ledger: dict[str, Any], change: str, view: dict[str, Any]) -> str | None:
-    """The id of this Change's latest delivery when it equals the current view."""
+def _identity(entries: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """What makes a supplied record the same version: its id and authority digest
+    (authority fields plus text hash). The source and recognition details are retained
+    in the delivery for the trace but do not make it a different version (#168)."""
+    return sorted((v["knowledge_id"], v["version_digest"]) for v in entries)
+
+
+def delivery_is_current(delivery: dict[str, Any], view: dict[str, Any]) -> bool:
+    return bool(delivery["basis_digest"] == view["basis_digest"]
+                and _identity(delivery["constraints"]) == _identity(view["constraints"])
+                and _identity(delivery["guidance"]) == _identity(view["guidance"]))
+
+
+def latest_delivery(ledger: dict[str, Any], change: str) -> tuple[str, dict[str, Any]] | None:
     latest = [(did, d) for did, d in ledger["deliveries"].items() if d["change_id"] == change]
-    if not latest:
+    return (str(latest[-1][0]), latest[-1][1]) if latest else None
+
+
+def current_delivery(ledger: dict[str, Any], change: str, view: dict[str, Any]) -> str | None:
+    """The id of this Change's latest delivery when it is the same set as the current view."""
+    latest = latest_delivery(ledger, change)
+    if latest is None:
         return None
-    did, d = latest[-1]
-    if (d["basis_digest"] == view["basis_digest"] and d["constraints"] == view["constraints"]
-            and d["guidance"] == view["guidance"]):
-        return str(did)
-    return None
+    did, d = latest
+    return did if delivery_is_current(d, view) else None
 
 
 def stale_detail(ledger: dict[str, Any], change: str, view: dict[str, Any]) -> str:
@@ -768,7 +807,7 @@ def _versions(root: Path, inputs: KnowledgeInputs, change: str) -> list[dict[str
 
 
 def report(root: Path, change: str, *, events_file: Path | None = None,
-           extra_paths: list[str] | None = None,
+           extra_paths: list[str] | None = None, scope: list[str] | None = None,
            inputs: KnowledgeInputs | None = None) -> dict[str, Any]:
     replay = inputs or read_inputs(root, events_file=events_file)
     policy, candidate = replay.policy, replay.candidate
@@ -781,7 +820,7 @@ def report(root: Path, change: str, *, events_file: Path | None = None,
     state = replay.states.get(change)
     _need(state is not None, "unknown Change")
     assert state is not None
-    view = _view(replay.ledger, policy, change, _context(state, extra_paths),
+    view = _view(replay.ledger, policy, change, _context(state, extra_paths, scope),
                  _versions(root, replay, change))
     view["revision"] = change_revision(replay.ledger, change)
     view["effective_approval"] = state.effective_approval
@@ -815,7 +854,9 @@ def prepare(
     state = inputs.states.get(str(normalized.get("change_id")))
     _need(state is not None, "unknown governing Change")
     if event_type == SUPPLY_EVENT:
-        view = report(root, normalized["change_id"], inputs=inputs)
+        scope = normalized.get("scope")
+        _need(scope is None or _strings(scope), "delivery scope must be a list of paths")
+        view = report(root, normalized["change_id"], inputs=inputs, scope=scope)
         expected = {k: view[k] for k in ("change_id", "constraints", "guidance", "basis_digest",
                                          "evaluated", "context", "exemptions")}
         _need(normalized.get("delivery") == expected,
@@ -842,17 +883,52 @@ def validate_event(events_file: Path, event: Event, *,
         payload, replay = prepare(root, event.type, request, events_file=events_file,
                                   snapshot=snapshot)
         _need(not replay and payload == event.payload, "duplicate or corrupted knowledge event")
-    elif event.type in PREREQUISITES and event.type != "plan_ready":
+    elif event.type in PREREQUISITES:
         held = (inputs_factory() if inputs_factory is not None else
                 read_inputs(root, events_file=events_file, snapshot=snapshot))
-        view = report(root, event.change_id, inputs=held)
+        scope = plan_ready_scope(event)
+        view = report(root, event.change_id, inputs=held, scope=scope)
         if view["coverage"] == "not_recorded":
             return
         _need(not view["blocking_reasons"], "; ".join(view["blocking_reasons"]))
+        hint = " --scope <the plan's scope>" if event.type == "plan_ready" else ""
         _need(current_delivery(held.ledger, event.change_id, view) is not None,
               "current knowledge requires an exact retained delivery ("
               + stale_detail(held.ledger, event.change_id, view) + "); run "
-              f"`keepsail knowledge deliver {event.change_id}` with a new --operation-id")
+              f"`keepsail knowledge deliver {event.change_id}{hint}` with a new --operation-id")
+        if event.type == "implementation_complete":
+            reconcile = reconcile_blockers(root, held.ledger, event.change_id)
+            _need(not reconcile, "; ".join(reconcile))
+        if event.type == "plan_ready":
+            subject = event.payload.get("plan_subject")
+            if isinstance(subject, dict):
+                basis = subject.get("knowledge_basis") or {}
+                _need(basis.get("digest") == view["basis_digest"],
+                      "the plan subject was not made under the current knowledge delivery")
+
+
+def reconcile_blockers(root: Path, ledger: dict[str, Any], change: str) -> list[str]:
+    """This Change's missing or stale reconcile statements, against the trusted base."""
+    from keepsail.core.reconcile import workspace_problems
+
+    notes = [r for r in ledger["reconciles"] if r["change_id"] == change]
+    try:
+        return [p.message().replace("<change>", change) for p in workspace_problems(root, notes)]
+    except (ApprovalError, GitScopeError, ValueError, OSError,
+            subprocess.CalledProcessError) as exc:
+        return [f"reconcile obligations cannot be computed: {exc}"]
+
+
+def plan_ready_scope(event: Event) -> list[str] | None:
+    """The scope a plan_ready leaves in effect: its own when it carries one (replacing
+    the stored estimate), else None (the stored estimate stays)."""
+    if event.type != "plan_ready":
+        return None
+    scope = (event.payload or {}).get("scope")
+    if not isinstance(scope, dict):
+        return None
+    files = scope.get("files")
+    return [f for f in files if isinstance(f, str)] if isinstance(files, list) else []
 
 
 def check(root: Path, change: str, *, paths: list[str] | None = None,
@@ -871,11 +947,102 @@ def check(root: Path, change: str, *, paths: list[str] | None = None,
         view["blocking_reasons"] = [f"unresolved dependent challenge: {c}" for c in relevant]
         if unknown:
             view["blocking_reasons"].append("unknown applicability cannot establish independence")
-    elif current_delivery(replay.ledger, change, view) is None:
-        view["blocking_reasons"].append("current constraints require an exact retained delivery")
-        view["stale"] = stale_detail(replay.ledger, change, view)
+    else:
+        if current_delivery(replay.ledger, change, view) is None:
+            view["blocking_reasons"].append(
+                "current constraints require an exact retained delivery")
+            view["stale"] = stale_detail(replay.ledger, change, view)
+        view["blocking_reasons"].extend(reconcile_blockers(root, replay.ledger, change))
     if view["blocking_reasons"]:
         error = KnowledgeError("; ".join(view["blocking_reasons"]))
         error.data = view
         raise error
     return view
+
+
+# --- Export for a reviewer ------------------------------------------------------------
+
+EXPORT_SCHEMA = "knowledge-export/v1"
+EXPORT_KINDS = ("plan", "code")
+
+
+def export_for_review(root: Path, change: str, kind: str, *,
+                      inputs: KnowledgeInputs | None = None) -> dict[str, Any]:
+    """The applicable constraints bound to the subject now awaiting review.
+
+    Only valid while that exact subject awaits its review conclusion: the basis embeds
+    the effective approval, so after a conclusion the subject's basis and a current
+    delivery can no longer agree. Read-only; writes nothing.
+    """
+    from keepsail.core.decisions import compute_body_hash
+
+    _need(kind in EXPORT_KINDS, "export is for a plan or a code subject")
+    replay = inputs or read_inputs(root)
+    if replay.policy is None:
+        raise KnowledgeError("no owner-activated knowledge policy: no delivery obligation, "
+                             "nothing to export", exit_code=3)
+    state = replay.states.get(change)
+    _need(state is not None, "unknown Change")
+    assert state is not None
+    concluded = {e.get("subject_id") for e in state.evidence_references}
+    if kind == "plan":
+        pending = state.pending_revision or {}
+        _need(pending.get("status") == "pending",
+              "no plan subject awaits review (it has a conclusion or none was submitted); "
+              "the export is not used after a conclusion")
+        subject = pending["subject"]
+    else:
+        _need(state.current_state == "AWAITING_CODE_REVIEW"
+              and state.current_code_subject is not None,
+              "no code subject awaits review; run `keepsail done` first")
+        subject = state.current_code_subject
+    subject_id = subject["subject_id"]
+    _need(subject_id not in concluded,
+          f"{subject_id} already has a review conclusion; the export is not used after it")
+    view = report(root, change, inputs=replay)
+    _need(not view["blocking_reasons"], "; ".join(view["blocking_reasons"]))
+    latest = latest_delivery(replay.ledger, change)
+    _need(latest is not None and delivery_is_current(latest[1], view),
+          "the latest delivery is not current ("
+          + stale_detail(replay.ledger, change, view)
+          + f"); run `keepsail knowledge deliver {change}` and refresh the subject")
+    assert latest is not None
+    delivery_id, delivery = latest
+    basis = (subject.get("knowledge_basis") or {}).get("digest")
+    _need(basis == delivery["basis_digest"],
+          f"{subject_id} was not made under the current delivery; refresh the subject "
+          + ("(`keepsail plan ready`)" if kind == "plan" else "(`keepsail done`)"))
+
+    def entry(v: dict[str, Any]) -> dict[str, Any]:
+        return {"knowledge_id": v["knowledge_id"], "version_digest": v["version_digest"],
+                "authority": v["authority"], "applies_to": deepcopy(v["applies_to"]),
+                "text_hash": compute_body_hash(v["body"]), "body": v["body"]}
+
+    return {"schema_version": EXPORT_SCHEMA, "change_id": change, "kind": kind,
+            "subject_id": subject_id, "basis_digest": delivery["basis_digest"],
+            "delivery_id": delivery_id,
+            "constraints": [entry(v) for v in delivery["constraints"]],
+            "guidance": [entry(v) for v in delivery["guidance"]]}
+
+
+def global_versions(root: Path) -> list[dict[str, Any]]:
+    """The ratified global records in effect for work not bound to any Change."""
+    return [v for v in current_versions(root, "") if v["applies_to"].get("global") is True]
+
+
+def render_knowledge(view: dict[str, Any], *, heading: str) -> str:
+    """Readable form of applicable records for an agent's session start."""
+    lines = [f"## {heading}", ""]
+    for label, key in (("constraint", "constraints"), ("guidance", "guidance")):
+        for v in view.get(key, []):
+            lines += [f"### {v['knowledge_id']} ({label})", "", v["body"].strip(), ""]
+    if len(lines) == 2:
+        lines += ["No ratified record applies.", ""]
+    blockers = view.get("blocking_reasons") or []
+    if blockers:
+        lines += ["Blocking:"] + [f"- {b}" for b in blockers] + [""]
+    if view.get("change_id"):
+        lines.append("Delivery and trace: `keepsail knowledge show --change "
+                     f"{view['change_id']}`; deliver with `keepsail knowledge deliver "
+                     f"{view['change_id']}`.")
+    return "\n".join(lines).rstrip() + "\n"

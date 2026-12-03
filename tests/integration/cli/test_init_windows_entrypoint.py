@@ -75,7 +75,6 @@ def test_root_lazy_init_rejects_posix_and_unrelated_eager_imports(tmp_path: Path
             "keepsail.cli.adapter",
             "keepsail.cli.attest",
             "keepsail.cli.change",
-            "keepsail.cli.decision",
             "keepsail.cli.doc",
             "keepsail.cli.done",
             "keepsail.cli.event",

@@ -39,6 +39,13 @@ class Counterexample:
     content: str
 
 
+LEGACY_RECONCILE_FIELDS = (
+    "reconciled_anchors", "last_reconciled_by", "last_reconciled_at", "last_reconcile_kind",
+    "last_reconcile_justification", "last_betrayed_by", "last_betrayed_at",
+    "last_betray_justification",
+)
+
+
 @dataclass
 class Decision:
     id: str
@@ -54,14 +61,9 @@ class Decision:
     counterexample: Counterexample | None = None
     acceptance: str | None = None
     authoring_time: bool = False
-    reconciled_anchors: dict[str, str] | None = None
-    last_reconciled_by: str | None = None
-    last_reconciled_at: str | None = None
-    last_reconcile_kind: str | None = None
-    last_reconcile_justification: str | None = None
-    last_betrayed_by: str | None = None
-    last_betrayed_at: str | None = None
-    last_betray_justification: str | None = None
+    # Retired reconcile stamps present in the file (read and ignored, never written):
+    # reconcile is now a statement in a Change's trace (core/reconcile.py).
+    legacy_fields: tuple[str, ...] = ()
     authority: Authority | None = None
     applies_to: dict[str, object] | None = None
     source: list[object] | None = None
@@ -273,9 +275,7 @@ def parse_decision_text(text: str, stem: str) -> Decision:
         authority = authority or "constraint"
         applies_to = applies_to or {"global": True}
         recognition = recognition or {"decision": LEGACY_RECOGNITION}
-    raw_anchors = data.get("reconciled_anchors")
-    if raw_anchors is not None and not isinstance(raw_anchors, dict):
-        raise ValueError("reconciled_anchors must be a mapping of file -> fingerprint")
+    legacy = tuple(k for k in LEGACY_RECONCILE_FIELDS if k in data)
     return Decision(
         id=did,
         status=status,
@@ -293,14 +293,7 @@ def parse_decision_text(text: str, stem: str) -> Decision:
         # interactive loop (a safety control). A quoted `"false"`/`"0"` string would be
         # truthy under bool(); `is True` refuses those (they are authoring-loop OFF).
         authoring_time=(data.get("authoring_time") is True),
-        reconciled_anchors=raw_anchors,
-        last_reconciled_by=data.get("last_reconciled_by"),
-        last_reconciled_at=data.get("last_reconciled_at"),
-        last_reconcile_kind=data.get("last_reconcile_kind"),
-        last_reconcile_justification=data.get("last_reconcile_justification"),
-        last_betrayed_by=data.get("last_betrayed_by"),
-        last_betrayed_at=data.get("last_betrayed_at"),
-        last_betray_justification=data.get("last_betray_justification"),
+        legacy_fields=legacy,
         authority=authority,
         applies_to=applies_to,
         source=source,
@@ -363,10 +356,7 @@ def load_decisions(workspace_root: Path) -> tuple[list[Decision], list[RecordErr
 def serialize_decision(decision: Decision) -> str:
     fm: dict[str, object] = {"id": decision.id, "status": decision.status}
     for key in ("ratified_by", "ratified_at", "supersedes", "superseded_by",
-                "ratified_text_hash", "last_reconciled_by", "last_reconciled_at",
-                "last_reconcile_kind", "last_reconcile_justification",
-                "last_betrayed_by", "last_betrayed_at",
-                "last_betray_justification"):
+                "ratified_text_hash"):
         val = getattr(decision, key)
         if val:
             fm[key] = val
@@ -374,8 +364,6 @@ def serialize_decision(decision: Decision) -> str:
         val = getattr(decision, key)
         if val is not None:
             fm[key] = val
-    if decision.reconciled_anchors:
-        fm["reconciled_anchors"] = dict(decision.reconciled_anchors)
     if decision.authoring_time:
         fm["authoring_time"] = True
     fm_text = yaml.safe_dump(fm, sort_keys=False).strip()

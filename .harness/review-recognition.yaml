@@ -11,11 +11,16 @@
 # (`codex-exec-review`, model gpt-6.1-terra, reasoning effort high) in place of
 # `dsh-subagent-review`, because the Codex CLI reaches its backend again. The owner
 # made this decision in the delivery task for change 2026-12-02-codex-review-recognition.
+#
+# 2026-12-03: the owner required that each review packet carry the applicable
+# knowledge constraints bound to the exact subject (`keepsail knowledge export`), which
+# the reviewer checks in addition to its own judgment (codex-exec-review/v2). The owner
+# made this decision in the delivery task for change 2026-12-03-knowledge-use.
 version: review-recognition/v1
 enabled: true
 process:
   id: codex-exec-review
-  version: codex-exec-review/v1
+  version: codex-exec-review/v2
   kinds:
     - plan
     - code
@@ -33,6 +38,11 @@ process:
       reasoning_effort: high
       sandbox: read-only
     subject: exact-frozen-plan-or-code-subject
+    knowledge:
+      packet: knowledge-export-for-the-exact-subject
+      reviewer_use: check-against-each-constraint-in-addition-to-own-judgment
+      not_an_upper_bound: true
+      inapplicable_or_outdated_constraint: state-explicitly
     retention:
       object_identifier: required
       original_evidence: required
@@ -48,13 +58,13 @@ process:
       blocking_finding: fix-and-re-review
       per_review_confirmation: not_required
     owner_recognition:
-      id: owner-recognition-2026-12-02-codex-exec
+      id: owner-recognition-2026-12-03-knowledge-packet
       source: owner-authorization-in-current-delivery-task
-      recorded_on: "2026-12-02"
+      recorded_on: "2026-12-03"
       decision: recognize
       scope:
         - plan-review
         - code-review
       historical_effect: no-retroactive-change-to-prior-skips
       scope_boundary: no-expansion-beyond-this-process
-  policy_digest: 877023bf76001c1d6c59a96adbee0c644125103e3979e408c7162e617f7cedff
+  policy_digest: d1bd7a0c00ff157b9a03224e17e55209ed57541e3a408368d728c52ce23bdc81
