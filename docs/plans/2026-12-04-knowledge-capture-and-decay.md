@@ -9,6 +9,18 @@ stage: plan
 `docs/plans/2026-12-01-git-resident-knowledge.md` 的 owner 决定 5（"C4 的沉淀入口纳入（第 3 个 Change）"）与"不做"一节
 （"候选的捕获入口、腐烂信号与队列、`revisit_when`（第 3 个 Change）"）。
 
+## 修订说明（修订 2）
+
+第 2 轮计划审查（证据 `codex-plan-a2cd1d74a684-ba36173-20261204`）拒绝了修订 1，2 个阻塞问题经核对属实：
+
+1. **认可没有绑定到具体事实。**"记录带有本 Change 的新认可"会让一次较早的认可关闭之后才提出的 doubt、challenge 或豁免。
+   改为：`knowledge recognize` 在本 Change 的追溯中追加一条 `close-signals` note，逐项写明它关闭的事实与信号文件；
+   只有排在该事实之后的 `close-signals` 才能关闭它。
+2. **收尾声明没有记下它覆盖了哪些事实。**新事实若立刻带着信号文件出现，旧声明仍被判为当前的。改为：close-out note 写明它
+   覆盖的事实 id；之后出现任何新事实（候选、challenge、豁免、doubt）都使它过期，与是否已有信号文件无关。
+
+非阻塞项：doubt 信号的 `ref` 统一为它的 operation id；CARRY 与闸门的措辞改为"有信号文件，或被记录在案的认可关闭"。
+
 ## 修订说明（修订 1）
 
 第 1 轮计划审查（`codex-exec-review/v2`，证据 `codex-plan-b221f8cfd584-3f7336a-20261204`）拒绝了上一版，2 个阻塞问题经核对属实：
@@ -68,16 +80,19 @@ stage: plan
   1. 计算本 Change 的候选：工作树中 status 为 `proposed`、在可信基线中不存在的记录；
   2. 计算本 Change 追溯中需要处置的事实：未解决的 challenge（任何权威）、owner 授权的豁免、doubt note；对还没有处置的，
      写出信号文件（见 SIGNALS）；
-  3. 在追溯中追加一条 `knowledge_noted`，kind `close-out`：`candidates`（id 列表）、`signals`（信号文件路径列表）、
-     `none_reason`（候选为空时必填，非空时不允许）；
+  3. 在追溯中追加一条 `knowledge_noted`，kind `close-out`：`candidates`（id 列表）、`facts`（它覆盖的全部事实 id：
+     challenge 与 doubt 的 operation id、豁免的 evidence id）、`signals`（信号文件路径列表）、`none_reason`（候选为空时必填，
+     非空时不允许）；
   4. 输出本 Change 的 challenge、豁免、带理由的 reject，以及提示：owner 的裁定、评审中的原则性意见、踩到的产品层面的坑，
      如果是会约束以后产品工作的原则，用 `knowledge new` 提出；协作习惯不写成记录。
-- **已处置**：一个事实（未解决的 challenge、豁免、doubt note）已处置，当且仅当 (a) 存在 `ref` 与它对应的信号文件，或
-  (b) 它指向的记录在 head 带有本 Change 的新认可（`recognition.change_id` 为本 Change，且认可与可信基线中的不同）。
-  (b) 让 owner 在同一 Change 中处理记录（重新 ratify、改写、取代、退役、reject）即可关闭对应信号，不再被要求重新写出；
+- **事实与顺序**：本 Change 的事实是追溯中的未解决 challenge（任何权威）、owner 授权的豁免与 doubt note，各有 id，并在本 Change
+  的追溯中有先后顺序（追溯是追加的）。
+- **已处置**：一个事实已处置，当且仅当 (a) 存在 `ref` 等于其 id 的信号文件，或 (b) 追溯中**排在它之后**的某条 `close-signals`
+  note（见 RECOGNIZE）列出了它，且该 note 指向的记录在 head 带有本 Change 的新认可。较早的认可不能关闭较晚的事实。
   challenge 是否阻塞仍只按 uphold 与版本是否适用判定，与此无关。
-- 收尾声明是"当前的"，当且仅当：最新一条 close-out 的 `candidates` 等于上面第 1 步的集合，且第 2 步的每一个事实都已处置。
-  之后再提候选、再记 challenge、豁免或 doubt，声明就过期，重跑即可。
+- **当前的收尾声明**：最新一条 close-out 的 `candidates` 等于上面第 1 步的集合，`facts` 等于此刻本 Change 的全部事实 id，
+  且每个事实都已处置。close-out 之后出现的任何新事实或新候选都使它过期（不论是否已有信号文件），重跑即可；
+  `close-signals` note 不是事实，不使它过期。
 - `implementation_complete`（`done`）、`knowledge check --change` 在启用知识策略时要求当前的收尾声明；合并闸门对 head
   提交同样判定（见 GATE-CHANGE）。未启用策略时不要求。
 - `knowledge new` 增加 `--change`（默认活动 Change）并写入 `proposed: {change, at}`；`source` 照旧必填。
@@ -87,7 +102,7 @@ stage: plan
 - 位置：`<records_dir>/signals/<record-id>.<8 位十六进制>.md`。记录加载只读记录目录的直接子文件，子目录不会被当作记录。
 - 格式：YAML frontmatter + 正文（理由）：`schema_version: knowledge-signal/v1`、`record`、`kind`
   （`challenge` | `exemption` | `doubt`）、`change`、`raised_at`、`text_hash`（被质疑时的正文哈希）、`authority`、`ref`
-  （challenge 的 operation id、豁免的 evidence id；doubt 为空）。文件名中的十六进制取自除文件名外内容的摘要。
+  （challenge 与 doubt 的 operation id、豁免的 evidence id）。文件名中的十六进制取自除文件名外内容的摘要。
 - 新命令 `keepsail knowledge signal <record-id> --change <c> --operation-id <id> --expected-revision <rev> --reason "..."`：
   对任意 ratified 记录，先在追溯中追加 `knowledge_noted`（kind `doubt`：记录 id、当时的正文哈希、理由），再写出 `doubt`
   信号文件（`ref` 为该 operation id）。不影响本 Change 的工作。reconcile 时判断记录不再成立，改为"写 doubt 信号并停下来问 owner"（reconcile 义务照旧）。
@@ -115,8 +130,11 @@ stage: plan
 - `knowledge recognize <id>...` 的任何决定（ratify、supersede、retire、reject）在同一动作中删除这些记录的信号文件，
   并在输出中列出被关闭的信号。owner 复核后认为记录照旧成立：对它重新 ratify（不改字段），即关闭信号并更新认可时间；
   `--revisit-after` 可同时改下次复核日期。
-- 关闭只是删除文件。已进入可信基线的信号，内容留在 Git 历史中；同一 Change 中建立又关闭的信号，事实留在该 Change 的追溯
-  （attestation）中，闸门按"已处置"（b）认可它的关闭。
+- 同一动作在 `--change` 指定的 Change 的追溯中追加一条 `knowledge_noted`（kind `close-signals`）：被决定的记录 id、关闭的事实 id
+  （本 Change 中提出的）与删除的信号文件路径（含可信基线中已有的）。命令自己生成 operation id 并按当时的 revision 追加，
+  owner 不需要额外参数。
+- 关闭只是删除文件。已进入可信基线的信号，内容留在 Git 历史中；同一 Change 中建立又关闭的信号，事实和关闭都留在该 Change
+  的追溯（attestation）中。
 
 ### ISSUE-167 guidance 的 challenge
 
@@ -127,7 +145,8 @@ stage: plan
 
 ### CARRY 未解决事项跨过合并
 
-由 CAPTURE 与 GATE-CHANGE 合起来保证：合并时仍未解决的 challenge（任何权威）与豁免，在 head 提交中都有信号文件。
+由 CAPTURE 与 GATE-CHANGE 合起来保证：合并时本 Change 的每个事实（未解决的 challenge、豁免、doubt），要么在 head 提交中有
+信号文件，要么被排在它之后、记录在案的认可（`close-signals`）关闭。
 
 ### GATE-CHANGE 闸门改动声明
 
@@ -135,11 +154,12 @@ stage: plan
 先例在此逐项声明，由 owner 2026-12-04 的确认和认可的计划审查放行：
 
 1. `attest-verify` 的知识部分（`_knowledge_attestation`）新增：启用策略时，本 Change 追溯中最新的 close-out 按 head 提交
-   判定是当前的（候选集合按 base 与 head 的记录计算；信号文件与"已处置"（b）的认可都读 head 提交）；否则拒绝。
-2. 同一处新增：base 中存在、head 中被删除的信号文件，必须对应 head 中该记录带有本 Change 的新认可（`recognition.change_id`
-   为本 Change，且认可与 base 不同）；否则拒绝。head 中的信号文件必须可解析且 `record` 在 head 中存在。
-3. 视图的 challenge 判定按 ISSUE-167 改变：guidance 的未解决 challenge 不阻塞，但须有信号文件（第 1 条）。
-4. 新的 note kind `close-out`、`doubt` 只是 `knowledge_noted` 的 kind，随事件进入 attestation 快照；attestation 格式版本不变。
+   判定是当前的（候选集合按 base 与 head 的记录计算；信号文件与 `close-signals` 所需的认可都读 head 提交，事实顺序取自追溯）；
+   否则拒绝。
+2. 同一处新增：base 中存在、head 中被删除的信号文件，必须出现在本 Change 某条 `close-signals` note 中，且该 note 的记录在 head
+   带有本 Change 的新认可（`recognition.change_id` 为本 Change，且认可与 base 不同）；否则拒绝。head 中的信号文件必须可解析且 `record` 在 head 中存在。
+3. 视图的 challenge 判定按 ISSUE-167 改变：guidance 的未解决 challenge 不阻塞，但须已处置（第 1 条）。
+4. 新的 note kind `close-out`、`doubt`、`close-signals` 只是 `knowledge_noted` 的 kind，随事件进入 attestation 快照；attestation 格式版本不变。
 
 ## 与适用记录的关系
 
@@ -200,8 +220,12 @@ plan 阶段交付（`knowledge deliver --scope`，见评审包中的 `knowledge-
 8. 删除信号文件而该记录没有本 Change 的新认可：闸门拒绝；`knowledge recognize` 同一动作删除信号并更新认可：闸门放行。
 8a. 认可与收尾的先后（challenge 与豁免各一遍）：close-out 之后 owner 对该记录重新 ratify（删除信号）：声明仍是当前的，
    `done` 与闸门通过；先重新 ratify 再 close-out：不再写出信号，声明是当前的。
-8b. `knowledge signal` 写出 doubt 后删除文件、没有认可：close-out 重新写出它，旧声明过期；闸门对缺少文件且无认可的 doubt
-   拒绝；有本 Change 的新认可时放行。
+8b. `knowledge signal` 写出 doubt 后删除文件、没有认可：close-out 重新写出它；闸门对缺少文件且未被关闭的 doubt 拒绝；
+   之后 owner 认可该记录（`close-signals` 列出它）时放行。
+8c. 先认可记录 K，再对 K 提出新的 doubt、guidance challenge、豁免（各一遍），再删除其信号文件：本地与闸门都判为未处置
+   （较早的认可不能关闭较晚的事实）。
+8d. close-out 之后再 `knowledge signal`（立刻有信号文件）、再记豁免：旧声明过期，`done` 与闸门拒绝；重跑 close-out 后通过。
+   close-out 之后 owner 认可并关闭已覆盖的事实：声明仍是当前的。
 9. `knowledge queue`：候选、按记录分组的信号、到期复核三类都列出；会话开始摘要行的数字与之一致，全为 0 时不输出。
 10. `revisit`、`proposed` 改动不使交付过期，不需要认可；`revisit.after` 未到期不进入队列。
 11. 未启用知识策略：不要求收尾声明，队列命令仍可只读使用。
