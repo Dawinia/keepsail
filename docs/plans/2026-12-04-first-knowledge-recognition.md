@@ -9,6 +9,13 @@ stage: plan
 加入 owner 的原则），排在第 2 个 Change（`2026-12-03-knowledge-use`，PR #173）之后，因为评审包和会话开始的输出要到那时才带上适用记录。
 下一个 Change（Change 3）的 plan 补给、评审包与会话开始输出能否带上这些原则，就是本 Change 的检验。
 
+## 修订说明（修订 3）
+
+第 3 轮计划审查（证据 `codex-plan-6331940cf85d-0346960-20261204`）仍拒绝 d-dangling-check 的收窄：`.harness/source-paths.yaml` 与 `.github/workflows/decision-check.yml`
+同样能削弱它。三轮的阻塞都在"收窄到哪里不会漏送"上，方向不收敛。owner 2026-12-04 重新确定本 Change 的意义（owner 决定第 4、5 条）：
+不再按路径收窄，保留的记录维持 global；改为按更严格的价值标准再退役 4 条记录。因此第 1–3 轮关于收窄范围的发现
+随收窄一并撤销，不再适用；d-dangling-check 正文按第 2 轮的意见如实描述阻塞条件的改动保留。
+
 ## 修订说明（修订 2）
 
 第 2 轮计划审查（证据 `codex-plan-3f8d600878ec-0f95d7d-20261204`）确认修订 1 的 3 个问题已解决，另提出 2 个阻塞问题，经核对属实：
@@ -43,35 +50,40 @@ stage: plan
    "评审没读完不算结论"、"从产品目的出发诊断"是 agent 与 owner 的协作方式，已由产品架构、AGENTS.md 或认可的评审流程覆盖，
    不写成记录（"评审没读完不算结论"以后另开 Change 写进评审流程）。前三条原则为 `constraint`，"删除不打补丁"为 `guidance`，均为 global。
 3. `d-dangling-check` 保留；`d-keepsail-identity-resolution-order` 与 `d-keepsail-gh-cli-not-rest` 不留（retire）。
-   它们指向的代码与测试是产品功能，照常保留，只删除两处锚点注释。
-4. 收窄 `applies_to`（方案 A）：作者在本 Change 中直接修改记录文件的 `applies_to` 作为草稿，owner 执行 `knowledge recognize` 时
-   交互确认显示这些改动并记为 `human_authorization`；没有认可，合并闸门拒绝。作者不改 `status`、`authority`、`recognition`。
-5. 两条 proposed 记录 reject。
+   它们指向的代码与测试是产品功能，照常保留，只删除锚点注释。
+4. **这个 Change 的意义是按价值整理知识：移除没有价值的，改正不准确的，补上缺少的原则。**按路径收窄 `applies_to` 不做：
+   第 1–3 轮计划评审表明"哪些路径能削弱一条记录"是开放的语义判断，收窄换来的只是只改文档的 Change 少收几条记录，
+   而漏送是交付缺口。"适用范围过宽"由移除没有价值的记录来解决，保留的记录维持 global。
+5. 按更严格的价值标准，再退役 4 条：描述代码组织方式的 3 条`d-state-pure-fold`（与 `d-events-append-only` 重复）、
+   `d-fixed-transition-matrix`、`d-keepsail-single-gate-policy`（其中有价值的一点已在 `d-gate-governs-git-product` 中），以及 `d-policy-replay-offline-v3`（owner 2026-12-04："退役"）。
+6. 两条 proposed 记录 reject。
 
 ## 承诺
 
 ### REVIEW 现有记录的处理
 
+作者不改任何记录的 `status`、`authority`、`applies_to`、`recognition`。保留的记录都维持 `applies_to: {global: true}`。
+
 | 记录 | 价值 | 处理 |
 |---|---|---|
-| d-dangling-check | 指向非有效记录的锚点误导复核者，必须阻塞；记录不需要锚点，无锚点只警告 | 改写正文写明这个不对称的理由；`applies_to: {paths: [src]}`（锚点扫描器与 CLI 的退出码同样能让它失效） |
-| d-events-append-only | 每个 Change 的追溯不可篡改（F2/C6） | 正文不变；`applies_to: {paths: [src]}` |
-| d-fixed-transition-matrix | 生命周期的权威集中在一张可审的表里 | 正文不变；`applies_to: {paths: [src]}` |
-| d-gate-governs-git-product | 闸门只管会进入 Git 的产品；按 gitignore 放行等于让 agent 自己关掉闸门 | 正文不变；`applies_to: {paths: [src]}` |
-| d-keepsail-core-is-base | 分层：core 不依赖上层 | 正文不变；补 `source`；`applies_to: {paths: [src, .importlinter]}`（违反可经由 core 之外的中间模块传递进来，改合约本身也能削弱它）；由 legacy-ratify 转为正式认可 |
-| d-keepsail-pitfall-is-proposed-decision | 教训记成候选记录，不另建坑点目录 | 改正一处：候选的退出是 `reject`（结果为 `retired`），不是 `retire`（只适用于 ratified）；保持 global |
-| d-keepsail-single-gate-policy | 闸门策略只有一个来源 | 正文不变；`applies_to: {paths: [src]}` |
-| d-knowledge-records | 知识的载体与认可规则 | 不改，不需要认可动作 |
-| d-policy-replay-offline-v3 | 信任来自已提交的 Git 证据，不走网络 | 正文不变；补 `source`；`applies_to: {paths: [src]}`；由 legacy-ratify 转为正式认可 |
-| d-state-pure-fold | 状态由日志确定地推导出来，不是权威 | 改写为"确定性推导"：去掉"累加器不可就地修改"这句没有价值的过度描述（reducer 本来就更新它在本次调用中创建的对象）；`applies_to: {paths: [src]}` |
+| d-dangling-check | 指向未生效记录的锚点误导复核者，必须阻塞；记录不需要锚点，无锚点只警告 | 改写正文写明这个不对称的理由，并如实描述阻塞条件（附录 A） |
+| d-events-append-only | 每个 Change 的追溯不可篡改，状态由日志推导（F2/C6） | 改一句：去掉对将退役的 `d-state-pure-fold` 的引用，直接写明推导是确定的（附录 A） |
+| d-gate-governs-git-product | 闸门只管会进入 Git 的产品；按 gitignore 放行等于让 agent 写个文件就关掉闸门 | 不改 |
+| d-keepsail-core-is-base | 分层：core 不依赖上层，带可执行检查 | 正文不变；补 `source`；由 legacy-ratify 转为正式认可 |
+| d-keepsail-pitfall-is-proposed-decision | 教训记成候选记录，不另建坑点目录 | 改正一句：候选的退出是 `reject`（结果为 `retired`），不是 `retire`（只适用于 ratified） |
+| d-knowledge-records | 知识的载体与认可规则 | 不改 |
+| d-policy-replay-offline-v3 | 正文与已在 #143 中部分删除的 v2/v3 交付策略机制及其文件清单绑得很紧；owner 判断不留 | retire；删除 `src/keepsail/cli/attest.py` 的锚点注释 |
+| d-state-pure-fold | 与 d-events-append-only 重复（后者已写明状态由日志推导、不作为权威），多出的只是实现细节 | retire；删除 `src/keepsail/core/reducer.py` 的锚点注释 |
+| d-fixed-transition-matrix | 代码组织方式；产品架构明确固定的状态名不是唯一推导 | retire；删除 `src/keepsail/core/transitions.py` 的锚点注释 |
+| d-keepsail-single-gate-policy | 代码组织方式；"放行不从 gitignore 推导"已在 d-gate-governs-git-product，"放行状态集合不相交"有单元测试 | retire；删除 `src/keepsail/gates/decisions.py` 的 4 处锚点注释 |
 | d-keepsail-identity-resolution-order | 原价值依附于按身份判断评审独立性，该模型已被"用户认可评审流程"（product-foundations 2026-09-11）取代 | retire；删除 `src/keepsail/core/identity.py` 的锚点注释 |
 | d-keepsail-gh-cli-not-rest | 来源只是"便于演示的可违反样例"，没有 owner 的选择 | retire；删除 `src/keepsail/engineering/gh.py` 的锚点注释 |
 | d-no-backticked-nonexistent-identifiers（proposed） | 已过时：旧品牌名、引用已退役的记录，自述的退出条件（有恢复命令）已满足（`implementation reopen`） | reject |
 | d-risk-boundary-owner-recorded（proposed） | 缺 authority/applies_to/source；内容并入 p-owner-env-not-adversary | reject |
 
-收窄到 `src` 的理由：这些是 keepsail 实现的不变量，违反只可能发生在源码改动中；只改文档或知识记录的 Change 不需要收到它们。
-违反地点可以在 `src` 任意模块的（追加日志、状态推导与转换、闸门放行、网络访问、经由中间模块的分层依赖）取 `src`；合计收窄 8 条，都取 `src`，d-keepsail-core-is-base 另加 `.importlinter`。
-改写与新增正文见附录 A；`source` 的补充见附录 B。
+退役的记录文件保留（不可删除），它们指向的代码与测试是产品功能，不受影响。
+`src/` 中另有 4 处说明性注释提到 `d-keepsail-single-gate-policy`（`cli/gate.py`、`core/plan_paths.py`、`daemon/hook_entry.py`、
+`gates/decisions.py` 第 48 行），不是锚点，不触发 dangling 检查，本 Change 不改。
 
 ### PRINCIPLES 新增的 owner 原则记录
 
@@ -92,26 +104,27 @@ stage: plan
 作者编辑记录文件、执行 `knowledge new`，然后把命令按决定分组交给 owner，由 owner 在自己的交互终端执行（作者不执行）：
 
 ```
-keepsail knowledge recognize d-dangling-check d-events-append-only d-fixed-transition-matrix d-gate-governs-git-product d-keepsail-core-is-base d-keepsail-pitfall-is-proposed-decision d-keepsail-single-gate-policy d-policy-replay-offline-v3 d-state-pure-fold p-owner-env-not-adversary p-design-for-open-source-users p-reuse-settled-results p-delete-axiom-violations --decision ratify --by keepsail-product-owner --process keepsail-owner-knowledge --change 2026-12-04-first-knowledge-recognition
-keepsail knowledge recognize d-keepsail-identity-resolution-order d-keepsail-gh-cli-not-rest --decision retire --by keepsail-product-owner --process keepsail-owner-knowledge --change 2026-12-04-first-knowledge-recognition
+keepsail knowledge recognize d-dangling-check d-events-append-only d-keepsail-core-is-base d-keepsail-pitfall-is-proposed-decision p-owner-env-not-adversary p-design-for-open-source-users p-reuse-settled-results p-delete-axiom-violations --decision ratify --by keepsail-product-owner --process keepsail-owner-knowledge --change 2026-12-04-first-knowledge-recognition
+keepsail knowledge recognize d-policy-replay-offline-v3 d-state-pure-fold d-fixed-transition-matrix d-keepsail-single-gate-policy d-keepsail-identity-resolution-order d-keepsail-gh-cli-not-rest --decision retire --by keepsail-product-owner --process keepsail-owner-knowledge --change 2026-12-04-first-knowledge-recognition
 keepsail knowledge recognize d-no-backticked-nonexistent-identifiers d-risk-boundary-owner-recorded --decision reject --by keepsail-product-owner --process keepsail-owner-knowledge --change 2026-12-04-first-knowledge-recognition
 ```
 
-没有 supersede。改动生效约束的正文、范围或退役它们都需要 `human_authorization`，交互确认自动记录。
-owner 认可前，`knowledge check` 对改写的 3 条报 INTEGRITY-LOCK，是预期行为。
+没有 supersede。改动生效约束的正文或退役它们都需要 `human_authorization`，交互确认自动记录。
+owner 认可前，`knowledge check` 对改写的 3 条（d-dangling-check、d-events-append-only、d-keepsail-pitfall-is-proposed-decision）报 INTEGRITY-LOCK，是预期行为。
 
-### ANCHORS 删除两处锚点注释
+### ANCHORS 删除退役记录的锚点注释
 
-`src/keepsail/core/identity.py` 的 `# @knowledge:d-keepsail-identity-resolution-order` 与 `src/keepsail/engineering/gh.py` 的
-`# @knowledge:d-keepsail-gh-cli-not-rest` 两行注释删除，否则记录退役后它们是 dangling-up，CI 失败。只删注释，代码与测试不变。
+删除这 9 行 `# @knowledge:<id>` 注释，否则记录退役后它们是 dangling-up，CI 失败：`src/keepsail/core/identity.py`（1 行）、
+`src/keepsail/engineering/gh.py`（1 行）、`src/keepsail/core/reducer.py`（1 行）、`src/keepsail/core/transitions.py`（1 行）、
+`src/keepsail/gates/decisions.py`（4 行）、`src/keepsail/cli/attest.py`（1 行）。只删注释行，代码与测试不变。这些文件不锚定任何保留的 tier-2 记录，不产生 reconcile 义务。
 
 ### CHECK 合并后的检验
 
 owner 要求确认三个出口：plan 阶段的补给、评审包、会话开始输出。owner 执行 on-merge 之后，作者检查下列实际产物并把结果告诉 owner：
 
-1. **会话开始（无活动 Change）**：默认 SessionStart（`change resume`）列出的 global 记录恰好是 4 条 p-* 记录、d-knowledge-records、
-   d-keepsail-pitfall-is-proposed-decision；收窄的 8 条不出现。
-2. **plan 阶段的补给**：Change 3 `knowledge deliver --scope` 的输出包含 4 条 p-* 记录；Change 3 的范围含 `src` 时，还包含收窄到 `src` 的记录。
+1. **会话开始（无活动 Change）**：默认 SessionStart（`change resume`）列出的 global 记录恰好是 10 条：d-dangling-check、d-events-append-only、
+   d-gate-governs-git-product、d-keepsail-core-is-base、d-keepsail-pitfall-is-proposed-decision、d-knowledge-records 与 4 条 p-* 记录；退役的 6 条不出现。
+2. **plan 阶段的补给**：Change 3 `knowledge deliver --scope` 的输出包含上面 10 条，其中有 4 条 p-* 记录。
 3. **会话开始（Change 3 进行中）**：Change 3 完成上面的交付之后，`change resume` 输出的适用记录包含 4 条 p-* 记录。
 4. **评审包**：Change 3 第一轮计划评审的评审包中，`knowledge-export.json`（由 `knowledge export --for plan` 原样导出）包含 4 条 p-* 记录的
    id 与正文；导入的评审证据 `original_evidence.knowledge_export_verbatim` 也包含它们。
@@ -123,12 +136,13 @@ owner 要求确认三个出口：plan 阶段的补给、评审包、会话开始
 - 不写成记录：先问 owner、先查规则来源、评审没读完不算结论、从产品目的出发诊断（见 owner 决定第 2 条）。
 - 不修复核对中顺带发现的小问题（`.importlinter` 注释仍指向 `docs/decisions`；`gates/decisions.py` 文档字符串说"two literals"；
   AGENTS 模板中候选"retires"的措辞；`done` 不能复用未变对象的验证），只报告 owner。
+- 不按路径收窄 `applies_to`（owner 决定第 4 条）。
 - 不设计产品公理的送达方式（产品架构文档目前不经知识交付送达，是另一个问题）。
 
 ## 验证
 
 - `keepsail knowledge check`：owner 认可后干净（无 INTEGRITY-LOCK、无 dangling-up）；认可前只有预期的 INTEGRITY-LOCK。
-- `keepsail knowledge bite-test d-keepsail-core-is-base` 与 `d-policy-replay-offline-v3` 仍为 bites（recognize 会再做一次）。
+- `keepsail knowledge bite-test d-keepsail-core-is-base` 仍为 bites（recognize 会再做一次）。
 - `keepsail doc check`、`keepsail doc refs --gate`（新正文不含解析不到的反引号标识符）通过。
 - `keepsail verify`（ruff、mypy、串行 pytest）通过；全量 pytest 约 2694 s，接近 2700 s 的检查上限，若因此失败，停下来问 owner，不改超时。
 - 代码评审与计划评审按 `codex-exec-review/v2` 的 PROCEDURE（`docs/plans/2026-12-03-knowledge-use.md` 附录 B）执行。
@@ -136,11 +150,12 @@ owner 要求确认三个出口：plan 阶段的补给、评审包、会话开始
 ## 范围（估计）
 
 - `docs/plans/2026-12-04-first-knowledge-recognition.md`
-- `docs/knowledge/` 下：d-dangling-check、d-events-append-only、d-fixed-transition-matrix、d-gate-governs-git-product、d-keepsail-core-is-base、
-  d-keepsail-pitfall-is-proposed-decision、d-keepsail-single-gate-policy、d-policy-replay-offline-v3、d-state-pure-fold、
+- `docs/knowledge/` 下：d-dangling-check、d-events-append-only、d-keepsail-core-is-base、d-keepsail-pitfall-is-proposed-decision、
+  d-policy-replay-offline-v3、d-state-pure-fold、d-fixed-transition-matrix、d-keepsail-single-gate-policy、
   d-keepsail-identity-resolution-order、d-keepsail-gh-cli-not-rest、d-no-backticked-nonexistent-identifiers、d-risk-boundary-owner-recorded，
   新增 p-owner-env-not-adversary、p-design-for-open-source-users、p-reuse-settled-results、p-delete-axiom-violations（均为 `.md`）
-- `src/keepsail/core/identity.py`、`src/keepsail/engineering/gh.py`（各删一行注释）
+- 删除锚点注释：`src/keepsail/core/identity.py`、`src/keepsail/engineering/gh.py`、`src/keepsail/core/reducer.py`、
+  `src/keepsail/core/transitions.py`、`src/keepsail/gates/decisions.py`、`src/keepsail/cli/attest.py`
 
 ## 附录 A：记录正文
 
@@ -171,23 +186,11 @@ this record.
 记录中 retire、--decision reject、retired 仍用反引号包裹，与原文风格一致。
 其余正文不变。
 
-### d-state-pure-fold（改写）
+### d-events-append-only（只改一句）
 
-````text
-Lifecycle state is a deterministic fold over the event log: derived from it, never the authority.
-
-```review
-derive_state_from_lines folds the event lines into a fresh per-Change state map, and the same
-lines always give the same state. Within one call it may build and update the objects it creates
-for that call; it never mutates its input lines, module-level state or anything that outlives the
-call, and it does not consult the clock, the environment or other files to decide a state
-(timestamps only raise a drift warning; append order is causal order). derive_state only reads
-the log and delegates. Persisted copies of state are caches, not the authority. On any change to
-reducer.py, confirm the result is still a function of the event lines alone. Still holds ->
-`keepsail knowledge reconcile <change> d-state-pure-fold --reason ...` in the Change that modified
-it; broken -> do not reconcile: stop and ask the owner to revise or retire this record.
-```
-````
+review 块中的原句：derived fold over it (see d-state-pure-fold), never persisted as the authority.
+改为：deterministic fold over it (the same log lines always give the same state), never persisted as the authority.
+其余正文不变（换行位置随之调整）。
 
 ### p-owner-env-not-adversary（constraint，global）
 
@@ -262,7 +265,5 @@ boundary or a required check, it is the owner's decision: stop and ask.
 
 - d-keepsail-core-is-base：`legacy decision ratified by the owner (d-core-is-base 3efadc9, 2026-06-27; renamed in c5a1983, 2026-10-23)`、
   `re-reviewed by value in docs/plans/2026-12-04-first-knowledge-recognition.md`
-- d-policy-replay-offline-v3：`legacy decision ratified owner-authorized 2026-11-28 (a01a12c, superseding d-policy-replay-offline-v2)`、
-  `re-reviewed by value in docs/plans/2026-12-04-first-knowledge-recognition.md`
-- 其余改动的 ratified 记录：`re-reviewed by value in docs/plans/2026-12-04-first-knowledge-recognition.md (owner decisions of 2026-12-04)`
+- 正文改动的 3 条（d-dangling-check、d-events-append-only、d-keepsail-pitfall-is-proposed-decision）：`re-reviewed by value in docs/plans/2026-12-04-first-knowledge-recognition.md (owner decisions of 2026-12-04)`
 - 新记录的 `source` 见 PRINCIPLES 表，在 `knowledge new --source` 中逐项给出。
