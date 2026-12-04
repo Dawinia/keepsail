@@ -103,18 +103,35 @@ computes the applicable set from the ratified records in the working tree and re
 before printing it: each record's version digest, text, authority, applicability, source
 and recognition, the path context used, and a basis digest. Paths are the Change's
 estimated scope, actual coverage and code-subject manifest (both ends of a rename).
+`--scope` (the same format as `plan ready --scope`) delivers for the scope estimate the
+next `plan ready` will carry: it replaces the stored estimate rather than adding to it, so
+a revised plan with a narrower scope does not keep the old scope's records.
 
 The basis binds the applicable result — policy, effective approval, the applicable
 record versions, unresolved challenges and exemptions — not the raw paths. A commit that
-only touches unrelated paths leaves a delivery current.
+only touches unrelated paths leaves a delivery current. A delivery is current when the same
+records, by id and version digest (authority fields and text hash), apply under the same
+basis; a commit that only edits a record's `source` leaves it current.
 
 Delivery is required (when the trusted base has an enabled recognition policy) before
-`implementation_started`, `implementation_complete`, `code_review_passed` and
-`merged`; `keepsail knowledge check --change <change>` reports what is missing. When a
+`plan_ready`, `implementation_started`, `implementation_complete`, `code_review_passed` and
+`merged`. At `plan_ready` the delivery must be current under the scope that event carries,
+and the plan subject records its basis. Approving the plan changes the basis (it includes
+the effective approval), so the Change delivers again before implementation starts; `keepsail knowledge check --change <change>` reports what is missing. When a
 recognized record changes in the trusted base, an in-flight Change that integrates it sees
 its delivery go stale: it re-delivers and complies. Adjustments within the approved
 commitments are implementation work; adjustments that change commitments go through plan
 revision and review.
+
+### Export for a reviewer
+
+`keepsail knowledge export <change> --for plan|code` prints, read-only, the constraints
+and guidance (id, authority, applicability, text hash, text) of the latest delivery,
+bound to the plan subject or code subject that is awaiting review. It refuses when that
+subject already has a conclusion, when the delivery is not current, or when the subject
+was not made under that delivery. The recognized review process puts this output
+verbatim into the reviewer's packet; the reviewer checks the work against each record in
+addition to its own judgment, and the export is retained in the imported evidence.
 
 ## A Change's own conclusions and statements
 
@@ -131,6 +148,26 @@ context acquisitions and self-reported emitted output. A challenge never release
 constraint: work that depends on it waits until it is upheld, exempted, or the
 challenged version is replaced; independent work continues
 (`knowledge check --change <change> --paths <path>`).
+
+### Reconcile
+
+A ratified record with a `review` block and no executable check (tier 2) cannot be
+judged mechanically. When a Change modifies a file that anchors such a record — at head
+or at the trusted base, both ends of a rename — its author re-reviews the record against
+the change and records the result in the Change's trace:
+
+```bash
+keepsail knowledge reconcile <change> <record-id> --reason "why it still holds"
+```
+
+The note (`knowledge_noted`, kind `reconcile`) carries the record's text hash and the
+fingerprint of every file anchoring it, taken from the working tree; editing that code
+again makes it stale. A Change that removes a record's last anchor states it too (the note
+then names no anchored file). `done`, `knowledge check --change <change>`, `attest write` and the
+merge gate require a current note for every touched record; untouched records need
+nothing. If the record no longer holds, do not reconcile: the owner revises or retires
+it. Records no longer carry reconcile stamps; leftover `reconciled_*` fields are ignored
+and `knowledge check` warns about them.
 
 Every operation carries `schema_version: knowledge-trace-op/v1`, an `operation_id`, the
 `expected_revision` of that Change (`keepsail knowledge show --change <change>`), and the
@@ -160,7 +197,9 @@ only, matched by id, and:
 4. replays this Change's knowledge events and requires its final delivery to equal the
    applicable set at head (minus owner-authorized exemptions), no unmet obligations, and
    the code subject's knowledge basis to match;
-5. refuses a new attestation carrying the retired knowledge-checkpoint protocol.
+5. requires a current reconcile note for every ratified tier-2 record whose anchored files
+   changed in base...head, computed from the two commits (see Reconcile);
+6. refuses a new attestation carrying the retired knowledge-checkpoint protocol.
 
 It reads no historical attestation or checkpoint, so its cost does not grow with the
 number of merged Changes. Whether history passed the gate is the host's branch protection
@@ -205,6 +244,8 @@ its trace in its v2/v3 attestation.
 
 ## Session entry
 
-The optional [session-bound context integration](knowledge-context.md) supplies the same
-applicable record set (`context-authority/v4`) through paginated returns and records
-observed acquisition. Resume and show remain read-only.
+The default SessionStart hook (`change resume`) prints the records that apply to the
+active Change as readable text (id, authority, body, blockers); with no active Change it
+lists the global records. The optional [session-bound context integration](knowledge-context.md)
+supplies the same applicable record set (`context-authority/v4`) through paginated returns
+and records observed acquisition. Resume and show remain read-only.

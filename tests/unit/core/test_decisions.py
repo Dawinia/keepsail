@@ -256,56 +256,27 @@ def test_tier3_when_neither():
     assert decision_tier(d) == 3
 
 
-def test_reconcile_fields_roundtrip(tmp_path):
+def test_retired_reconcile_stamps_are_read_ignored_and_never_written(tmp_path):
     p = tmp_path / "d-x.md"
-    d = Decision(
-        id="d-x", status="ratified", body="Body.\n\n```review\ncrit\n```",
-        path=p,
-        reconciled_anchors={"src/a.py": "sha256:aaa", "src/b.py": "sha256:bbb"},
-        last_reconciled_by="alice@example.com",
-        last_reconciled_at="2026-06-20T00:00:00Z",
-        last_reconcile_kind="self",
-    )
+    p.write_text(
+        "---\nid: d-x\nstatus: ratified\nlast_reconciled_by: alice@example.com\n"
+        "reconciled_anchors: not-even-a-map\nlast_betray_justification: old\n---\nBody.\n",
+        encoding="utf-8")
+    d = parse_decision_file(p)
+    assert d.legacy_fields == ("reconciled_anchors", "last_reconciled_by",
+                               "last_betray_justification")
+    d.path = p
     write_decision(d)
-    back = parse_decision_file(p)
-    assert back.reconciled_anchors == {"src/a.py": "sha256:aaa", "src/b.py": "sha256:bbb"}
-    assert back.last_reconciled_by == "alice@example.com"
-    assert back.last_reconcile_kind == "self"
-
-
-def test_betray_fields_roundtrip(tmp_path):
-    p = tmp_path / "d-y.md"
-    d = Decision(id="d-y", status="ratified", body="b", path=p,
-                 last_betrayed_by="bob@x.com", last_betrayed_at="2026-06-20T00:00:00Z",
-                 last_betray_justification="no longer masks 500s")
-    write_decision(d)
-    back = parse_decision_file(p)
-    assert back.last_betray_justification == "no longer masks 500s"
+    text = p.read_text(encoding="utf-8")
+    assert "reconcil" not in text and "betray" not in text
+    assert parse_decision_file(p).legacy_fields == ()
 
 
 def test_frontmatter_additions_do_not_change_body_hash():
     body = "Body.\n\n```review\ncrit\n```"
     h1 = compute_body_hash(body)
-    Decision(id="d", status="ratified", body=body,
-             reconciled_anchors={"src/a.py": "sha256:aaa"})
+    Decision(id="d", status="ratified", body=body, legacy_fields=("reconciled_anchors",))
     assert compute_body_hash(body) == h1
-
-
-def test_malformed_reconciled_anchors_rejected(tmp_path):
-    p = tmp_path / "d-z.md"
-    p.write_text("---\nid: d-z\nstatus: ratified\nreconciled_anchors: not-a-map\n---\nbody\n")
-    with pytest.raises(ValueError):
-        parse_decision_file(p)
-
-
-def test_reconcile_justification_roundtrip(tmp_path):
-    from keepsail.core.decisions import decisions_dir
-    (tmp_path / "docs" / "knowledge").mkdir(parents=True, exist_ok=True)
-    p = decisions_dir(tmp_path) / "d-j.md"
-    d = Decision(id="d-j", status="ratified", body="b", path=p,
-                 last_reconcile_justification="still masks 500s correctly")
-    write_decision(d)
-    assert parse_decision_file(p).last_reconcile_justification == "still masks 500s correctly"
 
 
 def test_authoring_time_parsed_and_roundtrips(tmp_path: Path):

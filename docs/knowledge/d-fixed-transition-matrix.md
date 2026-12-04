@@ -1,23 +1,30 @@
 ---
 id: d-fixed-transition-matrix
 status: ratified
-ratified_by: dawinialo@163.com
-ratified_at: '2026-06-26T09:45:27.695262Z'
-ratified_text_hash: sha256:bd22ae2dcac7f0630529e2d42457b809858d2ca19e33a4bf870b1bc76b1ba52b
-last_reconciled_by: agent:claude-code
-last_reconciled_at: '2026-12-01T12:11:36.464388Z'
-last_reconcile_kind: self
-last_reconcile_justification: transitions.py only adds the new and historical knowledge
-  event types to the informational (non-transition) set; _TRANSITIONS is unchanged
-  and compute_target_state remains the sole source of transitions.
+ratified_by: keepsail-product-owner
+ratified_at: '2026-12-03T13:26:17.580753Z'
+ratified_text_hash: sha256:350c1c17c216f60c4a21125bc0a47fbce163526789032ba3e1c3b0ce9d6a4f3c
 authority: constraint
 applies_to:
   global: true
+source:
+- legacy decision ratified by the owner 2026-06-26 (introduced in feb28a6)
+- re-review text updated in docs/plans/2026-12-03-knowledge-use.md (RECORDS)
 recognition:
-  decision: legacy-ratify
-  note: ratified before Git-resident knowledge records; pending owner batch review
-reconciled_anchors:
-  src/keepsail/core/transitions.py: sha256:2a6d7a2d1142c2281f2f0eb8757efc008c5618259f600d8535f57d5f094600ee
+  decision: ratify
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-03T13:26:17.580753Z'
+  change_id: 2026-12-03-knowledge-use
+  fields_digest: sha256:a5b4e09241668411889d2eaa998ed932904040ec11a3ecf8e666016e366642b3
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-03T13:26:17.580753Z'
+    statement: interactive confirmation 'recognize 9' of ratify for d-dangling-check
+      (text_hash), d-events-append-only (text_hash), d-fixed-transition-matrix (text_hash),
+      d-gate-governs-git-product (text_hash), d-keepsail-identity-resolution-order
+      (text_hash), d-keepsail-pitfall-is-proposed-decision (text_hash), d-keepsail-single-gate-policy
+      (text_hash), d-knowledge-records (text_hash), d-state-pure-fold (text_hash)
 ---
 State transitions come only from the fixed declared matrix; no ad-hoc transition.
 
@@ -26,6 +33,7 @@ Every state transition is looked up in the fixed declared `_TRANSITIONS` matrix 
 compute_target_state); no module computes or assigns a change's state through an
 ad-hoc transition outside this table. On any change to transitions.py, confirm the
 matrix remains the sole source of transitions and no hardcoded/ad-hoc state change
-was introduced elsewhere. Still holds -> `decision reconcile d-fixed-transition-matrix`;
-broken -> `decision betray d-fixed-transition-matrix` with a justification.
+was introduced elsewhere. Still holds -> `keepsail knowledge reconcile <change> d-fixed-transition-matrix --reason ...` in the Change that
+modified the anchored code; broken -> do not reconcile: stop and ask the owner to revise or
+retire this record.
 ```

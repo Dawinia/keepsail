@@ -218,9 +218,11 @@ def ready(
     # also when a passed scope happens to contain no marked plan doc — the reducer
     # replaces the stored list either way, so both are the same revocation.
     recorded_artifacts: list[str] = []
+    scope_files: list[str] | None = None
     if scope_raw is not None:
         try:
             files = _resolve_scope_files(scope_raw)
+            scope_files = list(files)
         except _ScopeError as e:
             click.echo(
                 format_error(
@@ -278,6 +280,7 @@ def ready(
                 change_id=slug,
                 artifacts=adopted_artifacts,
                 commitments=commitment_records,
+                scope=scope_files,
             )
         except ApprovalError as exc:
             click.echo(
@@ -307,7 +310,8 @@ def ready(
             format_error(
                 subcommand="plan ready",
                 message=str(e),
-                hint="`plan_ready` is only legal from INTENT_DECLARED or PLAN_REJECTED.",
+                hint=("`plan_ready` is only legal from INTENT_DECLARED or PLAN_REJECTED, "
+                      "after a current `keepsail knowledge deliver <change> --scope ...`."),
             ),
             err=True,
         )

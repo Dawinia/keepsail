@@ -595,7 +595,7 @@ When the PR opens, the CI workflow runs eight jobs:
 5. **`candidate-acceptance`** — installs the candidate package separately and
    runs the new-contract acceptance tests; it cannot approve the candidate's
    own attestation.
-6. **`decision-check`** — runs `keepsail decision check` (referential
+6. **`decision-check`** — runs `keepsail knowledge check` (referential
    integrity + text-lock + executable checks; see §10).
 7. **`doc-check`** — runs `keepsail doc check`; blocks if a derivable doc
    drifted from its generator.
@@ -637,40 +637,54 @@ keepsail status                                  # all active changes
 keepsail status --all                            # include ARCHIVED + ABANDONED
 keepsail event log 2026-06-01-add-greeting      # this change's event history
 keepsail event log --type pr_opened --limit 20  # global filter
-keepsail decision list                           # all ratified decisions
-keepsail decision show d-some-decision           # one decision + its anchors
+keepsail knowledge list                          # all knowledge records
+keepsail knowledge show d-some-record            # one record
 keepsail state verify                            # invariant-check events.jsonl
 ```
 
 ---
 
-## 10. Bind decisions to code (optional)
+## 10. Bind knowledge to agents and code (optional)
 
-The lifecycle above governs *how a change moves*. A second, independent layer
-governs *whether the code honors the decisions a human ratified* — so a decision
-can't be silently overturned and the code can't silently violate it. It runs
-through one command, `keepsail decision check` (a local sensor your agent can
-call at any checkpoint, and the CI `decision-check` job as the un-bypassable
-backstop).
+The lifecycle above governs *how a change moves*. A second layer governs *whether
+the work honors the knowledge a human recognized*: constraints and guidance live as
+records in `docs/knowledge/`, every Change receives the ones that apply to it, and
+the code cannot silently violate or overturn them.
 
-**1. Record + ratify a decision.**
+**1. Propose a record; the owner recognizes it.** An agent (or anyone) proposes:
 
 ```bash
-keepsail decision new d-passwords --text "Passwords must be stored with bcrypt — never MD5."
-keepsail decision ratify d-passwords      # stamps who/when + freezes a body hash
+keepsail knowledge new d-passwords --authority constraint --global \
+  --text "Passwords must be stored with bcrypt — never MD5." \
+  --source "owner: security review 2026-06"
 ```
 
-**2. Anchor the code to it.** Drop a `# @decision:d-passwords` comment next to the
-code that implements it. Now `decision check` enforces **referential integrity**: an
-anchor naming no ratified decision blocks; a ratified decision with no anchor warns.
+A proposed record has no authority. The owner recognizes it in their own terminal
+(`keepsail knowledge recognize d-passwords --decision ratify --by <owner> --process
+<process> --change <slug>`); that is the only way a record gains, changes or loses
+authority, and it freezes a hash of the body. Agents never recognize.
 
-**3. (text-lock) The ratified text can't be silently rewritten.** `ratify` froze a
-hash of the body. If anyone edits a ratified decision's body without re-ratifying,
-`decision check` blocks — re-ratify (which re-stamps identity + time, all visible in
-the git diff) is the only unlock.
+**2. Every Change receives what applies to it.** Before `plan ready`, deliver the
+applicable set for the plan's scope estimate; the same delivery obligation holds at
+implementation start, completion, code review and merge:
 
-**4. (executable check) The code can't silently violate the decision.** Give the
-decision a runnable check + a counterexample, inline in its `.md` body:
+```bash
+keepsail knowledge deliver <slug> --operation-id <id> --expected-revision <rev> \
+  --scope "[src/auth, docs/plans/<slug>.md]"
+keepsail knowledge export <slug> --for plan   # the constraints for the reviewer's packet
+```
+
+`knowledge export` prints the constraints bound to the plan or code subject that is
+awaiting review, so the reviewer checks the work against them.
+
+**3. Anchor the code to it.** Drop a `# @knowledge:d-passwords` comment next to the
+code that implements it. `keepsail knowledge check` enforces **referential
+integrity**: an anchor naming no ratified record blocks; a ratified record with no
+anchor warns. It also blocks when a ratified record's body was edited without a new
+recognition (**text lock**).
+
+**4. (executable check) The code can't silently violate the record.** Give the
+record a runnable check + a counterexample, inline in its `.md` body:
 
 ````markdown
 ```check
@@ -682,22 +696,32 @@ pw = md5(user.password)
 ```
 ````
 
-At `ratify`, keepsail proves the check *bites* — it must pass on your current
-code **and** fail with the counterexample injected — or it refuses to ratify
-(no hollow checks). Then `decision check` runs it on every invocation; code that
-trips it is blocked (exit 2). Test a check before proposing it with
-`keepsail decision ratify <id> --dry-run`, and run only the checks whose
-anchored files changed with `keepsail decision check --changed` (CI runs the
-full set).
+Prove the check *bites* with `keepsail knowledge bite-test <id>` — it must pass on
+your current code **and** fail with the counterexample injected. Then `knowledge
+check` runs it on every invocation; code that trips it is blocked (exit 2).
 
 ```bash
-keepsail decision check            # referential + text-lock + executable, full
-keepsail decision check --changed  # local fast path: only touched anchors
+keepsail knowledge check            # referential + text-lock + executable, full
+keepsail knowledge check --changed  # local fast path: only touched anchors
 ```
 
-> Decisions you can't reduce to a runnable check are recorded as **context** — they
-> show up in the `hard:context` ratio `decision check` prints, but never gate. This
-> is deliberate: there is no ground truth to mechanically judge prose intent against.
+**5. (reviewable records) Changed anchored code is re-reviewed.** A record with a
+`review` block instead of a check cannot be judged mechanically. When a Change
+modifies code that anchors such a record, its author re-reviews the record against
+the change and states the result in the Change's own trace:
+
+```bash
+keepsail knowledge reconcile <slug> d-some-record --reason "why it still holds"
+```
+
+`done`, `knowledge check --change <slug>` and the merge gate refuse a Change whose
+changed anchored code has no current statement. If the record no longer holds, do not
+reconcile: ask the owner to revise or retire it.
+
+> Records you can't reduce to a runnable check or a review criterion are recorded as
+> **context** — they show up in the `hard:context` ratio `knowledge check` prints, but
+> never gate. This is deliberate: there is no ground truth to mechanically judge prose
+> intent against.
 
 > **Arming architecture rules.** The grep example above is a security rule; the
 > flagship use is dependency-direction / layering rules ("core must not import the

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -356,6 +357,17 @@ def _knowledge_attestation(
     basis = (state.current_code_subject or {}).get("knowledge_basis")
     if basis is not None and basis.get("digest") != view["basis_digest"]:
         raise ApprovalError("the code subject was not made under the final knowledge delivery")
+    from keepsail.core.reconcile import commit_problems
+
+    try:
+        reconcile = commit_problems(root, base=trusted, head=target,
+                                   head_records=head_records.records.values(),
+                                   notes=ledger["reconciles"])
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        raise ApprovalError(f"reconcile obligations cannot be computed: {exc}") from exc
+    if reconcile:
+        raise ApprovalError("; ".join(p.message().replace("<change>", state.change_id)
+                                      for p in reconcile))
 
 
 def events_from_stateful_attestation(root: Path, slug: str, *,

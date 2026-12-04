@@ -1,0 +1,471 @@
+"""Use of knowledge: plan-time delivery, the reviewer export, reconcile statements.
+
+Plan docs/plans/2026-12-03-knowledge-use.md, scenarios 1, 2, 2a, 4, 5 and 7.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from keepsail.core.approval import make_code_subject
+from keepsail.core.knowledge import KnowledgeError, prepare
+from keepsail.core.reducer import derive_state
+from tests.integration.lifecycle.test_knowledge_gate import (
+    CONFIG,
+    on_main,
+    review,
+    verdict,
+)
+from tests.unit.core.test_knowledge import Workspace, git, version, write_record
+
+TIER2_BODY = ("Records live in one place.\n\n```review\n"
+              "The store still writes one file per record.\n```")
+
+
+def state(w: Workspace, change: str):
+    return derive_state(w.root / ".harness/events.jsonl")[change]
+
+
+def deliver(w: Workspace, change: str, scope: str | None = None, *, code: int = 0) -> dict:
+    w.counter += 1
+    return w.cli("knowledge", "deliver", change, "--operation-id", f"d-{change}-{w.counter}",
+                 "--expected-revision", w.revision(change),
+                 *(["--scope", scope] if scope is not None else []), code=code).get("data", {})
+
+
+def plan_ready(w: Workspace, change: str, scope: str | None, *, code: int = 0) -> dict:
+    result = w.runner.invoke(
+        __import__("keepsail.cli", fromlist=["main"]).main,
+        ["--workspace", str(w.root), "plan", "ready", change, "--plan", "plan.md",
+         *(["--scope", scope] if scope is not None else []), "--commitment", "db=Use PostgreSQL"])
+    assert result.exit_code == code, result.output
+    return {"output": result.output}
+
+
+def export(w: Workspace, change: str, kind: str, *, code: int = 0) -> dict:
+    result = w.runner.invoke(
+        __import__("keepsail.cli", fromlist=["main"]).main,
+        ["--workspace", str(w.root), "--json", "knowledge", "export", change, "--for", kind])
+    assert result.exit_code == code, result.output
+    return json.loads(result.stdout)
+
+
+def reject_plan(w: Workspace, change: str, subject: str, eid: str) -> None:
+    evidence = {
+        "version": "review-evidence/v1", "evidence_id": eid, "kind": "plan",
+        "subject_id": subject, "decision": "reject", "issuer": "owner",
+        "process": {"id": "owner-review", "version": "1"},
+        "original_evidence": {"decision": "reject", "source": "isolated test fixture"},
+        "provenance": {"policy_digest": w.review["process"]["policy_digest"]},
+    }
+    w.cli("review", "import", change, "--evidence", str(w.write(evidence)))
+
+
+@pytest.fixture
+def use_workspace(tmp_path: Path) -> Workspace:
+    """change-a is in flight; the trusted base carries a global and a path constraint."""
+    w = Workspace(tmp_path, verification_config=CONFIG)
+
+    def records() -> None:
+        write_record(w.root, version(), change=None)
+        write_record(w.root, version(knowledge_id="db-layer", body="Only src/db talks to SQL",
+                                     selector={"paths": ["src/db"]}), change=None)
+
+    on_main(w, "recognize constraints", records)
+    w.cli("change", "start", "change-b", "--framework", "plain")
+    return w
+
+
+def test_plan_ready_requires_a_current_delivery_under_its_own_scope(use_workspace):
+    w = use_workspace
+    out = plan_ready(w, "change-b", "[src/db/a.py]", code=2)["output"]
+    assert "knowledge deliver change-b --scope" in out
+    deliver(w, "change-b", "[docs/readme.md]")          # db-layer does not apply there
+    plan_ready(w, "change-b", "[src/db/a.py]", code=2)  # ... but it applies to this scope
+    delivery = deliver(w, "change-b", "[src/db/a.py]")
+    assert {c["knowledge_id"] for c in delivery["constraints"]} == {"database-choice",
+                                                                     "db-layer"}
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    subject = state(w, "change-b").pending_revision["subject"]
+    assert subject["knowledge_basis"]["digest"] == delivery["basis_digest"]
+
+
+def test_without_a_scope_a_path_constraint_is_unknown_and_blocks(use_workspace):
+    w = use_workspace
+    deliver(w, "change-b")
+    out = plan_ready(w, "change-b", None, code=2)["output"]
+    assert "unknown applicability" in out
+
+
+def test_a_revised_scope_replaces_the_old_one(use_workspace):
+    w = use_workspace
+    deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    first = state(w, "change-b").pending_revision["subject"]["subject_id"]
+    assert export(w, "change-b", "plan")["data"]["subject_id"] == first
+    reject_plan(w, "change-b", first, "plan-b-1")
+    export(w, "change-b", "plan", code=2)                # rejected: nothing awaits review
+    stale = deliver(w, "change-b", "[src/db/a.py]")
+    delivery = deliver(w, "change-b", "[docs/readme.md]")
+    assert {c["knowledge_id"] for c in delivery["constraints"]} == {"database-choice"}
+    plan_ready(w, "change-b", "[docs/readme.md]")
+    exported = export(w, "change-b", "plan")["data"]
+    assert exported["subject_id"] != first
+    assert [c["knowledge_id"] for c in exported["constraints"]] == ["database-choice"]
+    # The writer recomputes a delivery under the scope its request carries.
+    request = {"schema_version": "knowledge-trace-op/v1", "operation_id": "forged",
+               "expected_revision": w.revision("change-b"), "change_id": "change-b",
+               "scope": ["docs/readme.md"],
+               "delivery": {k: stale[k] for k in ("change_id", "constraints", "guidance",
+                                                  "basis_digest", "evaluated", "context",
+                                                  "exemptions")}}
+    with pytest.raises(KnowledgeError, match="does not equal the current applicable set"):
+        prepare(w.root, "knowledge_supplied", request)
+
+
+def test_export_follows_the_real_transitions(use_workspace):
+    w = use_workspace
+    delivery = deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    plan = export(w, "change-b", "plan")["data"]
+    assert plan["subject_id"] == state(w, "change-b").pending_revision["subject"]["subject_id"]
+    assert [(c["knowledge_id"], c["body"]) for c in plan["constraints"]] == [
+        (c["knowledge_id"], c["body"]) for c in delivery["constraints"]]
+    review(w, "change-b", "plan", plan["subject_id"], "plan-b")
+    out = export(w, "change-b", "plan", code=2)
+    assert "awaits review" in out["errors"][0]["message"]
+    deliver(w, "change-b")                                # the basis now holds the approval
+    w.cli("implementation", "start", "change-b")
+    (w.root / "src/db").mkdir(parents=True, exist_ok=True)
+    (w.root / "src/db/a.py").write_text("x = 1\n", encoding="utf-8")
+    git(w.root, "add", "src/db/a.py")
+    git(w.root, "commit", "-qm", "implement b")
+    approval = state(w, "change-b").effective_approval["approval_id"]
+    subject = make_code_subject(w.root, change_id="change-b", approval_id=approval, base="main")
+    assessment = {"assessment": {"approval_id": approval, "affected_commitments": ["db"],
+                                 "conclusion": "within_approval", "reasons": ["Implement"],
+                                 "references": ["src/db/a.py"]},
+                  "coverage": [{"path": row["path"]} for row in subject["manifest"]]}
+    w.cli("implementation", "record", "change-b", "--assessment", str(w.write(assessment)))
+    w.cli("done", "change-b")
+    code_subject = state(w, "change-b").current_code_subject["subject_id"]
+    assert export(w, "change-b", "code")["data"]["subject_id"] == code_subject
+    review(w, "change-b", "code", code_subject, "code-b")
+    export(w, "change-b", "code", code=2)
+
+
+def test_an_empty_replacement_scope_can_be_delivered(use_workspace):
+    w = use_workspace
+    deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    subject = state(w, "change-b").pending_revision["subject"]["subject_id"]
+    reject_plan(w, "change-b", subject, "reject-b")
+    out = plan_ready(w, "change-b", "[]", code=2)["output"]
+    assert "exact retained delivery" in out or "--scope" in out   # old scope does not hold
+    delivered = deliver(w, "change-b", "[]")
+    assert delivered["change_id"] == "change-b"
+    # The delivery obligation is now met; what remains is the existing rule that a path
+    # constraint with no scope to judge it against has unknown applicability.
+    out = plan_ready(w, "change-b", "[]", code=2)["output"]
+    assert "unknown applicability" in out and "exact retained delivery" not in out
+
+
+def test_plan_export_is_only_for_awaiting_plan_review(use_workspace):
+    """A revision redeclared during implementation leaves the state; no plan export there."""
+    w = use_workspace
+    deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    subject = state(w, "change-b").pending_revision["subject"]["subject_id"]
+    review(w, "change-b", "plan", subject, "plan-b")
+    deliver(w, "change-b")
+    w.cli("implementation", "start", "change-b")
+    result = w.runner.invoke(
+        __import__("keepsail.cli", fromlist=["main"]).main,
+        ["--workspace", str(w.root), "plan", "redeclare", "change-b", "--reason", "revise",
+         "--plan", "plan.md", "--commitment", "db=Use PostgreSQL 16"])
+    assert result.exit_code == 0, result.output
+    after = state(w, "change-b")
+    assert after.current_state == "IMPLEMENTATION_IN_PROGRESS"
+    assert (after.pending_revision or {}).get("status") == "pending"
+    out = export(w, "change-b", "plan", code=2)
+    assert "AWAITING_PLAN_REVIEW" in out["errors"][0]["message"]
+
+
+def test_export_refuses_when_the_delivery_went_stale_during_review(use_workspace):
+    w = use_workspace
+    deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    on_main(w, "revise db-layer", lambda: write_record(
+        w.root, version(knowledge_id="db-layer", body="Only src/db/sql talks to SQL",
+                        selector={"paths": ["src/db"]}), change=None))
+    out = export(w, "change-b", "plan", code=2)
+    assert "db-layer" in out["errors"][0]["message"]
+
+
+# --- reconcile -------------------------------------------------------------------------
+
+@pytest.fixture
+def anchored_workspace(tmp_path: Path) -> Workspace:
+    """A ratified tier-2 record in the trusted base, anchored in src/store.py."""
+    w = Workspace(tmp_path, verification_config=CONFIG)
+
+    def records() -> None:
+        write_record(w.root, version(knowledge_id="d-store", body=TIER2_BODY), change=None)
+        (w.root / "src").mkdir(exist_ok=True)
+        (w.root / "src/store.py").write_text("# @knowledge:d-store\nx = 1\n", encoding="utf-8")
+        git(w.root, "add", "src/store.py")
+
+    on_main(w, "anchored tier-2 record", records)
+    return w
+
+
+def implement_a(w: Workspace, path: str, text: str) -> None:
+    (w.root / path).parent.mkdir(parents=True, exist_ok=True)
+    (w.root / path).write_text(text, encoding="utf-8")
+    git(w.root, "add", path)
+    git(w.root, "commit", "-qm", f"edit {path}")
+    approval = state(w, "change-a").effective_approval["approval_id"]
+    subject = make_code_subject(w.root, change_id="change-a", approval_id=approval, base="main")
+    assessment = {"assessment": {"approval_id": approval, "affected_commitments": ["db"],
+                                 "conclusion": "within_approval", "reasons": ["Edit"],
+                                 "references": [path]},
+                  "coverage": [{"path": row["path"]} for row in subject["manifest"]]}
+    w.cli("implementation", "record", "change-a", "--assessment", str(w.write(assessment)))
+
+
+def attest(w: Workspace) -> None:
+    w.cli("done", "change-a")
+    code = state(w, "change-a").current_code_subject["subject_id"]
+    review(w, "change-a", "code", code, "code-a")
+    w.cli("attest", "write", "change-a")
+    git(w.root, "add", ".harness/attestations")
+    git(w.root, "commit", "-qm", "attest")
+
+
+def test_untouched_anchors_need_no_reconcile(anchored_workspace):
+    w = anchored_workspace
+    implement_a(w, "src/db/choice.txt", "postgresql")
+    w.deliver()
+    attest(w)
+    result = verdict(w)
+    assert result.ok, result.blockers
+
+
+def test_changed_anchored_code_needs_a_current_reconcile_statement(anchored_workspace):
+    w = anchored_workspace
+    implement_a(w, "src/store.py", "# @knowledge:d-store\nx = 2\n")
+    w.deliver()
+    out = w.cli("knowledge", "check", "--change", "change-a", code=2)
+    assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
+    w.cli("done", "change-a", code=2)
+    w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "still one file each")
+    w.cli("knowledge", "check", "--change", "change-a")
+    # Editing the anchored code again makes the statement stale.
+    implement_a(w, "src/store.py", "# @knowledge:d-store\nx = 3\n")
+    out = w.cli("knowledge", "check", "--change", "change-a", code=2)
+    assert "older than its current text or anchored code" in out["data"]["obligation_error"]
+    w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "x = 3 changes nothing")
+    attest(w)
+    result = verdict(w)
+    assert result.ok, result.blockers
+
+
+def test_the_gate_requires_the_statement_itself(anchored_workspace, monkeypatch):
+    from keepsail.core import knowledge
+
+    w = anchored_workspace
+    implement_a(w, "src/store.py", "# @knowledge:d-store\nx = 2\n")
+    w.deliver()
+    # Bypass only the local sensor, so an attestation without the statement reaches the gate.
+    monkeypatch.setattr(knowledge, "reconcile_blockers", lambda *a, **k: [])
+    attest(w)
+    result = verdict(w)
+    assert not result.ok
+    assert any("d-store has no reconcile statement" in b for b in result.blockers)
+
+
+def test_commit_problems_read_only_commits(anchored_workspace):
+    from keepsail.core.knowledge_records import records_at_commit
+    from keepsail.core.reconcile import commit_problems
+
+    w = anchored_workspace
+    implement_a(w, "src/store.py", "# @knowledge:d-store\nx = 2\n")
+    w.deliver()
+    w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "still one file each")
+    notes = [r for r in json.loads(json.dumps(
+        __import__("keepsail.core.knowledge", fromlist=["read_inputs"]).read_inputs(w.root)
+        .ledger["reconciles"]))]
+    head = git(w.root, "rev-parse", "HEAD")
+    records = records_at_commit(w.root, head).records.values()
+    assert commit_problems(w.root, base="main", head=head, head_records=records,
+                           notes=notes) == []
+    # The working tree is not read: an uncommitted edit changes nothing here ...
+    (w.root / "src/store.py").write_text("# @knowledge:d-store\nx = 9\n", encoding="utf-8")
+    assert commit_problems(w.root, base="main", head=head, head_records=records,
+                           notes=notes) == []
+    # ... a committed one makes the statement stale.
+    git(w.root, "commit", "-qam", "late edit")
+    head = git(w.root, "rev-parse", "HEAD")
+    problems = commit_problems(w.root, base="main", head=head, head_records=records,
+                               notes=notes)
+    assert [(p.record_id, p.reason) for p in problems] == [("d-store", "stale")]
+
+
+def test_removing_an_anchor_needs_a_statement(anchored_workspace):
+    w = anchored_workspace
+    implement_a(w, "src/store.py", "x = 1\n")
+    w.deliver()
+    out = w.cli("knowledge", "check", "--change", "change-a", code=2)
+    assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
+    # The statement for a removed last anchor is satisfiable, locally and at the gate.
+    w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "anchor moved out")
+    w.cli("knowledge", "check", "--change", "change-a")
+    attest(w)
+    result = verdict(w)
+    assert result.ok, result.blockers
+
+
+def test_a_new_anchor_counts_locally_once_added_as_it_will_at_the_gate(anchored_workspace):
+    from keepsail.core.knowledge import read_inputs
+    from keepsail.core.knowledge_records import records_at_commit
+    from keepsail.core.reconcile import commit_problems
+
+    w = anchored_workspace
+    implement_a(w, "src/db/choice.txt", "postgresql")
+    (w.root / "src/extra.py").write_text("# @knowledge:d-store\ny = 1\n", encoding="utf-8")
+    w.deliver()
+    # Untracked: not part of the Change yet, neither changed nor an anchor.
+    w.cli("knowledge", "check", "--change", "change-a")
+    git(w.root, "add", "src/extra.py")
+    out = w.cli("knowledge", "check", "--change", "change-a", code=2)
+    assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
+    w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "a second home")
+    notes = list(read_inputs(w.root).ledger["reconciles"])
+    assert set(notes[-1]["anchors"]) == {"src/store.py", "src/extra.py"}
+    git(w.root, "commit", "-qm", "add extra")
+    head = git(w.root, "rev-parse", "HEAD")
+    records = records_at_commit(w.root, head).records.values()
+    assert commit_problems(w.root, base="main", head=head, head_records=records,
+                           notes=notes) == []
+
+
+def test_a_non_ascii_path_counts_locally_as_at_the_gate(anchored_workspace):
+    from keepsail.core.knowledge import read_inputs
+    from keepsail.core.knowledge_records import records_at_commit
+    from keepsail.core.reconcile import commit_problems
+
+    w = anchored_workspace
+    implement_a(w, "src/db/choice.txt", "postgresql")
+    w.deliver()
+    name = "src/数据.py"
+    (w.root / name).write_text("# @knowledge:d-store\ny = 1\n", encoding="utf-8")
+    git(w.root, "add", name)
+    out = w.cli("knowledge", "check", "--change", "change-a", code=2)
+    assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
+    w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "a second home")
+    notes = list(read_inputs(w.root).ledger["reconciles"])
+    assert set(notes[-1]["anchors"]) == {"src/store.py", name}
+    git(w.root, "commit", "-qm", "add non-ascii")
+    head = git(w.root, "rev-parse", "HEAD")
+    records = records_at_commit(w.root, head).records.values()
+    assert commit_problems(w.root, base="main", head=head, head_records=records,
+                           notes=notes) == []
+
+
+def test_a_non_utf8_file_carries_no_anchor_on_either_side(anchored_workspace):
+    from keepsail.core.knowledge_records import records_at_commit
+    from keepsail.core.reconcile import commit_problems
+
+    w = anchored_workspace
+    implement_a(w, "src/db/choice.txt", "postgresql")
+    w.deliver()
+    (w.root / "src/latin.py").write_bytes("# @knowledge:d-store caf\xe9\n".encode("latin-1"))
+    git(w.root, "add", "src/latin.py")
+    w.cli("knowledge", "check", "--change", "change-a")
+    git(w.root, "commit", "-qm", "add latin-1")
+    head = git(w.root, "rev-parse", "HEAD")
+    records = records_at_commit(w.root, head).records.values()
+    assert commit_problems(w.root, base="main", head=head, head_records=records,
+                           notes=[]) == []
+
+
+def test_an_anchor_in_a_file_with_a_nul_byte_counts_everywhere(anchored_workspace):
+    """knowledge check recognizes it, so the reconcile obligation does too, locally and
+    at the gate (git grep -a, not -I)."""
+    from keepsail.core.knowledge import read_inputs
+    from keepsail.core.knowledge_records import records_at_commit
+    from keepsail.core.reconcile import commit_problems
+
+    w = anchored_workspace
+    implement_a(w, "src/db/choice.txt", "postgresql")
+    w.deliver()
+    (w.root / "src/zero_byte.py").write_bytes(b"# @knowledge:d-store\n\0\n")
+    git(w.root, "add", "src/zero_byte.py")
+    out = w.cli("knowledge", "check", "--change", "change-a", code=2)
+    assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
+    git(w.root, "commit", "-qm", "add nul")
+    head = git(w.root, "rev-parse", "HEAD")
+    records = records_at_commit(w.root, head).records.values()
+    missing = commit_problems(w.root, base="main", head=head, head_records=records, notes=[])
+    assert [(p.record_id, p.reason) for p in missing] == [("d-store", "missing")]
+    w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "binary-ish home")
+    notes = list(read_inputs(w.root).ledger["reconciles"])
+    assert "src/zero_byte.py" in notes[-1]["anchors"]
+    assert commit_problems(w.root, base="main", head=head, head_records=records,
+                           notes=notes) == []
+
+
+def test_commit_scope_takes_the_records_dir_from_the_commit(anchored_workspace):
+    from keepsail.core.reconcile import source_scope_at
+
+    w = anchored_workspace
+    (w.root / ".harness/knowledge.yaml").write_text(
+        "version: knowledge-config/v1\nrecords_dir: elsewhere\n", encoding="utf-8")
+    _, exclude = source_scope_at(w.root, "HEAD")
+    assert "docs/knowledge/**" in exclude and "elsewhere/**" not in exclude
+
+
+
+# --- session start ----------------------------------------------------------------------
+
+def resume(w: Workspace, *args: str) -> str:
+    from keepsail.cli import main
+
+    result = w.runner.invoke(main, ["--workspace", str(w.root), "change", "resume", *args])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_resume_renders_the_applicable_records_readably(use_workspace):
+    w = use_workspace
+    deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    out = resume(w, "change-b")
+    assert "## Knowledge that applies to change-b" in out
+    assert "### database-choice (constraint)" in out and "持久化统一 PostgreSQL" in out
+    assert "### db-layer (constraint)" in out
+    assert '"basis_digest"' not in out          # no raw JSON dump
+
+
+def test_session_start_without_an_active_change_lists_global_records(use_workspace,
+                                                                       monkeypatch):
+    from keepsail.cli import change
+
+    w = use_workspace
+    monkeypatch.setattr(change, "read_active_change_id", lambda root: None)
+    out = resume(w)
+    assert "## Global knowledge (no active Change)" in out
+    assert "### database-choice (constraint)" in out
+    assert "db-layer" not in out                  # path-scoped records need a Change
+
+
+def test_session_start_without_a_policy_prints_nothing(use_workspace, monkeypatch):
+    from keepsail.cli import change
+
+    w = use_workspace
+    (w.root / ".harness/knowledge-recognition.yaml").unlink()
+    monkeypatch.setattr(change, "read_active_change_id", lambda root: None)
+    assert resume(w).strip() == ""

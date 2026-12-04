@@ -116,8 +116,8 @@ def test_corrupt_adapters_yaml_wrong_shape_is_nonfatal(tmp_path: Path) -> None:
 
 def test_outer_section_has_decision_conformance(tmp_path: Path) -> None:
     """The outer framework section teaches the portable §4.1 local sensor: run
-    `decision check` at checkpoints, self-test a check with `ratify --dry-run`,
-    keep `decision check` / `doc check` green locally. Lives in the OUTER section
+    `knowledge check` at checkpoints, self-test a check with `knowledge bite-test`,
+    keep `knowledge check` / `doc check` green locally. Lives in the OUTER section
     (not a CC-specific adapter block) because these are plain CLI commands any
     agent runs."""
     agents = tmp_path / "AGENTS.md"

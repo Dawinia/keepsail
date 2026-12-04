@@ -56,7 +56,7 @@ class Verdict:
 
 def _integrity_ok(d: Decision) -> bool:
     """True if the decision's body still matches its ratified hash. Mirror the CI floor
-    (cli/decision.py): a tamper-detected decision must NOT have its arbitrary shell
+    (core/decision_check.py): a tamper-detected decision must NOT have its arbitrary shell
     check run automatically in the interactive loop (a trust control)."""
     if not d.ratified_text_hash:
         return True

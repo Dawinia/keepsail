@@ -2,15 +2,8 @@
 id: d-dangling-check
 status: ratified
 ratified_by: keepsail-product-owner
-ratified_at: '2026-12-01T09:40:30.197132Z'
-ratified_text_hash: sha256:bfd2be734d9a46269315156418f8769a53e6f0213ab73b4e3c5c07bcca985d8f
-last_reconciled_by: agent:claude-code
-last_reconciled_at: '2026-12-01T12:11:34.339813Z'
-last_reconcile_kind: self
-last_reconcile_justification: 'Anchor keyword renamed to @knowledge: and the records
-  directory exclusion now follows the configured records_dir. dangling_up (an anchor
-  naming a non-ratified id) still blocks and dangling_down (a ratified record with
-  no anchor) still warns; run_check is otherwise unchanged.'
+ratified_at: '2026-12-03T13:26:17.580753Z'
+ratified_text_hash: sha256:452b89d42ea173361e66bd50916a4877d3c1e4568d4eac6ee8178341e90322bb
 authority: constraint
 applies_to:
   global: true
@@ -20,18 +13,17 @@ recognition:
   decision: ratify
   by: keepsail-product-owner
   process: keepsail-owner-knowledge
-  at: '2026-12-01T09:40:30.197132Z'
-  fields_digest: sha256:4e2ac90712864aa0a8f507af1ffacf66181dc30e1257f5e2c74dc639ca6e3273
+  at: '2026-12-03T13:26:17.580753Z'
+  change_id: 2026-12-03-knowledge-use
+  fields_digest: sha256:2a688e54038a37ca9f763bbcc56627ac6d4970859da38429cd752deccbd80d16
   human_authorization:
     by: keepsail-product-owner
-    at: '2026-12-01T09:40:30.197132Z'
-    statement: interactive confirmation 'recognize 4' of ratify for d-knowledge-records
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-events-append-only
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-dangling-check
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-keepsail-pitfall-is-proposed-decision
-      (applies_to, authority, status, superseded_by, supersedes, text_hash)
-reconciled_anchors:
-  src/keepsail/core/decision_check.py: sha256:8b4876bf0ebc87e0e8e3749684c8d8582d7c243c06a34e4aef86e1d6d43ea30a
+    at: '2026-12-03T13:26:17.580753Z'
+    statement: interactive confirmation 'recognize 9' of ratify for d-dangling-check
+      (text_hash), d-events-append-only (text_hash), d-fixed-transition-matrix (text_hash),
+      d-gate-governs-git-product (text_hash), d-keepsail-identity-resolution-order
+      (text_hash), d-keepsail-pitfall-is-proposed-decision (text_hash), d-keepsail-single-gate-policy
+      (text_hash), d-knowledge-records (text_hash), d-state-pure-fold (text_hash)
 ---
 CI checks referential integrity: dangling-up blocks, dangling-down warns.
 
@@ -39,7 +31,7 @@ CI checks referential integrity: dangling-up blocks, dangling-down warns.
 The whole-repo referential-integrity check splits by direction: a dangling-up reference
 (a code `@knowledge:` anchor naming no ratified record) BLOCKS (exit 2); a dangling-down
 record (a ratified record with no code anchor) WARNS only. On any change to
-decision_check.py, confirm the up=block / down=warn semantics are preserved. Still holds ->
-`decision reconcile d-dangling-check`; broken -> `decision betray d-dangling-check` with a
-justification.
+decision_check.py, confirm the up=block / down=warn semantics are preserved. Still holds -> `keepsail knowledge reconcile <change> d-dangling-check --reason ...` in the Change that
+modified the anchored code; broken -> do not reconcile: stop and ask the owner to revise or
+retire this record.
 ```

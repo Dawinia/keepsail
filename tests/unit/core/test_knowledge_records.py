@@ -41,10 +41,10 @@ def _recognized(d: Decision, *, by: str = "owner", human: bool = False) -> Decis
     return d
 
 
-def test_unchanged_legacy_record_is_valid_and_reconcile_stamps_do_not_matter():
+def test_unchanged_legacy_record_is_valid_and_retired_stamps_do_not_matter():
     base = _ratified(legacy=True)
     head = _ratified(legacy=True)
-    head.reconciled_anchors = {"src/a.py": "sha256:x"}
+    head.legacy_fields = ("reconciled_anchors",)
     assert recognition_problems(*_sets([base], [head]), POLICY) == []
 
 

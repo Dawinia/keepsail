@@ -1,24 +1,32 @@
 ---
 id: d-keepsail-single-gate-policy
 status: ratified
-ratified_by: dawinialo@163.com
-ratified_at: '2026-10-23T14:02:36.491824Z'
+ratified_by: keepsail-product-owner
+ratified_at: '2026-12-03T13:26:17.580753Z'
 supersedes: d-single-gate-policy
-ratified_text_hash: sha256:d1c0a806764e84409b7e35ca60d5f70ef52d7dc8fb1a3f4c7f23a809df5080cc
-last_reconciled_by: agent:claude-code
-last_reconciled_at: '2026-12-01T12:11:40.656155Z'
-last_reconcile_kind: self
-last_reconcile_justification: gates/decisions.py changes only the anchor keyword in
-  four sentinels; the gate policy is still defined only in this module and read by
-  the in-process gate.
+ratified_text_hash: sha256:bf55cf682af40cbf8d6780aab8040089bea2f3c844a0e89d23c2b172b06cb29a
 authority: constraint
 applies_to:
   global: true
+source:
+- legacy decision ratified by the owner 2026-10-23 (63edce8, superseding d-single-gate-policy
+  from ceada54)
+- re-review text updated in docs/plans/2026-12-03-knowledge-use.md (RECORDS)
 recognition:
-  decision: legacy-ratify
-  note: ratified before Git-resident knowledge records; pending owner batch review
-reconciled_anchors:
-  src/keepsail/gates/decisions.py: sha256:280e13f763e6d8966b46d8b4b5ecb240f64ff57a0cce6eafb5250fb4fefae6ef
+  decision: ratify
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-03T13:26:17.580753Z'
+  change_id: 2026-12-03-knowledge-use
+  fields_digest: sha256:ade5682e95c3b7e820368716c479f3dc16791731fe9c36161251c59dc69570c4
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-03T13:26:17.580753Z'
+    statement: interactive confirmation 'recognize 9' of ratify for d-dangling-check
+      (text_hash), d-events-append-only (text_hash), d-fixed-transition-matrix (text_hash),
+      d-gate-governs-git-product (text_hash), d-keepsail-identity-resolution-order
+      (text_hash), d-keepsail-pitfall-is-proposed-decision (text_hash), d-keepsail-single-gate-policy
+      (text_hash), d-knowledge-records (text_hash), d-state-pure-fold (text_hash)
 ---
 Gate policy lives in one module (gates.decisions); the in-process gate reads it, neither invents nor forks policy.
 
@@ -46,7 +54,7 @@ stay disjoint, so branch ordering cannot change a verdict — there is a unit te
 tests/unit/gates asserting exactly this; (b) allowances are hard-coded path whitelists
 and are NEVER derived from gitignore status — see the d-gate-governs-git-product record.
 
-Confirm the reader still defers to this single SSOT module. Still holds ->
-`decision reconcile d-keepsail-single-gate-policy`; broken -> `decision betray
-d-keepsail-single-gate-policy` with a justification.
+Confirm the reader still defers to this single SSOT module. Still holds -> `keepsail knowledge reconcile <change> d-keepsail-single-gate-policy --reason ...` in the Change that
+modified the anchored code; broken -> do not reconcile: stop and ask the owner to revise or
+retire this record.
 ```

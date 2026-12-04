@@ -174,6 +174,7 @@ class Workspace:
         root = self.root
         git(root, "switch", "-qc", f"candidate-{self.change}")
         self.cli("change", "start", self.change, "--framework", "plain")
+        self.deliver(scope="[plan.md, src/db]")
         self.cli(
             "plan",
             "ready",
@@ -233,7 +234,7 @@ class Workspace:
         arg = "--evidence" if command == "import" else "--record"
         return self.cli("knowledge", command, arg, str(self.write(payload)), code=code)["data"]
 
-    def deliver(self) -> dict:
+    def deliver(self, *, scope: str | None = None, code: int = 0) -> dict:
         self.counter += 1
         return self.cli(
             "knowledge",
@@ -243,7 +244,9 @@ class Workspace:
             f"delivery-{self.counter}",
             "--expected-revision",
             self.revision(),
-        )["data"]
+            *(["--scope", scope] if scope is not None else []),
+            code=code,
+        ).get("data", {})
 
     def recognize(self, v: dict, *, decision: str = "ratify") -> str:
         """The owner's recognition for this Change, written as the record file it produces."""
@@ -678,3 +681,46 @@ def test_independence_check_treats_a_parent_path_as_dependent(workspace):
     _challenge(w, digest, w.deliver()["delivery_id"], dependent_paths=["src/db"])
     with pytest.raises(KnowledgeError, match="unresolved dependent challenge"):
         check(w.root, "change-a", paths=["src"])
+
+
+def test_a_source_only_edit_keeps_the_delivery_current(workspace: Workspace):
+    """#168: source is not part of a supplied version's identity; the text is."""
+    from keepsail.core.knowledge import stale_detail
+
+    w = workspace
+    w.recognize(version())
+    w.deliver()
+    w.recognize({**version(), "source": ["owner: Use PostgreSQL", "later note"]})
+    inputs = read_inputs(w.root)
+    assert current_delivery(inputs.ledger, "change-a", report(w.root, "change-a", inputs=inputs))
+    w.recognize(version(body="持久化统一 PostgreSQL 16"))
+    inputs = read_inputs(w.root)
+    view = report(w.root, "change-a", inputs=inputs)
+    assert current_delivery(inputs.ledger, "change-a", view) is None
+    assert "changed: database-choice" in stale_detail(inputs.ledger, "change-a", view)
+
+
+def test_the_writer_uses_the_same_delivery_comparison(workspace: Workspace):
+    """#168 at the writer: a delivery computed before a source-only edit is still written;
+    one computed before a text edit is refused."""
+    from keepsail.cli.knowledge import _submit
+    from keepsail.core.knowledge import SUPPLY_EVENT
+
+    w = workspace
+    w.recognize(version())
+
+    def request(op: str) -> dict:
+        view = report(w.root, "change-a")
+        return {"schema_version": PROTOCOL, "operation_id": op,
+                "expected_revision": w.revision(), "change_id": "change-a",
+                "delivery": {k: view[k] for k in ("change_id", "constraints", "guidance",
+                                                  "basis_digest", "evaluated", "context",
+                                                  "exemptions")}}
+
+    before_source_edit = request("writer-source")
+    w.recognize({**version(), "source": ["owner: Use PostgreSQL", "later note"]})
+    _submit(w.root, SUPPLY_EVENT, before_source_edit)
+    before_text_edit = request("writer-text")
+    w.recognize(version(body="持久化统一 PostgreSQL 16"))
+    with pytest.raises(KnowledgeError, match="does not equal the current applicable set"):
+        _submit(w.root, SUPPLY_EVENT, before_text_edit)

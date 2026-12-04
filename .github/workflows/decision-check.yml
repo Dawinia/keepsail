@@ -12,10 +12,9 @@ jobs:
         with: { python-version: "3.12" }
       - name: Install package
         run: pip install -e ".[dev]"
-      - name: Decision conformance (dangling check + tier-2 reconcile gate)
-        # Merge-boundary invocation: --gate-reconcile blocks (exit 2) on any suspect /
-        # unreconciled tier-2 decision (anchored code changed without a recorded
-        # re-review), in addition to the tier-1 dangling/integrity/check gates. The
-        # local feedforward sensor (AGENTS.md) stays plain `knowledge check` (warn-only) —
-        # routing locally, teeth at the merge boundary (design §5 / §7.3).
-        run: keepsail knowledge check --gate-reconcile
+      - name: Knowledge conformance (dangling, text locks, executable checks)
+        # Tier-1 executable checks, dangling-up and record text locks block here. The
+        # tier-2 reconcile obligation is not checked here: it is a statement in each
+        # Change's trace, checked by attest-verify (merge-gate.yml) with the trusted
+        # base's code, so a PR cannot weaken the check that judges it.
+        run: keepsail knowledge check

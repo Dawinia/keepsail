@@ -10,7 +10,6 @@ COMMAND_NAMES = [
     "adapter",
     "attest",
     "change",
-    "decision",
     "doc",
     "done",
     "event",

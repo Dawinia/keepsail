@@ -3,24 +3,13 @@ from pathlib import Path
 
 import yaml
 
-from keepsail.core.decision_check import fingerprint_file, run_check
+from keepsail.core.decision_check import run_check
 from keepsail.core.decisions import compute_body_hash
 
 
 def _w(p: Path, text: str) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text, encoding="utf-8")
-
-
-def test_fingerprint_ignores_checkout_line_ending_conversion(tmp_path: Path) -> None:
-    source = tmp_path / "src/x.py"
-    source.parent.mkdir(parents=True)
-    source.write_bytes(b"first\r\nsecond\r\n")
-    windows_checkout = fingerprint_file(tmp_path, "src/x.py")
-
-    source.write_bytes(b"first\nsecond\n")
-
-    assert fingerprint_file(tmp_path, "src/x.py") == windows_checkout
 
 
 def _ratified(root: Path, did: str) -> None:
@@ -152,65 +141,20 @@ def test_ratified_without_hash_warns_not_blocks(tmp_path):
     assert res.ok is True   # warn-only, must NOT block
 
 
-# --- tier-2 reviewable-anchor suspect invariant ----------------------------
+# --- retired reconcile stamps ------------------------------------------------
+# Reconcile is a statement in a Change's trace (core/reconcile.py, tests in
+# test_reconcile.py); this check only warns about stamps left in record files.
 
-def _write_tier2(ws: Path, *, reconciled_anchors=None, status="ratified",
-                 anchor_src="src/x.py") -> None:
-    """Emit a well-formed ratified tier-2 record (``review`` block, valid
-    body hash) + anchor a source file with ``# @knowledge:d-t2``."""
+def test_retired_reconcile_stamps_only_warn(tmp_path):
     body = "```review\nthe author must hand-review this.\n```"
-    fm: dict[str, object] = {"id": "d-t2", "status": status,
-                             "ratified_text_hash": compute_body_hash(body)}
-    if reconciled_anchors is not None:
-        fm["reconciled_anchors"] = dict(reconciled_anchors)
-    fm_text = yaml.safe_dump(fm, sort_keys=False).strip()
-    _w(ws / "docs/knowledge/d-t2.md", f"---\n{fm_text}\n---\n{body}\n")
-    _w(ws / anchor_src, "# @knowledge:d-t2\nx = 1\n")
-
-
-def test_tier2_unreconciled_when_anchored_but_no_baseline(tmp_path):
-    _write_tier2(tmp_path)  # NO reconciled_anchors
+    fm = {"id": "d-t2", "status": "ratified", "ratified_text_hash": compute_body_hash(body),
+          "reconciled_anchors": {"src/x.py": "sha256:old"}}
+    _w(tmp_path / "docs/knowledge/d-t2.md",
+       f"---\n{yaml.safe_dump(fm, sort_keys=False).strip()}\n---\n{body}\n")
+    _w(tmp_path / "src/x.py", "# @knowledge:d-t2\nx = 2\n")
     res = run_check(tmp_path)
-    assert "d-t2" in res.unreconciled_tier2
-    assert not res.suspect_tier2
-
-
-def test_tier2_clean_when_baseline_matches(tmp_path):
-    _write_tier2(tmp_path, reconciled_anchors={})  # placeholder, fixed below
-    baseline = {"src/x.py": fingerprint_file(tmp_path, "src/x.py")}
-    _write_tier2(tmp_path, reconciled_anchors=baseline)
-    res = run_check(tmp_path)
-    assert not res.suspect_tier2 and not res.unreconciled_tier2
-
-
-def test_tier2_suspect_when_anchored_file_changes(tmp_path):
-    _write_tier2(tmp_path)
-    baseline = {"src/x.py": fingerprint_file(tmp_path, "src/x.py")}
-    _write_tier2(tmp_path, reconciled_anchors=baseline)
-    # mutate the anchored file AFTER recording the baseline
-    _w(tmp_path / "src/x.py", "# @knowledge:d-t2\nx = 1\ny = 2\n")
-    res = run_check(tmp_path)
-    assert [s.id for s in res.suspect_tier2] == ["d-t2"]
-    assert "src/x.py" in res.suspect_tier2[0].changed_files
-
-
-def test_tier2_suspect_on_new_anchor_not_in_baseline(tmp_path):
-    _write_tier2(tmp_path)
-    baseline = {"src/x.py": fingerprint_file(tmp_path, "src/x.py")}
-    _write_tier2(tmp_path, reconciled_anchors=baseline)
-    # a second anchored file absent from the baseline
-    _w(tmp_path / "src/y.py", "# @knowledge:d-t2\nz = 3\n")
-    res = run_check(tmp_path)
-    assert "src/y.py" in res.suspect_tier2[0].changed_files
-
-
-def test_retired_tier2_never_suspect(tmp_path):
-    _write_tier2(tmp_path, status="retired")
-    baseline = {"src/x.py": fingerprint_file(tmp_path, "src/x.py")}
-    _write_tier2(tmp_path, reconciled_anchors=baseline, status="retired")
-    _w(tmp_path / "src/x.py", "# @knowledge:d-t2\nx = 1\ny = 2\n")
-    res = run_check(tmp_path)
-    assert not res.suspect_tier2 and not res.unreconciled_tier2
+    assert res.legacy_stamped == ["d-t2"]
+    assert res.ok is True
 
 
 def test_tier1_to_tier2_body_edit_is_integrity_violation(tmp_path):
@@ -232,14 +176,3 @@ def test_tier1_to_tier2_body_edit_is_integrity_violation(tmp_path):
     res = run_check(tmp_path)
     assert any(v.id == "d-flip" for v in res.integrity_violations)
 
-
-def test_tier1_and_tier3_untouched_by_suspect_logic(tmp_path):
-    # tier-1: ```check block
-    _w(tmp_path / "docs/knowledge/d-c.md",
-       "---\nid: d-c\nstatus: ratified\n---\n```check\ntrue\n```\n")
-    _w(tmp_path / "src/c.py", "# @knowledge:d-c\n")
-    # tier-3: no fenced block at all
-    _ratified(tmp_path, "d-ctx")
-    _w(tmp_path / "src/ctx.py", "# @knowledge:d-ctx\n")
-    res = run_check(tmp_path)
-    assert not res.suspect_tier2 and not res.unreconciled_tier2

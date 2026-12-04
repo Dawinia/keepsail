@@ -172,6 +172,9 @@ def test_completion_recovers_a_partial_suffix_with_active_knowledge(tmp_path, mo
     })
     change = "delivery"
     path = repo.harness / "events.jsonl"
+    repo.ok("change", "start", change, "--framework", "plain")
+    repo.ok("knowledge", "deliver", change, "--operation-id", "for-plan",
+            "--expected-revision", _knowledge_revision(path), "--scope", "[plan.md]")
     repo.approve(change, OWNER_PROCESS, policy, start=False)
     repo.ok("knowledge", "deliver", change, "--operation-id", "for-start",
             "--expected-revision", _knowledge_revision(path))

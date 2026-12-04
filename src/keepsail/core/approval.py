@@ -151,8 +151,13 @@ def make_plan_subject(
     commitments: Iterable[dict[str, Any]],
     prior_approval: str | None = None,
     ref: str | None = None,
+    scope: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Build an immutable plan subject from a finite adopted artifact set."""
+    """Build an immutable plan subject from a finite adopted artifact set.
+
+    scope is the estimate the plan_ready carrying this subject will leave in effect;
+    the knowledge basis is computed under it (it replaces the stored estimate).
+    """
     manifest = [
         _artifact_snapshot(root, path, role, ref)
         for path, role in sorted(artifacts, key=lambda pair: pair[0])
@@ -194,7 +199,7 @@ def make_plan_subject(
         "commitments": commitment_list,
     }
     from keepsail.core.knowledge import report
-    knowledge = report(root, change_id)
+    knowledge = report(root, change_id, scope=scope)
     if knowledge["coverage"] != "not_recorded":
         subject["knowledge_basis"] = {
             "version": "knowledge-basis/v1", "digest": knowledge["basis_digest"]}

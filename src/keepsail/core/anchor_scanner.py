@@ -2,9 +2,10 @@
 
 Walks a workspace and collects every `<keyword><id>` sentinel comment present in
 source, where `<keyword>` is supplied by the caller. The current callers are
-`knowledge check` and `decision reconcile`, which pass `@knowledge:` to locate record
-anchors in the codebase. The keyword is a required argument: the scanner makes no
-assumption about which anchor namespace it is asked to find.
+`knowledge check` and `knowledge reconcile` (core/reconcile.py), which pass
+`@knowledge:` to locate record anchors in the codebase. The keyword is a required
+argument: the scanner makes no assumption about which anchor namespace it is asked
+to find.
 
 Both the regex and the git-aware file walk live here in core/ so callers cannot
 drift apart. The scanner is intentionally pure — it has no notion of events,
@@ -71,14 +72,15 @@ def _list_files(root: Path) -> list[Path]:
     the git binary is unavailable.
     """
     try:
-        out: subprocess.CompletedProcess[str] = subprocess.run(
-            ["git", "ls-files"],
+        # -z: literal, unquoted paths (Git quotes non-ASCII names in line mode), the
+        # same form the commit-side `git grep -z` reads.
+        out: subprocess.CompletedProcess[bytes] = subprocess.run(
+            ["git", "ls-files", "-z"],
             cwd=root,
             capture_output=True,
-            text=True,
             check=True,
         )
-        return [root / line for line in out.stdout.splitlines() if line.strip()]
+        return [root / name for name in out.stdout.decode("utf-8").split("\0") if name]
     except (subprocess.CalledProcessError, FileNotFoundError):
         # Not a git repo (or git not installed): walk visible files only.
         # Skip any path containing a dot-prefixed segment so `.git/`, `.venv/`,

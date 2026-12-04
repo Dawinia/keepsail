@@ -37,18 +37,18 @@ Source files stay blocked; only the recorded marked-`.md` plan doc is editable t
 
 Some of what you learn while building is negative: don't do this, here be dragons,
 doing X also requires Y. keepsail has no separate place for that. A `proposed`
-decision record *is* the place.
+knowledge record (`keepsail knowledge new`) *is* the place.
 
 A proposed record is the state for "we got burned, we haven't settled the rule yet".
-Filing one costs nothing — `decision check` excludes anything not yet ratified from every
+Filing one costs nothing — `knowledge check` excludes anything not yet ratified from every
 verdict, so it cannot block a teammate — and it stays out of the tier tally. Its
-advantage over a notes file is the **exit**: `ratify` it once you can state the rule (arm
-it with a check if the violation has a mechanical signature), or `retire` it once it stops
-being true. A note has no exit, which is why notes files fill up with entries nobody can
+advantage over a notes file is the **exit**: the owner ratifies it (`knowledge recognize
+--decision ratify`) once the rule can be stated (arm it with a check if the violation has a
+mechanical signature), or retires it once it stops being true. A note has no exit, which is why notes files fill up with entries nobody can
 tell are still valid.
 
 One exception, worth knowing before you act on the above: **filing is free, anchoring is
-not.** Attaching a `@decision:` sentinel to a record that is not yet ratified makes it a
+not.** Attaching a `@knowledge:` sentinel to a record that is not yet ratified makes it a
 dangling-up reference, which is a hard CI failure. Anchoring a record at the site it
 describes is otherwise good practice — just wait until the record is ratified.
 
@@ -65,9 +65,9 @@ one contributing center and could not be searched usefully by its own knowledge
 architect. The forms that survive in the field all impose an entry condition:
 an executable detector (Clippy's lints), a subject stable enough not to move
 (PostgreSQL's "Don't Do This"), or a named replacement (the AntiPatterns catalogue).
-A decision record can carry all three, and adds two those forms lack: a lifecycle
-that retires it, and anchors that flag it as suspect when the code it describes
-changes.
+A knowledge record can carry all three, and adds two those forms lack: a lifecycle
+that retires it, and anchors that make a Change re-review it (`knowledge reconcile`)
+when that Change modifies the code it describes.
 
 ## keepsail does not review your code for you
 
@@ -126,7 +126,7 @@ That one sentence explains every narrowing in the state table:
 - **The change's plan document is writable in `INTENT_DECLARED`**, at any path
   matching `.harness/plan-paths.yaml` (default `docs/plans/*<slug>*.md`). Every
   pattern must contain `{slug}`, so the allowance is bound to the active change and
-  can never name `AGENTS.md` or a ratified decision record. That file is *tracked*,
+  can never name `AGENTS.md` or a ratified knowledge record. That file is *tracked*,
   so widening the allowance is itself a gated edit.
 - **The change's scratch area `.harness/scratch/<slug>/` is writable in every
   state**, including terminal ones. It is gitignored, never enters a review bundle,

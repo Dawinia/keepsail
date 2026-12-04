@@ -2,8 +2,8 @@
 
 The scanner takes a required ``keyword`` and collects every ``<keyword><id>``
 sentinel found beneath a workspace root. These tests exercise the pure function
-directly with synthetic fixtures; the live callers (`decision check` /
-`decision show`) pass ``keyword="@knowledge:"``.
+directly with synthetic fixtures; the live callers (`knowledge check` /
+`knowledge reconcile`) pass ``keyword="@knowledge:"``.
 """
 from __future__ import annotations
 

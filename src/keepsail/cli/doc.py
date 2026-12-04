@@ -1,6 +1,7 @@
 """`doc` subgroup — regen-and-diff gate for derivable docs (design 2026-06-11)."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -12,6 +13,31 @@ from keepsail.core.doc_check import run_doc_check, truncate_diff
 from keepsail.core.doc_refs import scan_doc_refs
 from keepsail.core.paths import HarnessNotInitialized, find_harness_root
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+
+_WORD = re.compile(r"[a-z][a-z0-9-]*")
+
+
+def command_resolves(tokens: tuple[str, ...]) -> bool:
+    """Whether `keepsail <tokens>` names a real command. Global options before the command
+    are skipped (with their value when they take one); a group's next word must be one of
+    its subcommands. A placeholder (`<command>`) or a bare option is not a claim."""
+    from keepsail.cli import main
+
+    ctx = click.Context(main)
+    takes_value = {name for p in main.params if isinstance(p, click.Option)
+                   and not p.is_flag and not p.count for name in p.opts}
+    i = 0
+    while i < len(tokens) and tokens[i].startswith("-"):
+        i += 2 if tokens[i] in takes_value else 1
+    if i >= len(tokens) or not _WORD.fullmatch(tokens[i]):
+        return True
+    command = main.get_command(ctx, tokens[i])
+    if command is None:
+        return False
+    rest = tokens[i + 1:]
+    if isinstance(command, click.Group) and rest and _WORD.fullmatch(rest[0]):
+        return command.get_command(click.Context(command, parent=ctx), rest[0]) is not None
+    return True
 
 
 def _resolve(ctx: click.Context, sub: str) -> Path:
@@ -31,11 +57,13 @@ def doc_group() -> None:
 @click.option("--fix", is_flag=True, help="Regenerate drifted docs in place.")
 @click.pass_context
 def check_cmd(ctx: click.Context, fix: bool) -> None:
-    """Regen-and-diff every registered derived doc. Honors global --json."""
+    """Regen-and-diff every registered derived doc, and resolve the commands the registered
+    `command_docs` teach against this CLI. Honors global --json."""
     root = _resolve(ctx, "doc check")
 
-    result = run_doc_check(root, fix=fix)
-    status: Status = "fail" if (result.drift or result.failed or result.errors) else "pass"
+    result = run_doc_check(root, fix=fix, resolves=command_resolves)
+    status: Status = ("fail" if (result.drift or result.failed or result.errors
+                                 or result.unknown_commands) else "pass")
 
     if ctx.obj.get("json"):
         click.echo(json_envelope(
@@ -47,6 +75,8 @@ def check_cmd(ctx: click.Context, fix: bool) -> None:
                 "drift": [{"path": d.path, "diff": truncate_diff(d.diff)} for d in result.drift],
                 "failed": [{"path": f.path, "command": f.command, "error": f.error}
                            for f in result.failed],
+                "unknown_commands": [{"path": u.path, "line": u.line, "command": u.command}
+                                     for u in result.unknown_commands],
             },
             errors=[{"code": e.code, "message": e.message, "file": e.file}
                     for e in result.errors],
@@ -59,6 +89,9 @@ def check_cmd(ctx: click.Context, fix: bool) -> None:
         for d in result.drift:
             click.echo(f"DRIFT {d.path}", err=True)
             click.echo(d.diff, err=True)
+        for u in result.unknown_commands:
+            click.echo(f"UNKNOWN-COMMAND {u.path}:{u.line} `{u.command}` (no such command)",
+                       err=True)
         if status == "pass":
             click.echo("doc check: clean" if not fix else "doc check: fixed")
     sys.exit(result.exit_code)

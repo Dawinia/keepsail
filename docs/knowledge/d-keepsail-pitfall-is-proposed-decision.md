@@ -2,16 +2,9 @@
 id: d-keepsail-pitfall-is-proposed-decision
 status: ratified
 ratified_by: keepsail-product-owner
-ratified_at: '2026-12-01T09:40:30.197132Z'
+ratified_at: '2026-12-03T13:26:17.580753Z'
 supersedes: d-pitfall-is-proposed-decision
-ratified_text_hash: sha256:bdddf2753dfdaf8cf0cc9ef25fe59b8227a1fdcba4c7bc910d534061b78060c7
-last_reconciled_by: agent:claude-code
-last_reconciled_at: '2026-12-01T12:11:39.614684Z'
-last_reconcile_kind: self
-last_reconcile_justification: decision_check.py still builds the ratified set from
-  status == ratified only, so a proposed record stays absent from every verdict and
-  free to file; the sentinel still sits on that comprehension. The other changes are
-  the anchor keyword and the configured records directory.
+ratified_text_hash: sha256:f6c2b75c734757d5fe44e502288beda1a94d70721ac347cbc1fb8e12dc73823d
 authority: constraint
 applies_to:
   global: true
@@ -21,18 +14,17 @@ recognition:
   decision: ratify
   by: keepsail-product-owner
   process: keepsail-owner-knowledge
-  at: '2026-12-01T09:40:30.197132Z'
-  fields_digest: sha256:b0946a22642830f3f5e5e6c7d53c73ad5ec17491ec970eacc50702d462faebfa
+  at: '2026-12-03T13:26:17.580753Z'
+  change_id: 2026-12-03-knowledge-use
+  fields_digest: sha256:22bac3fba58e23e3391681a6f80b9d921547c86816f33c7401e650890c7e3ba6
   human_authorization:
     by: keepsail-product-owner
-    at: '2026-12-01T09:40:30.197132Z'
-    statement: interactive confirmation 'recognize 4' of ratify for d-knowledge-records
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-events-append-only
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-dangling-check
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-keepsail-pitfall-is-proposed-decision
-      (applies_to, authority, status, superseded_by, supersedes, text_hash)
-reconciled_anchors:
-  src/keepsail/core/decision_check.py: sha256:8b4876bf0ebc87e0e8e3749684c8d8582d7c243c06a34e4aef86e1d6d43ea30a
+    at: '2026-12-03T13:26:17.580753Z'
+    statement: interactive confirmation 'recognize 9' of ratify for d-dangling-check
+      (text_hash), d-events-append-only (text_hash), d-fixed-transition-matrix (text_hash),
+      d-gate-governs-git-product (text_hash), d-keepsail-identity-resolution-order
+      (text_hash), d-keepsail-pitfall-is-proposed-decision (text_hash), d-keepsail-single-gate-policy
+      (text_hash), d-knowledge-records (text_hash), d-state-pure-fold (text_hash)
 ---
 Negative knowledge is recorded as a proposed decision record; Keepsail grows no parallel pitfall corpus.
 
@@ -81,8 +73,9 @@ for unrelated reasons and anchoring it would spend the reconcile budget on noise
 Negative knowledge is recorded as a proposed decision record; there is no parallel
 pitfall directory, no pitfall record type, no hand-maintained usage metadata. The
 load-bearing precondition is that filing one is free: the `ratified` set comprehension in
-`core/decision_check.py` excludes it, and that set is what drives dangling-down,
-the effective-ratified set, and the tier-2 suspect and unreconciled loops.
+`core/decision_check.py` excludes it, and that set is what drives dangling-down and
+the effective-ratified set; only ratified records carry a reconcile obligation
+(`core/reconcile.py`).
 
 On any change to `core/decision_check.py`, confirm a proposed record is still absent from
 that set and therefore still free to file. If it is not, this decision has become advice
@@ -95,6 +88,7 @@ Note what this criterion does *not* claim: a proposed record can still fail CI i
 anchors it, because dangling-up is computed against the ratified set. Filing is free;
 anchoring is not.
 
-Still holds -> `decision reconcile d-keepsail-pitfall-is-proposed-decision`; broken ->
-`decision betray d-keepsail-pitfall-is-proposed-decision` with a justification.
+Still holds -> `keepsail knowledge reconcile <change> d-keepsail-pitfall-is-proposed-decision --reason ...` in the Change that
+modified the anchored code; broken -> do not reconcile: stop and ask the owner to revise or
+retire this record.
 ```

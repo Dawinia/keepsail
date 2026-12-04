@@ -2,14 +2,9 @@
 id: d-knowledge-records
 status: ratified
 ratified_by: keepsail-product-owner
-ratified_at: '2026-12-01T09:40:30.197132Z'
+ratified_at: '2026-12-03T13:26:17.580753Z'
 supersedes: d-decision-records
-ratified_text_hash: sha256:c310c69614bb7364dccc7d914a24d7127f8602d1f3394a4dcb43147586290817
-last_reconciled_by: agent:claude-code
-last_reconciled_at: '2026-12-01T14:30:05.964300Z'
-last_reconcile_kind: self
-last_reconcile_justification: core/decisions.py only rejects '.' as records_dir; the
-  record's carrier, lifecycle and field set are unchanged.
+ratified_text_hash: sha256:96b65c4e98f635cf28dd941ea829d1b1d862ab357580b2985e3d3e074509ee8f
 authority: constraint
 applies_to:
   global: true
@@ -19,18 +14,17 @@ recognition:
   decision: ratify
   by: keepsail-product-owner
   process: keepsail-owner-knowledge
-  at: '2026-12-01T09:40:30.197132Z'
-  fields_digest: sha256:972f7e140b228b326792df34ee43e8471f30ea83cf12273617eb7934bdf2f542
+  at: '2026-12-03T13:26:17.580753Z'
+  change_id: 2026-12-03-knowledge-use
+  fields_digest: sha256:51137438cb9712071994c4075659c40da824fefc7e3af3e76eddd808d8392802
   human_authorization:
     by: keepsail-product-owner
-    at: '2026-12-01T09:40:30.197132Z'
-    statement: interactive confirmation 'recognize 4' of ratify for d-knowledge-records
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-events-append-only
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-dangling-check
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-keepsail-pitfall-is-proposed-decision
-      (applies_to, authority, status, superseded_by, supersedes, text_hash)
-reconciled_anchors:
-  src/keepsail/core/decisions.py: sha256:0b6e2807719f3a875600b7d6d74d194f52883b17f3a49d8da4d97ceb2f467799
+    at: '2026-12-03T13:26:17.580753Z'
+    statement: interactive confirmation 'recognize 9' of ratify for d-dangling-check
+      (text_hash), d-events-append-only (text_hash), d-fixed-transition-matrix (text_hash),
+      d-gate-governs-git-product (text_hash), d-keepsail-identity-resolution-order
+      (text_hash), d-keepsail-pitfall-is-proposed-decision (text_hash), d-keepsail-single-gate-policy
+      (text_hash), d-knowledge-records (text_hash), d-state-pure-fold (text_hash)
 ---
 Knowledge records are one file per record in the configured records directory (default docs/knowledge/), with a four-state lifecycle, and only recognized issuers change their authority.
 
@@ -43,7 +37,7 @@ A record leaves proposed, is superseded or is retired only through a recognition
 or process named in the trusted .harness/knowledge-recognition.yaml; writing a rule into a
 record does not recognize it, and changing or ending an effective constraint needs a person's
 authorization. On any change to core/decisions.py, confirm the one-file-per-record model, the
-four-state lifecycle and the recognition requirement are preserved. Still holds ->
-`decision reconcile d-knowledge-records`; broken -> `decision betray d-knowledge-records` with a
-justification.
+four-state lifecycle and the recognition requirement are preserved. Still holds -> `keepsail knowledge reconcile <change> d-knowledge-records --reason ...` in the Change that
+modified the anchored code; broken -> do not reconcile: stop and ask the owner to revise or
+retire this record.
 ```

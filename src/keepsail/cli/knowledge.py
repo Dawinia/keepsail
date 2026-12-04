@@ -28,6 +28,8 @@ from keepsail.core.knowledge import (
     _inputs_from_content,
     change_revision,
     check,
+    delivery_is_current,
+    export_for_review,
     load_ledger,
     load_policy,
     policy_configuration,
@@ -173,34 +175,49 @@ def record_evidence(ctx: click.Context, record: str) -> None:
 @click.argument("change")
 @click.option("--operation-id", required=True)
 @click.option("--expected-revision", required=True)
+@click.option("--scope", "scope_raw", default=None,
+              help="Scope estimate the next `plan ready` will carry (same format as its "
+                   "--scope); replaces the stored scope for this delivery.")
 @click.pass_context
-def deliver(ctx: click.Context, change: str, operation_id: str, expected_revision: str) -> None:
+def deliver(ctx: click.Context, change: str, operation_id: str, expected_revision: str,
+            scope_raw: str | None) -> None:
     """Retain the exact applicable set (record versions and texts) before printing it."""
 
-    _run(ctx, "knowledge deliver", lambda root: deliver_knowledge(
-        root, change, operation_id, expected_revision,
-    ))
+    def action(root: Path) -> dict[str, Any]:
+        scope = None
+        if scope_raw is not None:
+            from keepsail.cli.plan import _resolve_scope_files, _ScopeError
+            try:
+                scope = list(_resolve_scope_files(scope_raw))
+            except _ScopeError as exc:
+                raise KnowledgeError(str(exc)) from exc
+        return deliver_knowledge(root, change, operation_id, expected_revision, scope=scope)
+
+    _run(ctx, "knowledge deliver", action)
 
 
 def deliver_knowledge(root: Path, change: str, operation_id: str,
-                      expected_revision: str) -> dict[str, Any]:
+                      expected_revision: str, *,
+                      scope: list[str] | None = None) -> dict[str, Any]:
     """Shared supply operation; preserves CAS and replay semantics."""
     policy = load_policy(root)
     path = events_path(root)
     content = path.read_bytes() if path.exists() else b""
     ledger, revision = load_ledger(path, policy, _content=content)
     prior = ledger["operations"].get(operation_id)
+    request: dict[str, Any]
     if prior:
         request = prior["request"]
         if (
             request["change_id"] != change
             or request["expected_revision"] != expected_revision
             or "delivery" not in request
+            or request.get("scope") != scope
         ):
             raise KnowledgeError("operation ID reused for a different delivery", exit_code=5)
     else:
         inputs = _inputs_from_content(policy, None, ledger, revision, content)
-        view = report(root, change, inputs=inputs)
+        view = report(root, change, inputs=inputs, scope=scope)
         if view["coverage"] == "not_recorded":
             raise KnowledgeError("no owner-activated knowledge policy", exit_code=3)
         request = {
@@ -214,13 +231,11 @@ def deliver_knowledge(root: Path, change: str, operation_id: str,
                           "evaluated", "context", "exemptions")
             },
         }
+        if scope is not None:
+            request["scope"] = scope
     result = _submit(root, SUPPLY_EVENT, request)
-    current = report(root, change)
-    result["stale"] = (
-        result["basis_digest"] != current["basis_digest"]
-        or result["constraints"] != current["constraints"]
-        or result["guidance"] != current["guidance"]
-    )
+    current = report(root, change, scope=scope)
+    result["stale"] = not delivery_is_current(result, current)
     result["missing_observations"] = ["recipient-acquisition", "understanding", "compliance"]
     result["limits"] = ["explicit-rules-only", "single-repository"]
     return result
@@ -263,6 +278,57 @@ def show(ctx: click.Context, record_id: str | None, change: str | None) -> None:
         return data
 
     _run(ctx, "knowledge show", action)
+
+
+@knowledge_group.command("export")
+@click.argument("change")
+@click.option("--for", "kind", type=click.Choice(["plan", "code"]), required=True,
+              help="The subject awaiting review whose constraints to export.")
+@click.pass_context
+def export(ctx: click.Context, change: str, kind: str) -> None:
+    """Export the applicable constraints bound to the subject awaiting review (read-only).
+
+    The output goes verbatim into the reviewer's packet. Valid only while that exact
+    subject awaits its conclusion and the latest delivery is current.
+    """
+    _run(ctx, "knowledge export", lambda root: export_for_review(root, change, kind))
+
+
+@knowledge_group.command("reconcile")
+@click.argument("change")
+@click.argument("record_id")
+@click.option("--reason", required=True,
+              help="Why the record still holds for the changed anchored code.")
+@click.option("--operation-id", default=None, help="Defaults to a new id.")
+@click.option("--expected-revision", default=None,
+              help="Defaults to the Change's current knowledge revision.")
+@click.pass_context
+def reconcile(ctx: click.Context, change: str, record_id: str, reason: str,
+              operation_id: str | None, expected_revision: str | None) -> None:
+    """State in CHANGE's trace that tier-2 RECORD_ID still holds for the changed code.
+
+    The record's text hash and the fingerprints of every file anchoring it are taken
+    from the working tree; editing that code afterwards makes the statement stale. If
+    the record no longer holds, do not reconcile: stop and ask the owner.
+    """
+    from keepsail.core.reconcile import reconcile_note
+
+    def action(root: Path) -> dict[str, Any]:
+        try:
+            note = reconcile_note(root, record_id, reason)
+        except ValueError as exc:
+            raise KnowledgeError(str(exc)) from exc
+        ledger, _ = load_ledger(events_path(root), load_policy(root))
+        request = {
+            "schema_version": PROTOCOL,
+            "operation_id": operation_id or f"reconcile-{record_id}-{new_event_id()}",
+            "expected_revision": expected_revision or change_revision(ledger, change),
+            "change_id": change,
+            "record": note,
+        }
+        return _submit(root, NOTE_EVENT, request)
+
+    _run(ctx, "knowledge reconcile", action)
 
 
 # --- Knowledge records (Git-resident) -------------------------------------------------
@@ -494,14 +560,11 @@ def _resolve_root(ctx: click.Context, sub: str) -> Path:
 @click.option("--paths", multiple=True,
               help="With --change: declared independent action paths (segment prefixes).")
 @click.option("--changed", is_flag=True, help="Only run checks whose anchored files moved.")
-@click.option("--gate-reconcile", is_flag=True,
-              help="Merge-boundary teeth: exit 2 on any suspect/unreconciled tier-2 "
-                   "decision (default mode only warns).")
 @click.pass_context
-def check_records(ctx: click.Context, change: str | None, paths: tuple[str, ...], changed: bool,
-                  gate_reconcile: bool) -> None:
+def check_records(ctx: click.Context, change: str | None, paths: tuple[str, ...],
+                  changed: bool) -> None:
     """Record conformance (anchors, text locks, executable checks; up=block(2), down=warn,
-    record error=3) and, with --change, that Change's delivery obligations.
+    record error=3) and, with --change, that Change's delivery and reconcile obligations.
 
     Honors the GLOBAL --json flag (ctx.obj["json"]) → frozen json_envelope shape.
     """
@@ -541,10 +604,7 @@ def check_records(ctx: click.Context, change: str | None, paths: tuple[str, ...]
         exit_code, status = EXIT_NO_CONFIG, "fail"
     elif result.integrity_violations or check_failures or result.dangling_up or obligation_error:
         exit_code, status = EXIT_VALIDATION, "fail"
-    elif gate_reconcile and (result.suspect_tier2 or result.unreconciled_tier2):
-        exit_code, status = EXIT_VALIDATION, "fail"
-    elif (result.dangling_down or result.unhashed_ratified
-          or result.suspect_tier2 or result.unreconciled_tier2):
+    elif result.dangling_down or result.unhashed_ratified or result.legacy_stamped:
         exit_code, status = EXIT_OK, "warning"
     else:
         exit_code, status = EXIT_OK, "pass"
@@ -570,11 +630,7 @@ def check_records(ctx: click.Context, change: str | None, paths: tuple[str, ...]
                         {"id": f.id, "exit_code": f.exit_code, "detail": f.detail}
                         for f in check_failures
                     ],
-                    "suspect_tier2": [
-                        {"id": s.id, "changed_files": s.changed_files}
-                        for s in result.suspect_tier2
-                    ],
-                    "unreconciled_tier2": list(result.unreconciled_tier2),
+                    "legacy_stamped": list(result.legacy_stamped),
                     "hard_context": {"hard": hard, "context": context},
                     "obligations": obligations,
                     "obligation_error": obligation_error,
@@ -607,19 +663,9 @@ def check_records(ctx: click.Context, change: str | None, paths: tuple[str, ...]
             )
         for did in result.dangling_down:
             click.echo(f"warning: dangling-down {did} (ratified, no code anchor)")
-        for did in result.unreconciled_tier2:
-            click.echo(f"REVIEW-NEEDED {did} (tier-2, never reconciled — run "
-                       f"`decision reconcile {did}`)")
-        for s in result.suspect_tier2:
-            files = ", ".join(s.changed_files)
-            click.echo(f"REVIEW-NEEDED {s.id} (tier-2, anchored code changed: {files} — "
-                       f"re-review then `decision reconcile {s.id}` / `decision betray {s.id}`)")
-        if gate_reconcile:
-            for did in result.unreconciled_tier2:
-                click.echo(f"GATE-RECONCILE {did}: tier-2 never reconciled", err=True)
-            for s in result.suspect_tier2:
-                click.echo(f"GATE-RECONCILE {s.id}: tier-2 anchored code changed, no reconcile",
-                           err=True)
+        for did in result.legacy_stamped:
+            click.echo(f"warning: {did} still carries retired reconcile stamps "
+                       f"(reconciled_* / last_betray*); they are ignored — remove them")
         if obligation_error:
             click.echo(f"OBLIGATIONS {change}: {obligation_error}", err=True)
         elif obligations is not None:

@@ -120,10 +120,19 @@ each Change, and, where configured, runs a record's executable check. Treat
 `keepsail knowledge check` as a LOCAL SENSOR you consult while you work — CI runs it
 too as the un-bypassable floor, so keep it green locally.
 
+- **Before `plan ready`** deliver the applicable records for the plan's scope:
+  `keepsail knowledge deliver <change> --operation-id <id> --expected-revision <rev>
+  --scope <the same scope>`, and write the plan within them. Put
+  `keepsail knowledge export <change> --for plan|code` verbatim into every review
+  packet so the reviewer checks the subject against them.
 - **At natural checkpoints** (a chunk done, before you commit) run
   `keepsail knowledge check --changed`. A non-zero exit means you violated a
   ratified record or edited a ratified record's text — fix it before
   continuing; don't push the drift downstream to CI.
+- **Changed code that anchors a reviewable record?** Re-review the record against your
+  change, then `keepsail knowledge reconcile <change> <id> --reason "..."`
+  (`knowledge check --change <change>` lists what is missing). If the record no longer
+  holds, do not reconcile: stop and ask the owner.
 - **Never recognize knowledge yourself.** `keepsail knowledge recognize` is the
   owner's (or a recognized process's) act; it needs an interactive confirmation or a
   recognized conclusion. Don't hand-edit a record's status, authority, applicability

@@ -7,9 +7,10 @@ description: Use when a team adopting keepsail needs to figure out which archite
 
 ## Overview
 
-keepsail ships the mechanism to *lock* an architecture norm (`decision new` →
-write a check → `ratify` → `decision check`) and the guide that teaches *how* to
-write one check:
+keepsail ships the mechanism to *lock* an architecture norm (`keepsail knowledge new` →
+write a check → `keepsail knowledge bite-test` → the owner ratifies with
+`keepsail knowledge recognize` → `keepsail knowledge check`) and the guide that teaches
+*how* to write one check:
 https://github.com/Dawinia/keepsail/blob/main/docs/architecture-fitness.md
 
 This skill covers the prior step: **which rules should we lock?** In a mature
@@ -130,10 +131,11 @@ Mark each candidate's current status, because it changes the human's options:
 
 Close by pointing the human at the mechanism — do not restate it:
 
-> For each candidate you choose to lock: `decision new` → write the check +
+> For each candidate you choose to lock: `keepsail knowledge new` → write the check +
 > counterexample per
 > https://github.com/Dawinia/keepsail/blob/main/docs/architecture-fitness.md
-> → `ratify` (bite-test) → `decision check`.
+> → `keepsail knowledge bite-test` → the owner ratifies (`keepsail knowledge recognize`)
+> → `keepsail knowledge check`.
 
 You surface and rank; the human decides which hypotheses become rules.
 
@@ -145,7 +147,7 @@ garbage. Detect this first and route to a short branch:
 - Don't mine. Instead **offer** a few high-confidence **intent** norms derived from the
   product docs / vision / chosen stack, as candidate decisions the human may ratify. A
   ratified decision needs no check — it can be a body-frozen text decision.
-- Surface any validator/check that **already fits** as a candidate decision check.
+- Surface any validator/check that **already fits** as a candidate record check.
 - **Defer** layering rules until a skeleton exists, then switch back to recover mode.
 - Advise ratifying sparingly — early architecture churns.
 

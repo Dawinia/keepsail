@@ -2,16 +2,8 @@
 id: d-events-append-only
 status: ratified
 ratified_by: keepsail-product-owner
-ratified_at: '2026-12-01T09:40:30.197132Z'
-ratified_text_hash: sha256:e9f5f9a193b36dc22a38fad74c75265d0d53c20d28f371600b0751bea00d4b13
-last_reconciled_by: agent:claude-code
-last_reconciled_at: '2026-12-01T12:11:35.374473Z'
-last_reconcile_kind: self
-last_reconcile_justification: events.py only registers the new per-Change knowledge
-  event types and moves the retired ledger-wide types to a historical set that is
-  never written; writer.py and completion_transaction.py change only the anchor keyword.
-  No path edits, reorders or truncates an existing event, and lifecycle state remains
-  a fold over the log.
+ratified_at: '2026-12-03T13:26:17.580753Z'
+ratified_text_hash: sha256:f81eb0b4e540245da0768e00f41c8b5718522da1be35ff102a20335e15cbee3f
 authority: constraint
 applies_to:
   global: true
@@ -21,20 +13,17 @@ recognition:
   decision: ratify
   by: keepsail-product-owner
   process: keepsail-owner-knowledge
-  at: '2026-12-01T09:40:30.197132Z'
-  fields_digest: sha256:5a9c1609b59d29cf082a33ca29864abd3341a27534d9c151e00c7532fe52788c
+  at: '2026-12-03T13:26:17.580753Z'
+  change_id: 2026-12-03-knowledge-use
+  fields_digest: sha256:48ef2246e18f892d2a0e5d44ef34ad66108e49a86862c49f1faff00b06a3256b
   human_authorization:
     by: keepsail-product-owner
-    at: '2026-12-01T09:40:30.197132Z'
-    statement: interactive confirmation 'recognize 4' of ratify for d-knowledge-records
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-events-append-only
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-dangling-check
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-keepsail-pitfall-is-proposed-decision
-      (applies_to, authority, status, superseded_by, supersedes, text_hash)
-reconciled_anchors:
-  src/keepsail/core/completion_transaction.py: sha256:e9a52c140df092849466eed8702ab0ee7657dc06fab745fa23b6b396f5c992be
-  src/keepsail/core/events.py: sha256:c8050e3e7c980c9dccadd32fb28cea1ec45226933695e9b54704466c6a2a7cbd
-  src/keepsail/core/writer.py: sha256:b9d01a9905eefbf98fba1c145ff057f92a434d4e2ce482ca85492efd79fe577b
+    at: '2026-12-03T13:26:17.580753Z'
+    statement: interactive confirmation 'recognize 9' of ratify for d-dangling-check
+      (text_hash), d-events-append-only (text_hash), d-fixed-transition-matrix (text_hash),
+      d-gate-governs-git-product (text_hash), d-keepsail-identity-resolution-order
+      (text_hash), d-keepsail-pitfall-is-proposed-decision (text_hash), d-keepsail-single-gate-policy
+      (text_hash), d-knowledge-records (text_hash), d-state-pure-fold (text_hash)
 ---
 Change lifecycle events are append-only; the lifecycle log is their source of truth and lifecycle state is derived.
 
@@ -47,6 +36,7 @@ derived fold over it (see d-state-pure-fold), never persisted as the authority. 
 product knowledge is not lifecycle state: it lives in the Git-resident knowledge records (see
 d-knowledge-records), not in this per-checkout log. On any change to the Event model or the
 event writer, confirm no path mutates/truncates an existing event and that lifecycle state
-remains log-derived. Still holds -> `decision reconcile d-events-append-only`; broken ->
-`decision betray d-events-append-only` with a justification.
+remains log-derived. Still holds -> `keepsail knowledge reconcile <change> d-events-append-only --reason ...` in the Change that
+modified the anchored code; broken -> do not reconcile: stop and ask the owner to revise or
+retire this record.
 ```
