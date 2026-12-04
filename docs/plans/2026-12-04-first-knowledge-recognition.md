@@ -9,6 +9,11 @@ stage: plan
 加入 owner 的原则），排在第 2 个 Change（`2026-12-03-knowledge-use`，PR #173）之后，因为评审包和会话开始的输出要到那时才带上适用记录。
 下一个 Change（Change 3）的 plan 补给、评审包与会话开始输出能否带上这些原则，就是本 Change 的检验。
 
+## 修订说明（修订 4）
+
+第 4 轮计划审查（证据 `codex-plan-3085b86f0643-5ec12e7-20261204`；同一对象的前一个会话自述未读完，不算结论，未导入）确认第 3 轮的问题随撤回收窄已解决，
+另提出 1 个阻塞问题，经核对属实："不做"一节仍写着"除两行锚点注释"，与 ANCHORS 要删除的 9 行矛盾。改为"除 ANCHORS 列出的 9 行锚点注释"。
+
 ## 修订说明（修订 3）
 
 第 3 轮计划审查（证据 `codex-plan-6331940cf85d-0346960-20261204`）仍拒绝 d-dangling-check 的收窄：`.harness/source-paths.yaml` 与 `.github/workflows/decision-check.yml`
@@ -132,7 +137,7 @@ owner 要求确认三个出口：plan 阶段的补给、评审包、会话开始
 
 ## 不做
 
-- 不改产品代码与测试（除两行锚点注释）、必需检查、认可策略、评审流程文档、AGENTS.md。
+- 不改产品代码与测试（除 ANCHORS 列出的 9 行锚点注释）、必需检查、认可策略、评审流程文档、AGENTS.md。
 - 不写成记录：先问 owner、先查规则来源、评审没读完不算结论、从产品目的出发诊断（见 owner 决定第 2 条）。
 - 不修复核对中顺带发现的小问题（`.importlinter` 注释仍指向 `docs/decisions`；`gates/decisions.py` 文档字符串说"two literals"；
   AGENTS 模板中候选"retires"的措辞；`done` 不能复用未变对象的验证），只报告 owner。
