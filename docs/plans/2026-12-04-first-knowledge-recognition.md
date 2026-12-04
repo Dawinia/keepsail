@@ -9,6 +9,16 @@ stage: plan
 加入 owner 的原则），排在第 2 个 Change（`2026-12-03-knowledge-use`，PR #173）之后，因为评审包和会话开始的输出要到那时才带上适用记录。
 下一个 Change（Change 3）的 plan 补给、评审包与会话开始输出能否带上这些原则，就是本 Change 的检验。
 
+## 修订说明（修订 2）
+
+第 2 轮计划审查（证据 `codex-plan-3f8d600878ec-0f95d7d-20261204`）确认修订 1 的 3 个问题已解决，另提出 2 个阻塞问题，经核对属实：
+
+1. **d-dangling-check 收窄到检查器文件会漏送。**锚点由 `core/anchor_scanner.py` 扫描，阻塞由 `cli/knowledge.py` 的退出码实现，改它们同样能让检查失效。
+   改为 `applies_to: {paths: [src]}`。
+2. **草稿正文说的比检查器做的更强。**检查器对没有 `ratified_text_hash` 的 ratified 记录只警告，并把它算作有效（`core/decision_check.py:75-94`）。
+   正文改为如实描述：阻塞的是"不是 ratified 记录，或正文与哈希不符的 ratified 记录"。无哈希的 ratified 只是迁移遗留形态（认可总会写入哈希，
+   合并闸门要求 ratified 正文与哈希一致），不需要在这条记录里约束。
+
 ## 修订说明（修订 1）
 
 第 1 轮计划审查（认可流程 `codex-exec-review`，证据 `codex-plan-f2a8635ec30d-76341d9-20261204`）拒绝，3 个阻塞问题经核对属实：
@@ -44,7 +54,7 @@ stage: plan
 
 | 记录 | 价值 | 处理 |
 |---|---|---|
-| d-dangling-check | 指向非有效记录的锚点误导复核者，必须阻塞；记录不需要锚点，无锚点只警告 | 改写正文写明这个不对称的理由；`applies_to: {paths: [src/keepsail/core/decision_check.py]}` |
+| d-dangling-check | 指向非有效记录的锚点误导复核者，必须阻塞；记录不需要锚点，无锚点只警告 | 改写正文写明这个不对称的理由；`applies_to: {paths: [src]}`（锚点扫描器与 CLI 的退出码同样能让它失效） |
 | d-events-append-only | 每个 Change 的追溯不可篡改（F2/C6） | 正文不变；`applies_to: {paths: [src]}` |
 | d-fixed-transition-matrix | 生命周期的权威集中在一张可审的表里 | 正文不变；`applies_to: {paths: [src]}` |
 | d-gate-governs-git-product | 闸门只管会进入 Git 的产品；按 gitignore 放行等于让 agent 自己关掉闸门 | 正文不变；`applies_to: {paths: [src]}` |
@@ -60,7 +70,7 @@ stage: plan
 | d-risk-boundary-owner-recorded（proposed） | 缺 authority/applies_to/source；内容并入 p-owner-env-not-adversary | reject |
 
 收窄到 `src` 的理由：这些是 keepsail 实现的不变量，违反只可能发生在源码改动中；只改文档或知识记录的 Change 不需要收到它们。
-违反地点可以在 `src` 任意模块的（追加日志、状态推导与转换、闸门放行、网络访问、经由中间模块的分层依赖）取 `src`；违反只可能在单个文件内发生的取该文件（只有 d-dangling-check）。合计收窄 8 条：7 条取 `src`（core-is-base 另加 `.importlinter`），d-dangling-check 取它的检查器文件。
+违反地点可以在 `src` 任意模块的（追加日志、状态推导与转换、闸门放行、网络访问、经由中间模块的分层依赖）取 `src`；合计收窄 8 条，都取 `src`，d-keepsail-core-is-base 另加 `.importlinter`。
 改写与新增正文见附录 A；`source` 的补充见附录 B。
 
 ### PRINCIPLES 新增的 owner 原则记录
@@ -142,8 +152,8 @@ CI checks referential integrity between code anchors and records: a dangling-up 
 ```review
 The whole-repo referential-integrity check (knowledge check; CI job decision-check) splits by
 direction, and the asymmetry is the point. A dangling-up reference -- a code `@knowledge:` anchor
-naming an id that is not an effective ratified record (ratified with an intact text hash) --
-BLOCKS (exit 2): an anchor pointing at nothing, at a candidate or at a superseded record tells a
+naming an id that is not a ratified record, or a ratified record whose text no longer matches
+its ratified_text_hash -- BLOCKS (exit 2): an anchor pointing at nothing, at a candidate or at a superseded record tells a
 re-reviewer that a binding decision lives here when none does. A dangling-down record -- a ratified
 record with no code anchor -- only WARNS: a record does not need an anchor to exist; global
 principles and context-only records have none, and making this direction block would fail every
