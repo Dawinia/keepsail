@@ -9,6 +9,15 @@ stage: plan
 加入 owner 的原则），排在第 2 个 Change（`2026-12-03-knowledge-use`，PR #173）之后，因为评审包和会话开始的输出要到那时才带上适用记录。
 下一个 Change（Change 3）的 plan 补给、评审包与会话开始输出能否带上这些原则，就是本 Change 的检验。
 
+## 修订说明（修订 1）
+
+第 1 轮计划审查（认可流程 `codex-exec-review`，证据 `codex-plan-f2a8635ec30d-76341d9-20261204`）拒绝，3 个阻塞问题经核对属实：
+
+1. **d-keepsail-core-is-base 收窄到 `src/keepsail/core` 会漏送。**记录本身写明违反可经由传递依赖（例如 adapters）引入，只改中间模块的
+   Change 收不到它；改 `.importlinter` 合约也能削弱它。改为 `applies_to: {paths: [src, .importlinter]}`。
+2. **d-state-pure-fold 的范围漏写。**作者向 owner 提议时它属于收窄到 `src` 的实现不变量，表中遗漏，导致 CHECK 的 global 集合不成立。补上 `src`。
+3. **CHECK 没有覆盖 owner 要求的三个出口。**增加 Change 3 进行中时的会话开始输出，以及 Change 3 实际评审包中的导出与导入证据。
+
 ## 要解决的问题
 
 1. Change 1 迁移时，全部记录都按默认的 `constraint` / `global` 处理，3 条仍是 `legacy-ratify`、没有 `source`。
@@ -39,19 +48,19 @@ stage: plan
 | d-events-append-only | 每个 Change 的追溯不可篡改（F2/C6） | 正文不变；`applies_to: {paths: [src]}` |
 | d-fixed-transition-matrix | 生命周期的权威集中在一张可审的表里 | 正文不变；`applies_to: {paths: [src]}` |
 | d-gate-governs-git-product | 闸门只管会进入 Git 的产品；按 gitignore 放行等于让 agent 自己关掉闸门 | 正文不变；`applies_to: {paths: [src]}` |
-| d-keepsail-core-is-base | 分层：core 不依赖上层 | 正文不变；补 `source`；`applies_to: {paths: [src/keepsail/core]}`；由 legacy-ratify 转为正式认可 |
+| d-keepsail-core-is-base | 分层：core 不依赖上层 | 正文不变；补 `source`；`applies_to: {paths: [src, .importlinter]}`（违反可经由 core 之外的中间模块传递进来，改合约本身也能削弱它）；由 legacy-ratify 转为正式认可 |
 | d-keepsail-pitfall-is-proposed-decision | 教训记成候选记录，不另建坑点目录 | 改正一处：候选的退出是 `reject`（结果为 `retired`），不是 `retire`（只适用于 ratified）；保持 global |
 | d-keepsail-single-gate-policy | 闸门策略只有一个来源 | 正文不变；`applies_to: {paths: [src]}` |
 | d-knowledge-records | 知识的载体与认可规则 | 不改，不需要认可动作 |
 | d-policy-replay-offline-v3 | 信任来自已提交的 Git 证据，不走网络 | 正文不变；补 `source`；`applies_to: {paths: [src]}`；由 legacy-ratify 转为正式认可 |
-| d-state-pure-fold | 状态由日志确定地推导出来，不是权威 | 改写为"确定性推导"：去掉"累加器不可就地修改"这句没有价值的过度描述（reducer 本来就更新它在本次调用中创建的对象） |
+| d-state-pure-fold | 状态由日志确定地推导出来，不是权威 | 改写为"确定性推导"：去掉"累加器不可就地修改"这句没有价值的过度描述（reducer 本来就更新它在本次调用中创建的对象）；`applies_to: {paths: [src]}` |
 | d-keepsail-identity-resolution-order | 原价值依附于按身份判断评审独立性，该模型已被"用户认可评审流程"（product-foundations 2026-09-11）取代 | retire；删除 `src/keepsail/core/identity.py` 的锚点注释 |
 | d-keepsail-gh-cli-not-rest | 来源只是"便于演示的可违反样例"，没有 owner 的选择 | retire；删除 `src/keepsail/engineering/gh.py` 的锚点注释 |
 | d-no-backticked-nonexistent-identifiers（proposed） | 已过时：旧品牌名、引用已退役的记录，自述的退出条件（有恢复命令）已满足（`implementation reopen`） | reject |
 | d-risk-boundary-owner-recorded（proposed） | 缺 authority/applies_to/source；内容并入 p-owner-env-not-adversary | reject |
 
 收窄到 `src` 的理由：这些是 keepsail 实现的不变量，违反只可能发生在源码改动中；只改文档或知识记录的 Change 不需要收到它们。
-有违反地点可以在 `src` 任意模块的（追加日志、状态转换、闸门放行、网络访问）取 `src`；违反只可能在单个模块内发生的取该模块。
+违反地点可以在 `src` 任意模块的（追加日志、状态推导与转换、闸门放行、网络访问、经由中间模块的分层依赖）取 `src`；违反只可能在单个文件内发生的取该文件（只有 d-dangling-check）。合计收窄 8 条：7 条取 `src`（core-is-base 另加 `.importlinter`），d-dangling-check 取它的检查器文件。
 改写与新增正文见附录 A；`source` 的补充见附录 B。
 
 ### PRINCIPLES 新增的 owner 原则记录
@@ -88,12 +97,15 @@ owner 认可前，`knowledge check` 对改写的 3 条报 INTEGRITY-LOCK，是�
 
 ### CHECK 合并后的检验
 
-owner 执行 on-merge 之后，作者实际确认一次并把结果告诉 owner：
+owner 要求确认三个出口：plan 阶段的补给、评审包、会话开始输出。owner 执行 on-merge 之后，作者检查下列实际产物并把结果告诉 owner：
 
-1. 无活动 Change 时，默认 SessionStart（`change resume`）列出的 global 记录恰好是：4 条 p-* 记录、d-knowledge-records、d-keepsail-pitfall-is-proposed-decision；收窄的 7 条不出现。
-2. Change 3 开始后，`knowledge deliver --scope` 的适用集合与 plan 阶段的 `knowledge export --for plan` 输出包含 4 条 p-* 记录；
-   Change 3 的范围含 `src` 时，同时包含收窄到 `src` 的记录。
-3. 两项任一不满足，即本 Change 未达到目的，报告 owner。
+1. **会话开始（无活动 Change）**：默认 SessionStart（`change resume`）列出的 global 记录恰好是 4 条 p-* 记录、d-knowledge-records、
+   d-keepsail-pitfall-is-proposed-decision；收窄的 8 条不出现。
+2. **plan 阶段的补给**：Change 3 `knowledge deliver --scope` 的输出包含 4 条 p-* 记录；Change 3 的范围含 `src` 时，还包含收窄到 `src` 的记录。
+3. **会话开始（Change 3 进行中）**：Change 3 完成上面的交付之后，`change resume` 输出的适用记录包含 4 条 p-* 记录。
+4. **评审包**：Change 3 第一轮计划评审的评审包中，`knowledge-export.json`（由 `knowledge export --for plan` 原样导出）包含 4 条 p-* 记录的
+   id 与正文；导入的评审证据 `original_evidence.knowledge_export_verbatim` 也包含它们。
+5. 任一项不满足，即本 Change 未达到目的，报告 owner。这些检查只证明记录被送到，不证明 agent 或评审者理解或采纳了它们（产品架构的追溯边界）。
 
 ## 不做
 
