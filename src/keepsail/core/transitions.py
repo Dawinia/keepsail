@@ -47,7 +47,6 @@ _INFORMATIONAL: frozenset[str] = _KNOWLEDGE | frozenset(
 
 # Per spec §3.7 Reachability table — explicit (current_state, event_type) -> target.
 # Order: happy path → reject/restart loops → terminal.
-# @knowledge:d-fixed-transition-matrix
 _TRANSITIONS: dict[tuple[str, str], str] = {
     # === Happy path ===
     ("INTENT_DECLARED", "plan_ready"): "AWAITING_PLAN_REVIEW",

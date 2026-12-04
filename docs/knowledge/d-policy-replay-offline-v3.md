@@ -1,17 +1,28 @@
 ---
 id: d-policy-replay-offline-v3
-status: ratified
+status: retired
 ratified_by: agent:claude-code (owner-authorized 2026-11-28)
 ratified_at: '2026-11-28T03:04:07.393956Z'
 supersedes: d-policy-replay-offline-v2
 ratified_text_hash: sha256:c530109be8c477bcdc8555d3392ac089027a08f0b6dbaa09c1e8573e88e367c1
-authoring_time: true
 authority: constraint
 applies_to:
   global: true
 recognition:
-  decision: legacy-ratify
-  note: ratified before Git-resident knowledge records; pending owner batch review
+  decision: retire
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-04T09:30:47.631650Z'
+  change_id: 2026-12-04-first-knowledge-recognition
+  fields_digest: sha256:b80b788994259c1e744a4977a34aa260f3ec104eb1455842aed9de903bd52774
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-04T09:30:47.631650Z'
+    statement: interactive confirmation 'recognize 6' of retire for d-policy-replay-offline-v3
+      (status), d-state-pure-fold (status), d-fixed-transition-matrix (status), d-keepsail-single-gate-policy
+      (status), d-keepsail-identity-resolution-order (status), d-keepsail-gh-cli-not-rest
+      (status)
+authoring_time: true
 ---
 Delivery-policy, no-review, v3 replay and Git-object paths use committed Git evidence and do not access the network.
 

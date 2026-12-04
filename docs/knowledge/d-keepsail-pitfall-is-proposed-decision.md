@@ -2,29 +2,33 @@
 id: d-keepsail-pitfall-is-proposed-decision
 status: ratified
 ratified_by: keepsail-product-owner
-ratified_at: '2026-12-03T13:26:17.580753Z'
+ratified_at: '2026-12-04T09:30:27.277298Z'
 supersedes: d-pitfall-is-proposed-decision
-ratified_text_hash: sha256:f6c2b75c734757d5fe44e502288beda1a94d70721ac347cbc1fb8e12dc73823d
+ratified_text_hash: sha256:f98064ba89eb86152abc49a7d3dbdb474d0c3b97a0629b3e033aab931021532a
 authority: constraint
 applies_to:
   global: true
 source:
 - docs/plans/2026-12-01-git-resident-knowledge.md (owner decisions of 2026-12-01)
+- re-reviewed by value in docs/plans/2026-12-04-first-knowledge-recognition.md (owner
+  decisions of 2026-12-04)
 recognition:
   decision: ratify
   by: keepsail-product-owner
   process: keepsail-owner-knowledge
-  at: '2026-12-03T13:26:17.580753Z'
-  change_id: 2026-12-03-knowledge-use
-  fields_digest: sha256:22bac3fba58e23e3391681a6f80b9d921547c86816f33c7401e650890c7e3ba6
+  at: '2026-12-04T09:30:27.277298Z'
+  change_id: 2026-12-04-first-knowledge-recognition
+  fields_digest: sha256:298d85356d3f48c7ee760436d2a9bc6d08dc52d2c5e3c3bcb9bcb8fdfc645f57
   human_authorization:
     by: keepsail-product-owner
-    at: '2026-12-03T13:26:17.580753Z'
-    statement: interactive confirmation 'recognize 9' of ratify for d-dangling-check
-      (text_hash), d-events-append-only (text_hash), d-fixed-transition-matrix (text_hash),
-      d-gate-governs-git-product (text_hash), d-keepsail-identity-resolution-order
-      (text_hash), d-keepsail-pitfall-is-proposed-decision (text_hash), d-keepsail-single-gate-policy
-      (text_hash), d-knowledge-records (text_hash), d-state-pure-fold (text_hash)
+    at: '2026-12-04T09:30:27.277298Z'
+    statement: interactive confirmation 'recognize 8' of ratify for d-dangling-check
+      (text_hash), d-events-append-only (text_hash), d-keepsail-core-is-base (no field
+      change), d-keepsail-pitfall-is-proposed-decision (text_hash), p-owner-env-not-adversary
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), p-design-for-open-source-users
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), p-reuse-settled-results
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), p-delete-axiom-violations
+      (applies_to, authority, status, superseded_by, supersedes, text_hash)
 ---
 Negative knowledge is recorded as a proposed decision record; Keepsail grows no parallel pitfall corpus.
 
@@ -33,7 +37,7 @@ Negative knowledge is recorded as a proposed decision record; Keepsail grows no 
 filing one is free — it is absent from the `ratified` set comprehension in
 `core/decision_check.py` that drives every verdict, and it stays out of the tier
 tally — and unlike a note it has an exit: recognition by a recognized issuer once the rule can be stated,
-`retire` once it stops being true. There is no parallel pitfall directory, no pitfall
+rejection (`--decision reject`, which leaves it `retired`) once it stops being true. There is no parallel pitfall directory, no pitfall
 record type, and no hand-maintained maturity labels or usage counters.
 
 **Filing is free; anchoring is not.** `dangling_up` is computed against the ratified set,
