@@ -9,6 +9,17 @@ stage: plan
 `docs/plans/2026-12-01-git-resident-knowledge.md` 的 owner 决定 5（"C4 的沉淀入口纳入（第 3 个 Change）"）与"不做"一节
 （"候选的捕获入口、腐烂信号与队列、`revisit_when`（第 3 个 Change）"）。
 
+## 修订说明（修订 4）
+
+第 4 轮计划审查（证据 `codex-plan-679ee9df27e7-82c0dc6-20261204`）拒绝了修订 3，2 个阻塞问题经核对属实：
+
+1. **收尾后提出、又在 `done` 前被认可或拒绝的候选会从比较中消失。**改为：本 Change 的候选是 head 中存在、可信基线中不存在的
+   全部记录 id（不论当前状态）。新记录只能经 `knowledge new` 以 `proposed` 进入，之后被认可或拒绝也仍属于这个集合；
+   集合由 base 与 head 两个提交得出，闸门可重放。
+2. **knowledge-context 模式的会话开始不走 `change resume`。**该模式下 SessionStart 调用 context hook，输出 JSON 摘要。改为：
+   context hook 的会话开始摘要同样带上队列摘要（单独的 `knowledge_queue` 字段，标明是 owner 的复核队列、不是约束知识），
+   两条路径都测试。
+
 ## 修订说明（修订 3）
 
 第 3 轮计划审查（证据 `codex-plan-9bc7b3a01189-218146b-20261204`）拒绝了修订 2，2 个阻塞问题经核对属实：
@@ -87,7 +98,8 @@ stage: plan
 ### CAPTURE 知识收尾声明
 
 - 新命令 `keepsail knowledge close-out <change> --operation-id <id> --expected-revision <rev> [--none "<reason>"]`：
-  1. 计算本 Change 的候选：工作树中 status 为 `proposed`、在可信基线中不存在的记录；
+  1. 计算本 Change 的候选：工作树中存在、可信基线中不存在的全部记录 id（不论当前状态：新记录只能以 `proposed` 进入，
+     之后被认可或拒绝仍计入）；
   2. 计算本 Change 追溯中需要处置的事实：未解决的 challenge（任何权威）、owner 授权的豁免、doubt note；对还没有处置的，
      写出信号文件（见 SIGNALS）；
   3. 在追溯中追加一条 `knowledge_noted`，kind `close-out`：`candidates`（id 列表）、`facts`（它覆盖的全部事实 id：
@@ -126,8 +138,12 @@ stage: plan
   (a) 候选（`proposed` 记录，含 `proposed.at` / `proposed.change`，旧候选无日期则显示未知）；
   (b) 按记录分组的信号（数量、种类、最早的 `raised_at`、各自的 Change 与理由）；
   (c) 复核到期的记录（见 REVISIT）。JSON 输出与文本输出两种（沿用现有 CLI 约定）。
-- 会话开始（`change resume`，有无活动 Change 都一样）在适用记录之后加一行摘要：候选 N 条、信号 M 条（涉及 K 条记录）、
-  复核到期 R 条、最久一项 X 天，及 `keepsail knowledge queue`。全为 0 时不输出。
+- 会话开始在两条路径上都给出同一份队列摘要：候选 N 条、信号 M 条（涉及 K 条记录）、复核到期 R 条、最久一项 X 天，
+  及 `keepsail knowledge queue`。全为 0 时不输出。
+  - 默认 SessionStart（`change resume`，有无活动 Change 都一样）：在适用记录之后加一行文本。
+  - knowledge-context 模式（SessionStart 调用 context hook，`daemon/context_hook.py`）：会话开始的 JSON 摘要增加 `knowledge_queue`
+    字段（同样的数字与命令，并注明这是 owner 的复核队列，不是需要获取或采纳的约束知识）；该模式会话开始失败时输出的说明
+    同样附上这一行。摘要的体积上限照旧。
 - 不阻塞任何工作，不计算时间以外的阈值。
 
 ### REVISIT 复核条件
@@ -240,10 +256,13 @@ plan 阶段交付（`knowledge deliver --scope`，见评审包中的 `knowledge-
 8c. 先认可记录 K，再对 K 提出新的 doubt、guidance challenge、豁免（各一遍），再删除其信号文件：本地与闸门都判为未处置
    （较早的认可不能关闭较晚的事实）。
 8d. close-out 之后再 `knowledge signal`（立刻有信号文件）、再记豁免：旧声明过期，`done` 与闸门拒绝；重跑 close-out 后通过。
+8f. close-out（`--none`）之后 `knowledge new` 一条候选，再由 owner ratify（另一遍：reject）后才 `done`：旧声明仍过期，本地与
+   闸门都拒绝；重跑 close-out 后 `candidates` 含它，通过。
 8e. close-out 之后记一条 challenge 并在 `done` 前 uphold（另一遍：被质疑的版本不再适用）：旧声明仍过期，本地与闸门都拒绝；
    重跑 close-out 后 `facts` 含该 challenge、它不需要信号，通过。
    close-out 之后 owner 认可并关闭已覆盖的事实：声明仍是当前的。
-9. `knowledge queue`：候选、按记录分组的信号、到期复核三类都列出；会话开始摘要行的数字与之一致，全为 0 时不输出。
+9. `knowledge queue`：候选、按记录分组的信号、到期复核三类都列出；默认会话开始的摘要行与 context 模式会话开始的
+   `knowledge_queue` 字段数字与之一致，全为 0 时不输出。
 10. `revisit`、`proposed` 改动不使交付过期，不需要认可；`revisit.after` 未到期不进入队列。
 11. 未启用知识策略：不要求收尾声明，队列命令仍可只读使用。
 12. 闸门只读 base 与 head 两个提交和本 Change 的追溯；close-out note 在 attestation 快照中的重放结果与本地一致。
@@ -257,14 +276,15 @@ plan 阶段交付（`knowledge deliver --scope`，见评审包中的 `knowledge-
 
 - `src/keepsail/core/knowledge.py`、新增 `src/keepsail/core/knowledge_signals.py`、`core/decisions.py`、`core/knowledge_records.py`、
   `core/attestation_replay.py`
-- `src/keepsail/cli/knowledge.py`、`cli/change.py`、`cli/done.py`
+- `src/keepsail/cli/knowledge.py`、`cli/change.py`、`cli/done.py`、`src/keepsail/daemon/context_hook.py`
 - #175：`.importlinter`、`src/keepsail/gates/decisions.py`、`src/keepsail/daemon/hook_entry.py`、`src/keepsail/cli/gate.py`、
   `src/keepsail/core/plan_paths.py`
 - `src/keepsail/engineering/agents_md_render.py`、`AGENTS.md`、`examples/demo-openspec-claude/AGENTS.md`、`docs/knowledge.md`、
   `docs/cli-reference.md`
 - 测试：`tests/unit/core/test_knowledge.py`、新增 `tests/unit/core/test_knowledge_signals.py`、`tests/unit/core/test_decisions.py`、
   `tests/integration/lifecycle/test_knowledge_use.py`、新增 `tests/integration/lifecycle/test_knowledge_capture.py`、`tests/integration/lifecycle/test_knowledge_gate.py`、
-  `tests/unit/engineering/test_agents_md_render.py`
+  `tests/unit/engineering/test_agents_md_render.py`、
+  `tests/integration/adapter/test_codex_context.py`、`tests/integration/adapter/test_claude_context.py`
 - `docs/plans/2026-12-04-knowledge-capture-and-decay.md`
 
 ## 不做
