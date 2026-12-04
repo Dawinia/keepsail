@@ -41,7 +41,6 @@ def _git_config_email(workspace: Path) -> str | None:
     return email or None
 
 
-# @knowledge:d-keepsail-identity-resolution-order
 def resolve_identity(workspace: Path, override: str | None = None) -> str:
     """Resolve identity: override > env KEEPSAIL_ACTOR > git email > "cli".
 

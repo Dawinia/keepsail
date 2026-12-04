@@ -1,17 +1,35 @@
 ---
 id: d-keepsail-core-is-base
 status: ratified
-ratified_by: dawinialo@163.com
-ratified_at: '2026-10-23T14:02:31.159634Z'
+ratified_by: keepsail-product-owner
+ratified_at: '2026-12-04T09:30:27.277298Z'
 supersedes: d-core-is-base
 ratified_text_hash: sha256:3288f9d22784cfc5b5f40b4ff5e79c11146c8aee921970fd50267f965fc200b9
-authoring_time: true
 authority: constraint
 applies_to:
   global: true
+source:
+- legacy decision ratified by the owner (d-core-is-base 3efadc9, 2026-06-27; renamed
+  in c5a1983, 2026-10-23)
+- re-reviewed by value in docs/plans/2026-12-04-first-knowledge-recognition.md
 recognition:
-  decision: legacy-ratify
-  note: ratified before Git-resident knowledge records; pending owner batch review
+  decision: ratify
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-04T09:30:27.277298Z'
+  change_id: 2026-12-04-first-knowledge-recognition
+  fields_digest: sha256:fe88484fee7109f219169b79e7adc497336670acc158af85935297b0004fd35c
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-04T09:30:27.277298Z'
+    statement: interactive confirmation 'recognize 8' of ratify for d-dangling-check
+      (text_hash), d-events-append-only (text_hash), d-keepsail-core-is-base (no field
+      change), d-keepsail-pitfall-is-proposed-decision (text_hash), p-owner-env-not-adversary
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), p-design-for-open-source-users
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), p-reuse-settled-results
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), p-delete-axiom-violations
+      (applies_to, authority, status, superseded_by, supersedes, text_hash)
+authoring_time: true
 ---
 core/ is the base layer: it must not import the upper layers cli/gates/sensors/engineering.
 

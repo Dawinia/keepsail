@@ -1,6 +1,6 @@
 ---
 id: d-fixed-transition-matrix
-status: ratified
+status: retired
 ratified_by: keepsail-product-owner
 ratified_at: '2026-12-03T13:26:17.580753Z'
 ratified_text_hash: sha256:350c1c17c216f60c4a21125bc0a47fbce163526789032ba3e1c3b0ce9d6a4f3c
@@ -11,20 +11,19 @@ source:
 - legacy decision ratified by the owner 2026-06-26 (introduced in feb28a6)
 - re-review text updated in docs/plans/2026-12-03-knowledge-use.md (RECORDS)
 recognition:
-  decision: ratify
+  decision: retire
   by: keepsail-product-owner
   process: keepsail-owner-knowledge
-  at: '2026-12-03T13:26:17.580753Z'
-  change_id: 2026-12-03-knowledge-use
-  fields_digest: sha256:a5b4e09241668411889d2eaa998ed932904040ec11a3ecf8e666016e366642b3
+  at: '2026-12-04T09:30:47.631650Z'
+  change_id: 2026-12-04-first-knowledge-recognition
+  fields_digest: sha256:2da24833ad2ad35208fabdc8837f0fd1f30d448d6fc73aff346b1ac10e8526ae
   human_authorization:
     by: keepsail-product-owner
-    at: '2026-12-03T13:26:17.580753Z'
-    statement: interactive confirmation 'recognize 9' of ratify for d-dangling-check
-      (text_hash), d-events-append-only (text_hash), d-fixed-transition-matrix (text_hash),
-      d-gate-governs-git-product (text_hash), d-keepsail-identity-resolution-order
-      (text_hash), d-keepsail-pitfall-is-proposed-decision (text_hash), d-keepsail-single-gate-policy
-      (text_hash), d-knowledge-records (text_hash), d-state-pure-fold (text_hash)
+    at: '2026-12-04T09:30:47.631650Z'
+    statement: interactive confirmation 'recognize 6' of retire for d-policy-replay-offline-v3
+      (status), d-state-pure-fold (status), d-fixed-transition-matrix (status), d-keepsail-single-gate-policy
+      (status), d-keepsail-identity-resolution-order (status), d-keepsail-gh-cli-not-rest
+      (status)
 ---
 State transitions come only from the fixed declared matrix; no ad-hoc transition.
 

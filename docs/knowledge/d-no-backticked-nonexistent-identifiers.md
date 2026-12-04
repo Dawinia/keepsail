@@ -1,6 +1,18 @@
 ---
 id: d-no-backticked-nonexistent-identifiers
-status: proposed
+status: retired
+recognition:
+  decision: reject
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-04T09:31:01.303728Z'
+  change_id: 2026-12-04-first-knowledge-recognition
+  fields_digest: sha256:c0335ca3705078ec9744dbc60cd808c54dc37b73ee522a983ad596a96e660d95
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-04T09:31:01.303728Z'
+    statement: interactive confirmation 'recognize 2' of reject for d-no-backticked-nonexistent-identifiers
+      (status), d-risk-boundary-owner-recorded (status)
 ---
 PROPOSED (unsettled): do not backtick an identifier that does not resolve in source, even to name an anti-pattern — the dead-reference gate exits 2 on it and has no negative-context detection.
 
