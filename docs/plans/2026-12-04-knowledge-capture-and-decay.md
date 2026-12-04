@@ -9,6 +9,16 @@ stage: plan
 `docs/plans/2026-12-01-git-resident-knowledge.md` 的 owner 决定 5（"C4 的沉淀入口纳入（第 3 个 Change）"）与"不做"一节
 （"候选的捕获入口、腐烂信号与队列、`revisit_when`（第 3 个 Change）"）。
 
+## 修订说明（修订 3）
+
+第 3 轮计划审查（证据 `codex-plan-9bc7b3a01189-218146b-20261204`）拒绝了修订 2，2 个阻塞问题经核对属实：
+
+1. **收尾声明会挡住独立工作判定。**`knowledge check --change` 同时是 `--paths` 独立工作判定的入口，要求收尾声明会让实施中途的
+   判定失败。改为：只有 `done`（`implementation_complete`）与合并闸门要求当前的收尾声明；`knowledge check --change` 只在输出中
+   报告收尾声明的状态（`close_out` 字段：缺失、过期或当前），不作为阻塞；`--paths` 完全不看它。
+2. **事实按"此刻未解决"计算，会让收尾后提出又解决的 challenge 从比较中消失。**改为：事实是追溯中**出现过**的 challenge、豁免与
+   doubt（不论之后是否解决），收尾声明的 `facts` 与之比较；只有仍未解决的 challenge、豁免与 doubt 需要处置。
+
 ## 修订说明（修订 2）
 
 第 2 轮计划审查（证据 `codex-plan-a2cd1d74a684-ba36173-20261204`）拒绝了修订 1，2 个阻塞问题经核对属实：
@@ -85,16 +95,18 @@ stage: plan
      非空时不允许）；
   4. 输出本 Change 的 challenge、豁免、带理由的 reject，以及提示：owner 的裁定、评审中的原则性意见、踩到的产品层面的坑，
      如果是会约束以后产品工作的原则，用 `knowledge new` 提出；协作习惯不写成记录。
-- **事实与顺序**：本 Change 的事实是追溯中的未解决 challenge（任何权威）、owner 授权的豁免与 doubt note，各有 id，并在本 Change
-  的追溯中有先后顺序（追溯是追加的）。
-- **已处置**：一个事实已处置，当且仅当 (a) 存在 `ref` 等于其 id 的信号文件，或 (b) 追溯中**排在它之后**的某条 `close-signals`
-  note（见 RECOGNIZE）列出了它，且该 note 指向的记录在 head 带有本 Change 的新认可。较早的认可不能关闭较晚的事实。
+- **事实与顺序**：本 Change 的事实是追溯中**出现过**的 challenge（任何权威，不论之后是否被 uphold 或版本不再适用）、owner 授权的
+  豁免与 doubt note，各有 id，并在本 Change 的追溯中有先后顺序（追溯是追加的）。
+- **需要处置的事实**：仍未解决的 challenge（没有 uphold 且版本仍适用）、全部豁免与全部 doubt。已解决的 challenge 不需要信号。
+- **已处置**：一个需要处置的事实已处置，当且仅当 (a) 存在 `ref` 等于其 id 的信号文件，或 (b) 追溯中**排在它之后**的某条
+  `close-signals` note（见 RECOGNIZE）列出了它，且该 note 指向的记录在 head 带有本 Change 的新认可。较早的认可不能关闭较晚的事实。
   challenge 是否阻塞仍只按 uphold 与版本是否适用判定，与此无关。
-- **当前的收尾声明**：最新一条 close-out 的 `candidates` 等于上面第 1 步的集合，`facts` 等于此刻本 Change 的全部事实 id，
-  且每个事实都已处置。close-out 之后出现的任何新事实或新候选都使它过期（不论是否已有信号文件），重跑即可；
-  `close-signals` note 不是事实，不使它过期。
-- `implementation_complete`（`done`）、`knowledge check --change` 在启用知识策略时要求当前的收尾声明；合并闸门对 head
-  提交同样判定（见 GATE-CHANGE）。未启用策略时不要求。
+- **当前的收尾声明**：最新一条 close-out 的 `candidates` 等于上面第 1 步的集合，`facts` 等于本 Change 追溯中出现过的全部事实 id，
+  且每个需要处置的事实都已处置。close-out 之后出现的任何新事实或新候选都使它过期（不论是否已有信号文件、之后是否被解决），
+  重跑即可；`close-signals` note 与 uphold 结论不是事实，不使它过期。
+- `implementation_complete`（`done`）在启用知识策略时要求当前的收尾声明；合并闸门对 head 提交同样判定（见 GATE-CHANGE）。
+  未启用策略时不要求。`knowledge check --change` 只在输出的 `close_out` 字段报告状态（缺失、过期或当前及原因），不因此失败；
+  `knowledge check --change --paths`（独立工作判定）不看收尾声明。
 - `knowledge new` 增加 `--change`（默认活动 Change）并写入 `proposed: {change, at}`；`source` 照旧必填。
 
 ### SIGNALS 腐烂信号文件
@@ -208,7 +220,10 @@ plan 阶段交付（`knowledge deliver --scope`，见评审包中的 `knowledge-
 
 ### 语义场景（每条对应测试）
 
-1. 启用策略、Change 未做收尾声明：`done`、`knowledge check --change`、闸门都拒绝，提示 `knowledge close-out`；做了之后通过。
+1. 启用策略、Change 未做收尾声明：`done`、闸门都拒绝，提示 `knowledge close-out`；做了之后通过。`knowledge check --change` 不因此
+   失败，`close_out` 字段报告缺失。
+1a. 尚未 close-out 时，以及 close-out 之后又记了一条 guidance challenge、一条 constraint challenge（声明因此过期）时：
+   `knowledge check --change --paths <独立路径>` 都通过；对 constraint challenge 的依赖路径阻塞，对 guidance challenge 的依赖路径不阻塞。
 2. 没有候选：不带 `--none` 的 close-out 拒绝；带理由通过。有候选时带 `--none` 拒绝。
 3. 收尾后再 `knowledge new` 一条候选，或再记一条 challenge：声明过期，`done` 拒绝；重跑 close-out 后通过。
 4. 对 guidance 的 challenge（#167）：出现在 `unresolved_challenges`，不阻塞依赖路径（`knowledge check --change` 与
@@ -225,6 +240,8 @@ plan 阶段交付（`knowledge deliver --scope`，见评审包中的 `knowledge-
 8c. 先认可记录 K，再对 K 提出新的 doubt、guidance challenge、豁免（各一遍），再删除其信号文件：本地与闸门都判为未处置
    （较早的认可不能关闭较晚的事实）。
 8d. close-out 之后再 `knowledge signal`（立刻有信号文件）、再记豁免：旧声明过期，`done` 与闸门拒绝；重跑 close-out 后通过。
+8e. close-out 之后记一条 challenge 并在 `done` 前 uphold（另一遍：被质疑的版本不再适用）：旧声明仍过期，本地与闸门都拒绝；
+   重跑 close-out 后 `facts` 含该 challenge、它不需要信号，通过。
    close-out 之后 owner 认可并关闭已覆盖的事实：声明仍是当前的。
 9. `knowledge queue`：候选、按记录分组的信号、到期复核三类都列出；会话开始摘要行的数字与之一致，全为 0 时不输出。
 10. `revisit`、`proposed` 改动不使交付过期，不需要认可；`revisit.after` 未到期不进入队列。
