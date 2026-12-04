@@ -1,0 +1,340 @@
+"""Knowledge capture and decay signals: close-out, signals, the owner queue, #167.
+
+Plan docs/plans/2026-12-04-knowledge-capture-and-decay.md, verification scenarios.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from keepsail.core.decisions import load_decisions, parse_decision_file, write_decision
+from keepsail.core.knowledge import (
+    KnowledgeError,
+    check,
+    read_inputs,
+    report,
+    workspace_close_out,
+)
+from tests.integration.lifecycle.test_knowledge_gate import (
+    close_out_and_commit,
+    complete,
+    gate_workspace,  # noqa: F401 - pytest fixture
+    implement,
+    verdict,
+)
+from tests.unit.core.test_knowledge import Workspace, git, policy, version, write_record
+
+NONE = ("--none", "no product knowledge to keep")
+
+
+@pytest.fixture
+def w(tmp_path: Path) -> Workspace:
+    return Workspace(tmp_path)
+
+
+def status(w: Workspace) -> dict:
+    inputs = read_inputs(w.root)
+    view = report(w.root, "change-a", inputs=inputs)
+    return workspace_close_out(w.root, inputs.ledger, "change-a", view)
+
+
+def close_out(w: Workspace, *args: str, code: int = 0) -> dict:
+    return w.cli("knowledge", "close-out", "change-a", *args, code=code).get("data", {})
+
+
+def challenge(w: Workspace, digest: str, delivery: str, **deps) -> str:
+    op = w.operation(record={"kind": "challenge", "decision": "challenge",
+                             "reason": "wrong for src/db", "version_digest": digest,
+                             "delivery_id": delivery, **deps})
+    w.submit("record", op)
+    return op["operation_id"]
+
+
+def base_record(w: Workspace, v: dict) -> str:
+    """A ratified record in the trusted base (so it is not this Change's candidate)."""
+    from tests.integration.lifecycle.test_knowledge_gate import on_main
+
+    digest: dict[str, str] = {}
+    on_main(w, f"record {v['knowledge_id']}",
+            lambda: digest.setdefault("d", write_record(w.root, v, change=None)))
+    return digest["d"]
+
+
+def guidance(w: Workspace) -> str:
+    return base_record(w, version(knowledge_id="naming", body="Prefer short names",
+                                  authority="guidance"))
+
+
+def recognize(w: Workspace, rid: str, decision: str = "ratify", code: int = 0) -> dict:
+    w.counter += 1
+    evidence = w.write({
+        "schema_version": "knowledge-evidence/v1", "evidence_id": f"rec-{w.counter}",
+        "kind": "recognition", "subject_id": f"knowledge-records:{rid}", "decision": decision,
+        "process": {"id": "test-process", "version": "1"}, "issuer": "owner",
+        "authorization_effect": "requires-human-authorization",
+        "human_authorization": {"by": "owner", "statement": "keep"},
+        "original_evidence": {"decision": decision},
+        "provenance": {"policy_digest": policy()["policy_digest"]}})
+    return w.cli("knowledge", "recognize", rid, "--decision", decision, "--by", "owner",
+                 "--process", "test-process", "--change", "change-a", "--evidence",
+                 str(evidence), code=code).get("data", {})
+
+
+def propose(w: Workspace, rid: str = "cand") -> dict:
+    return w.cli("knowledge", "new", rid, "--text", "A candidate principle",
+                 "--authority", "guidance", "--global", "--source", "owner ruling",
+                 "--change", "change-a")["data"]
+
+
+def signals(w: Workspace) -> list[Path]:
+    return sorted((w.root / "docs/knowledge/signals").glob("*.md"))
+
+
+# 1, 2 ----------------------------------------------------------------------------------
+
+def test_close_out_states_none_with_a_reason_or_lists_the_candidates(w):
+    assert status(w)["status"] == "missing"
+    check(w.root, "change-a")                       # reported, never blocking here
+    assert check(w.root, "change-a")["close_out"]["status"] == "missing"
+    close_out(w, code=2)                            # no candidate and no reason
+    close_out(w, *NONE)
+    assert status(w)["status"] == "current"
+    propose(w)
+    assert status(w)["status"] == "stale"
+    close_out(w, *NONE, code=2)                     # candidates exist: --none refused
+    assert close_out(w)["candidates"] == ["cand"]
+    assert status(w)["status"] == "current"
+
+
+def test_knowledge_new_notes_the_candidate_and_proposed_fields(w):
+    data = propose(w)
+    assert data["change"] == "change-a" and data["noted"]
+    record = parse_decision_file(w.root / "docs/knowledge/cand.md")
+    assert record.status == "proposed" and record.proposed["change"] == "change-a"
+
+
+# 1a, 4 #167 ----------------------------------------------------------------------------
+
+def test_guidance_challenge_is_unresolved_but_never_blocks(w):
+    digest = guidance(w)
+    cid = challenge(w, digest, w.deliver()["delivery_id"], dependent_paths=["src/db"])
+    view = report(w.root, "change-a")
+    assert view["unresolved_challenges"] == [cid]
+    assert not any("challenge" in b for b in view["blocking_reasons"])
+    w.deliver()                                     # the basis holds unresolved challenges
+    check(w.root, "change-a")
+    check(w.root, "change-a", paths=["src/db/x.py"])  # dependent path: still not blocked
+    written = close_out(w, *NONE)["signals_written"]
+    assert len(written) == 1
+    text = (w.root / written[0]).read_text(encoding="utf-8")
+    assert "kind: challenge" in text and cid in text
+    assert status(w)["status"] == "current"
+
+
+def test_constraint_challenge_still_blocks_dependent_paths_even_before_close_out(w):
+    digest = base_record(w, version())
+    challenge(w, digest, w.deliver()["delivery_id"], dependent_paths=["src/db"])
+    check(w.root, "change-a", paths=["docs"])       # independent: close-out not needed
+    with pytest.raises(KnowledgeError, match="unresolved dependent challenge"):
+        check(w.root, "change-a", paths=["src/db/x.py"])
+
+
+def test_close_out_does_not_block_the_independence_check_when_stale(w):
+    digest = guidance(w)
+    close_out(w, *NONE)
+    challenge(w, digest, w.deliver()["delivery_id"], dependent_paths=["src/db"])
+    assert status(w)["status"] == "stale"
+    check(w.root, "change-a", paths=["src/db/x.py"])
+    check(w.root, "change-a", paths=["docs"])
+
+
+# 8e: a fact after close-out counts even when resolved ----------------------------------
+
+def test_a_challenge_raised_and_upheld_after_close_out_still_makes_it_stale(w):
+    digest = guidance(w)
+    delivery = w.deliver()["delivery_id"]
+    close_out(w, *NONE)
+    cid = challenge(w, digest, delivery, dependency="global")
+    w.submit("import", w.operation(evidence=w.evidence("disposition", cid, "uphold")))
+    w.deliver()
+    assert status(w)["status"] == "stale"
+    data = close_out(w, *NONE)
+    assert data["signals_written"] == [] and cid in [f["id"] for f in data["facts"]]
+    assert status(w)["status"] == "current"
+
+
+# 6: exemption -------------------------------------------------------------------------
+
+def test_an_owner_exemption_becomes_a_signal(w):
+    digest = base_record(w, version())
+    subject = f"database-choice@{digest}"
+    w.deliver()
+    exemption = w.evidence("applicability", subject, "not_applicable",
+                           target_change_id="change-a",
+                           authorization_effect="requires-human-authorization",
+                           human_authorization={"by": "owner", "statement": "exempt"})
+    w.submit("import", w.operation(evidence=exemption))
+    written = close_out(w, "--none", "nothing new")["signals_written"]
+    assert len(written) == 1 and "kind: exemption" in (w.root / written[0]).read_text("utf-8")
+
+
+# 7, 8b: doubts -------------------------------------------------------------------------
+
+def test_a_doubt_is_traced_then_filed_and_is_never_a_record(w):
+    base_record(w, version())
+    data = w.cli("knowledge", "signal", "database-choice", "--change", "change-a",
+                 "--reason", "the platform no longer uses SQL")["data"]
+    assert (w.root / data["signal"]).is_file()
+    records, errors = load_decisions(w.root)
+    assert not errors and [r.id for r in records] == ["database-choice"]
+    w.deliver()
+    assert [v["knowledge_id"] for v in report(w.root, "change-a")["constraints"]] == [
+        "database-choice"]
+    (w.root / data["signal"]).unlink()              # dropped silently...
+    rewritten = close_out(w, "--none", "nothing new")["signals_written"]
+    assert len(rewritten) == 1                      # ...close-out files it again
+
+
+def test_signal_needs_a_ratified_record(w):
+    w.cli("knowledge", "signal", "nothing", "--change", "change-a", "--reason", "x", code=2)
+
+
+# 8a, 8c: recognition closes earlier facts only ----------------------------------------
+
+def test_recognition_closes_the_facts_before_it_and_not_later_ones(w):
+    base_record(w, version())
+    w.deliver()
+    w.cli("knowledge", "signal", "database-choice", "--change", "change-a", "--reason", "old")
+    close_out(w, *NONE)
+    closed = recognize(w, "database-choice")       # the owner keeps the record
+    assert len(closed["closed_signals"]) == 1 and closed["closed_facts"]
+    assert signals(w) == []
+    w.deliver()
+    assert status(w)["status"] == "current"         # closing a covered fact keeps it current
+    later = w.cli("knowledge", "signal", "database-choice", "--change", "change-a",
+                  "--reason", "new doubt")["data"]
+    (w.root / later["signal"]).unlink()
+    st = status(w)
+    assert st["status"] == "stale" and st["unhandled"]  # the earlier recognition does not close it
+    assert len(close_out(w, *NONE)["signals_written"]) == 1
+
+
+def test_recognize_then_close_out_writes_no_signal(w):
+    digest = guidance(w)
+    cid = challenge(w, digest, w.deliver()["delivery_id"], dependency="global")
+    recognize(w, "naming")
+    w.deliver()
+    data = close_out(w, *NONE)
+    assert cid in [f["id"] for f in data["facts"]] and data["signals_written"] == []
+
+
+# 8f, 8g: candidates --------------------------------------------------------------------
+
+def test_a_candidate_proposed_after_close_out_and_then_rejected_still_counts(w):
+    close_out(w, *NONE)
+    propose(w)
+    recognize(w, "cand", "reject")
+    assert status(w)["status"] == "stale"
+    assert close_out(w)["candidates"] == ["cand"]
+
+
+def test_a_candidate_removed_before_done_is_refused(w):
+    close_out(w, *NONE)
+    propose(w)
+    (w.root / "docs/knowledge/cand.md").unlink()
+    close_out(w, *NONE, code=2)
+    assert any("leaves only through" in r for r in status(w)["problems"])
+
+
+# 9, 10: queue and session start -------------------------------------------------------
+
+def test_queue_lists_candidates_signals_and_due_revisits(w):
+    base_record(w, version())
+    w.deliver()
+    propose(w)
+    w.cli("knowledge", "signal", "database-choice", "--change", "change-a", "--reason", "a")
+    w.cli("knowledge", "signal", "database-choice", "--change", "change-a", "--reason", "b")
+    record = parse_decision_file(w.root / "docs/knowledge/database-choice.md")
+    record.path = w.root / "docs/knowledge/database-choice.md"
+    record.revisit = {"after": "2000-01-01", "when": "once other users exist"}
+    write_decision(record)
+    check(w.root, "change-a")                       # revisit is not an authority field
+    queue = w.cli("knowledge", "queue")["data"]
+    assert queue["summary"] == {"candidates": 1, "signals": 2, "signal_records": 1,
+                                "revisits": 1, "oldest_days": queue["summary"]["oldest_days"]}
+    assert queue["signals"][0]["record"] == "database-choice"
+    resume = w.runner.invoke(__import__("keepsail.cli", fromlist=["main"]).main,
+                             ["--workspace", str(w.root), "change", "resume", "change-a"])
+    assert "Owner knowledge queue: 1 candidates, 2 signals on 1 records, 1 revisits" in (
+        resume.output)
+    from keepsail.daemon.context_hook import _queue_summary
+
+    summary = _queue_summary(w.root)
+    assert summary is not None and summary["signals"] == 2 and "not binding" in summary["note"]
+
+
+def test_a_future_revisit_is_not_due_and_an_empty_queue_prints_nothing(w):
+    from keepsail.core.knowledge_signals import build_queue, queue_line
+
+    base_record(w, version())
+    record = parse_decision_file(w.root / "docs/knowledge/database-choice.md")
+    record.path = w.root / "docs/knowledge/database-choice.md"
+    record.revisit = {"after": "2999-01-01"}
+    write_decision(record)
+    assert queue_line(build_queue(w.root)["summary"]) is None
+
+
+# 1, 5, 8, 12: done and the merge gate --------------------------------------------------
+
+def test_done_requires_a_current_close_out(gate_workspace):  # noqa: F811
+    w = gate_workspace
+    implement(w)
+    w.deliver()
+    w.cli("done", "change-a", code=2)
+    close_out(w, *NONE)
+    w.cli("done", "change-a")
+
+
+def test_gate_accepts_a_committed_challenge_signal_and_refuses_when_it_is_dropped(
+        gate_workspace):  # noqa: F811
+    w = gate_workspace
+    implement(w)
+    delivery = w.deliver()
+    digest = delivery["constraints"][0]["version_digest"]
+    challenge(w, digest, delivery["delivery_id"], dependent_paths=["docs/elsewhere"])
+    w.deliver()
+    assert close_out_and_commit(w)["signals_written"]
+    att = complete(w)
+    trace = json.loads(att.read_text(encoding="utf-8"))
+    assert any(r.get("type") == "knowledge_noted" for r in trace["lifecycle"])
+    assert verdict(w).ok, verdict(w).blockers
+    git(w.root, "rm", "-q", "-r", "docs/knowledge/signals")
+    git(w.root, "commit", "-qm", "drop the signal")
+    result = verdict(w)
+    assert not result.ok and any("close-out" in b for b in result.blockers), result.blockers
+
+
+def test_gate_refuses_a_base_signal_removed_without_recognition(gate_workspace):  # noqa: F811
+    from tests.integration.lifecycle.test_knowledge_gate import on_main
+
+    w = gate_workspace
+
+    def file_signal() -> None:
+        from keepsail.core.knowledge_signals import Signal, write_signal
+
+        write_signal(w.root, Signal(record="database-choice", kind="doubt", change="other",
+                                    raised_at="2026-12-01T00:00:00Z", text_hash=None,
+                                    authority="constraint", ref="op-other", reason="old doubt"))
+
+    on_main(w, "a signal from another Change", file_signal)
+    implement(w)
+    w.deliver()
+    complete(w)
+    assert verdict(w).ok, verdict(w).blockers
+    git(w.root, "rm", "-q", "-r", "docs/knowledge/signals")
+    git(w.root, "commit", "-qm", "drop it")
+    result = verdict(w)
+    assert any("without a recognition" in b for b in result.blockers), result.blockers

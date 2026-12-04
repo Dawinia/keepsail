@@ -68,6 +68,10 @@ class Decision:
     applies_to: dict[str, object] | None = None
     source: list[object] | None = None
     recognition: dict[str, object] | None = None
+    # Not authority fields (like source): when the owner wants the record re-checked, and
+    # which Change proposed a candidate and when. Editing them needs no recognition.
+    revisit: dict[str, str] | None = None
+    proposed: dict[str, str] | None = None
 
 
 _FENCE_RE = re.compile(r"^```(?P<info>[^\n]*)\n(?P<inner>.*?)\n```", re.DOTALL | re.MULTILINE)
@@ -195,6 +199,41 @@ def authority_digest(d: Decision) -> str:
     return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _iso_day(value: object, what: str) -> str:
+    import datetime as _dt
+
+    if isinstance(value, _dt.datetime):
+        return value.date().isoformat()
+    if isinstance(value, _dt.date):
+        return value.isoformat()
+    if isinstance(value, str):
+        try:
+            return _dt.date.fromisoformat(value).isoformat()
+        except ValueError:
+            pass
+    raise ValueError(f"{what} must be a date YYYY-MM-DD")
+
+
+def validate_revisit(value: object) -> dict[str, str]:
+    """``{after: YYYY-MM-DD, when?: text}``: a date the owner wants the record re-checked."""
+    if not isinstance(value, dict) or "after" not in value or set(value) - {"after", "when"}:
+        raise ValueError("revisit must be {after: YYYY-MM-DD, when: <text>}")
+    result = {"after": _iso_day(value["after"], "revisit.after")}
+    when = value.get("when")
+    if when is not None:
+        if not isinstance(when, str) or not when.strip():
+            raise ValueError("revisit.when must be nonempty text")
+        result["when"] = when
+    return result
+
+
+def validate_proposed(value: object) -> dict[str, str]:
+    if (not isinstance(value, dict) or set(value) - {"change", "at"}
+            or not all(isinstance(v, str) and v for v in value.values())):
+        raise ValueError("proposed must be {change: <slug>, at: <timestamp>}")
+    return dict(value)
+
+
 def validate_recognition(value: object) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ValueError("recognition must be a mapping")
@@ -268,6 +307,8 @@ def parse_decision_text(text: str, stem: str) -> Decision:
         raise ValueError("source must be a nonempty list")
     recognition = (validate_recognition(data["recognition"])
                    if "recognition" in data else None)
+    revisit = validate_revisit(data["revisit"]) if "revisit" in data else None
+    proposed = validate_proposed(data["proposed"]) if "proposed" in data else None
     if status == "ratified":
         # A record ratified before these fields existed reads as the migration wrote
         # the existing ones: a global constraint whose recognition is its ratify stamp.
@@ -298,6 +339,8 @@ def parse_decision_text(text: str, stem: str) -> Decision:
         applies_to=applies_to,
         source=source,
         recognition=recognition,
+        revisit=revisit,
+        proposed=proposed,
     )
 
 
@@ -360,7 +403,7 @@ def serialize_decision(decision: Decision) -> str:
         val = getattr(decision, key)
         if val:
             fm[key] = val
-    for key in ("authority", "applies_to", "source", "recognition"):
+    for key in ("authority", "applies_to", "source", "recognition", "revisit", "proposed"):
         val = getattr(decision, key)
         if val is not None:
             fm[key] = val

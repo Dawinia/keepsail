@@ -50,6 +50,9 @@ Persist with PostgreSQL.
   conformance checks only; they never change what a record applies to.
 - `source` is required for every record recognized with `keepsail knowledge recognize`.
 - The body text is hash-locked once ratified.
+- `revisit` (`{after: YYYY-MM-DD, when: "<condition>"}`) and `proposed` (`{change, at}`, written by
+  `knowledge new`) are optional and, like `source`, not authority fields: editing them needs no
+  recognition and does not make a delivery stale.
 
 Because records live in Git, every checkout, worktree, clone and CI job sees the same
 knowledge at the same commit. A recognized change takes effect for **other** Changes when
@@ -140,14 +143,17 @@ addition to its own judgment, and the export is retained in the imported evidenc
 - `applicability`: `apply` (a recognized process judges a record applicable) or
   `not_applicable` — an **exemption** from one record version for this Change, which
   requires `authorization_effect: requires-human-authorization` and `human_authorization`;
-- `disposition` with decision `uphold`: resolves a challenge; the constraint stays.
+- `disposition` with decision `uphold`: resolves a challenge (of a constraint or of guidance); the
+  record stays.
 
 `keepsail knowledge record --record -` records statements (adopt / reject / challenge),
 challenges with their dependent paths (or `dependency: global`), observed acquisitions,
 context acquisitions and self-reported emitted output. A challenge never releases a
 constraint: work that depends on it waits until it is upheld, exempted, or the
 challenged version is replaced; independent work continues
-(`knowledge check --change <change> --paths <path>`).
+(`knowledge check --change <change> --paths <path>`). A challenge of guidance stays unresolved
+the same way but never blocks work (not adopting guidance is not a violation); it reaches the
+owner as a signal at close-out.
 
 ### Reconcile
 
@@ -163,7 +169,8 @@ keepsail knowledge reconcile <change> <record-id> --reason "why it still holds"
 The note (`knowledge_noted`, kind `reconcile`) carries the record's text hash and the
 fingerprint of every file anchoring it, taken from the working tree; editing that code
 again makes it stale. A Change that removes a record's last anchor states it too (the note
-then names no anchored file). `done`, `knowledge check --change <change>`, `attest write` and the
+then names no anchored file). If the record no longer holds, do not reconcile: file a doubt with
+`keepsail knowledge signal` (see below) and ask the owner to revise or retire it. `done`, `knowledge check --change <change>`, `attest write` and the
 merge gate require a current note for every touched record; untouched records need
 nothing. If the record no longer holds, do not reconcile: the owner revises or retires
 it. Records no longer carry reconcile stamps; leftover `reconciled_*` fields are ignored
@@ -175,6 +182,63 @@ Every operation carries `schema_version: knowledge-trace-op/v1`, an `operation_i
 Changes' operations do not cause conflicts. Reusing an
 operation id with the same content returns the original receipt; a stale revision fails
 with exit 5. Supplying, reading or stating does not prove understanding or compliance.
+
+## Capture and review: close-out, signals, the owner's queue
+
+keepsail does not judge what is worth keeping or whether a record still has value; it makes the
+moments explicit, keeps what they produce in Git, and shows it to the owner.
+
+**Close-out.** Before `done`, a Change records its knowledge close-out:
+
+```bash
+keepsail knowledge close-out <change>                 # lists the candidates it proposed
+keepsail knowledge close-out <change> --none "<why>"  # when it proposed none
+```
+
+Owner rulings, review findings of principle and product-level pitfalls that should bind later
+product work are proposed first with `knowledge new` (with a Change, that also notes the candidate
+in the Change's trace); collaboration habits are not records. The close-out lists:
+
+- the **candidates**: every record id present in the working tree (at the gate: at head) and
+  absent from the trusted base, whatever its current status, plus every candidate noted in the
+  trace. A noted candidate must still exist; it leaves only through `--decision reject`.
+- the **facts** of the Change's trace, in order: every challenge (of any authority, even if later
+  upheld), owner-authorized exemption, doubt and candidate note.
+
+It writes a **signal file** for each unresolved challenge, exemption and doubt not yet handled;
+commit them with the Change. A fact is handled by a signal file whose `ref` is its id, or by a
+later recognition of its record made for this Change (below). Any new fact or candidate after the
+close-out makes it stale: run it again. `done` and the merge gate require a current close-out when
+the knowledge policy is enabled; `knowledge check --change` only reports it (`close_out`), and the
+independence check (`--paths`) ignores it.
+
+**Signals.** `<records_dir>/signals/<record-id>.<hash>.md` holds one doubt about one record's
+value (`knowledge-signal/v1`: record, kind `challenge` | `exemption` | `doubt`, change, raised_at,
+text_hash, authority, ref; the body is the reason). Signals carry no authority and never enter
+delivery or export; the records loader does not read the subdirectory. File a doubt about any
+ratified record with:
+
+```bash
+keepsail knowledge signal <record-id> --change <change> --reason "..."
+```
+
+A code/record mismatch or a missing anchor is not a signal by itself: a record stays while it has
+value.
+
+**Closing.** `knowledge recognize` (any decision) deletes the signal files of the records it
+decides and appends a `close-signals` note to the `--change` trace naming the facts and files it
+closed; it closes only facts raised before it. To keep a record as it is, re-ratify it unchanged;
+`--revisit-after` / `--revisit-when` set when to look again. The merge gate refuses a signal file
+of the trusted base that a Change removed without such a recognition.
+
+**Queue.** `keepsail knowledge queue` (read-only, working tree only) lists candidates, signals
+grouped by record, and ratified records whose `revisit.after` has passed. Session start shows a
+one-line summary (counts and the oldest age): `change resume` prints it after the records, and the
+knowledge-context session-start hint carries it as `knowledge_queue`, marked as the owner's review
+queue rather than binding knowledge. Nothing blocks on the queue.
+
+Known limit: a review finding made after the final code review approval enters only through a
+reopened implementation or a later Change.
 
 ## Trace and the merge gate
 
@@ -199,7 +263,10 @@ only, matched by id, and:
    the code subject's knowledge basis to match;
 5. requires a current reconcile note for every ratified tier-2 record whose anchored files
    changed in base...head, computed from the two commits (see Reconcile);
-6. refuses a new attestation carrying the retired knowledge-checkpoint protocol.
+6. refuses a new attestation carrying the retired knowledge-checkpoint protocol;
+7. requires the Change's latest close-out to be current at head (candidates from base and head,
+   signal files at head, facts in trace order), and refuses a base signal file removed without a
+   later `close-signals` note backed by a new recognition of its record for this Change.
 
 It reads no historical attestation or checkpoint, so its cost does not grow with the
 number of merged Changes. Whether history passed the gate is the host's branch protection

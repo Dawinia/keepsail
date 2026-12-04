@@ -783,6 +783,9 @@ def test_done_checks_actual_coverage_and_keeps_old_untracked_scope(
         blocked = w.runner.invoke(main, ["--workspace", str(tmp_path), "done", "change-a"])
         assert blocked.exit_code == 2 and "uncommitted" in blocked.output, blocked.output
         source.write_bytes(original)
+    closed = w.runner.invoke(main, ["--workspace", str(tmp_path), "knowledge", "close-out",
+                                    "change-a", "--none", "no product knowledge to keep"])
+    assert closed.exit_code == 0, closed.output
     completed = w.runner.invoke(main, ["--workspace", str(tmp_path), "done", "change-a"])
     assert completed.exit_code == 0, (completed.output, completed.exception)
     assert archive.read_text(encoding="utf-8") == "Original local evidence\n"

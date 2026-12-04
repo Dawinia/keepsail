@@ -597,6 +597,26 @@ keepsail knowledge check [OPTIONS]
 - `4` trusted Git lookup failed
 - `5` concurrent revision or operation identity conflict
 
+## keepsail knowledge close-out
+
+Record CHANGE's knowledge close-out, required by done and the merge gate.
+
+```
+keepsail knowledge close-out [OPTIONS] CHANGE
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `CHANGE` | text | *required* |  |
+| `--none` | text | — | This Change proposes no candidate; say why. |
+| `--operation-id` | text | — | Defaults to a new id. |
+| `--expected-revision` | text | — | Defaults to the Change's current knowledge revision. |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
 ## keepsail knowledge deliver
 
 Retain the exact applicable set (record versions and texts) before printing it.
@@ -697,6 +717,22 @@ keepsail knowledge new [OPTIONS] RECORD_ID
 | `--global` | flag | `False` | Applies to all work. |
 | `--path` | text (repeatable) | — | Applies to work touching this path prefix. |
 | `--source` | text (repeatable) | *required* | Where this comes from (owner's words, review, incident); repeatable. |
+| `--change` | text | — | The Change proposing it (default: the active Change). |
+| `--revisit-after` | text | — | YYYY-MM-DD: re-check the record from then. |
+| `--revisit-when` | text | — | The condition under which to re-check it. |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
+## keepsail knowledge queue
+
+The owner's review queue (read-only): candidates, signals by record, due revisits.
+
+```
+keepsail knowledge queue [OPTIONS]
+```
 
 **Exit codes:**
 
@@ -720,6 +756,8 @@ keepsail knowledge recognize [OPTIONS] RECORD_IDS...
 | `--change` | text | *required* | The governing Change that carries this recognition; other Changes see it after that Change merges into the trusted base. |
 | `--superseded-by` | text | — | Successor record for --decision supersede. |
 | `--evidence` | text | — | A recognized process's conclusion (JSON, - or file) instead of an interactive confirmation. |
+| `--revisit-after` | text | — | YYYY-MM-DD: when to re-check these records (sets revisit.after). |
+| `--revisit-when` | text | — | The condition under which to re-check them. |
 
 **Exit codes:**
 
@@ -793,6 +831,27 @@ keepsail knowledge show [OPTIONS] [RECORD_ID]
 - `3` missing or invalid activated configuration
 - `4` trusted Git lookup failed
 - `5` concurrent revision or operation identity conflict
+
+## keepsail knowledge signal
+
+File a doubt about a ratified record for the owner's review queue.
+
+```
+keepsail knowledge signal [OPTIONS] RECORD_ID
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `RECORD_ID` | text | *required* |  |
+| `--change` | text | *required* | The Change whose trace records the doubt. |
+| `--reason` | text | *required* | Why the record may no longer hold or have value. |
+| `--operation-id` | text | — | Defaults to a new id. |
+| `--expected-revision` | text | — | Defaults to the Change's current knowledge revision. |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
 
 ## keepsail observe
 

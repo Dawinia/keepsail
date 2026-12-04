@@ -59,6 +59,10 @@ def implement(w: Workspace, text: str = "postgresql") -> None:
     (w.root / "src/db/choice.txt").write_text(text, encoding="utf-8")
     git(w.root, "add", "src/db/choice.txt")
     git(w.root, "commit", "-qm", "implement")
+    record_coverage(w)
+
+
+def record_coverage(w: Workspace) -> None:
     log = w.root / ".harness/events.jsonl"
     approval = derive_state(log)["change-a"].effective_approval["approval_id"]
     subject = make_code_subject(w.root, change_id="change-a", approval_id=approval, base="main")
@@ -71,8 +75,29 @@ def implement(w: Workspace, text: str = "postgresql") -> None:
     w.cli("implementation", "record", "change-a", "--assessment", str(w.write(assessment)))
 
 
+def close_out_and_commit(w: Workspace) -> dict:
+    """The knowledge close-out as an agent runs it: list the candidates (or none), then
+    commit the signal files it wrote and record the coverage again."""
+    from keepsail.cli import main
+
+    result = w.runner.invoke(main, ["--workspace", str(w.root), "--json", "knowledge",
+                                    "close-out", "change-a"])
+    if result.exit_code != 0:
+        result = w.runner.invoke(main, ["--workspace", str(w.root), "--json", "knowledge",
+                                        "close-out", "change-a", "--none",
+                                        "no product knowledge to keep"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    if data["signals_written"]:
+        git(w.root, "add", "docs/knowledge/signals")
+        git(w.root, "commit", "-qm", "knowledge signals")
+        record_coverage(w)
+    return data
+
+
 def complete(w: Workspace) -> Path:
     """done, code review and attestation; returns the committed attestation path."""
+    close_out_and_commit(w)
     w.cli("done", "change-a")
     log = w.root / ".harness/events.jsonl"
     code = derive_state(log)["change-a"].current_code_subject["subject_id"]
@@ -125,6 +150,7 @@ def test_done_requires_the_current_delivery(gate_workspace):
     implement(w)
     w.cli("done", "change-a", code=2)  # the record in main was never delivered
     w.deliver()
+    w.cli("knowledge", "close-out", "change-a", "--none", "no product knowledge to keep")
     w.cli("done", "change-a")
 
 
@@ -232,7 +258,9 @@ def test_gate_rejects_a_record_recognized_in_another_unmerged_change(gate_worksp
         _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
 
 
-def test_a_candidate_filed_after_the_attestation_does_not_fail_the_gate(gate_workspace):
+def test_a_candidate_filed_after_the_attestation_needs_a_new_close_out(gate_workspace):
+    """Filing stays free of authority, but the Change's close-out must list it
+    (docs/plans/2026-12-04-knowledge-capture-and-decay.md, CAPTURE)."""
     w = gate_workspace
     implement(w)
     w.deliver()
@@ -242,5 +270,6 @@ def test_a_candidate_filed_after_the_attestation_does_not_fail_the_gate(gate_wor
     git(w.root, "add", "docs/knowledge")
     git(w.root, "commit", "-qm", "file a candidate")
     state = derive_state(att)["change-a"]
-    _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+    with pytest.raises(ApprovalError, match="candidates changed since the close-out"):
+        _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
 

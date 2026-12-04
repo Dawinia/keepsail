@@ -140,11 +140,17 @@ too as the un-bypassable floor, so keep it green locally.
   Filing costs nothing — a `proposed` record is excluded from every `knowledge check`
   verdict and has no authority — and unlike a note it has an exit: the owner
   recognizes it once the rule can be stated (arm it with a check if you can), or
-  retires it once it stops being true. **Do not attach a `@knowledge:`
+  rejects it (`--decision reject`, which leaves it `retired`) once it stops being
+  true. **Do not attach a `@knowledge:`
   sentinel to it until it is ratified** — a sentinel naming a proposed id is a
   dangling-up reference, which is a hard CI failure. Filing is free; anchoring is
   not. Do not open a scratch notes file or a pitfall directory either; a record with
   no lifecycle has no way to stop being wrong.
+- **Closing a Change?** Before `done`, run `keepsail knowledge close-out <change>`
+  (`--none "<why>"` when you proposed nothing). Owner rulings, review findings of
+  principle and product-level pitfalls that should bind later product work become
+  candidates; collaboration habits do not. Unresolved challenges, exemptions and doubts
+  become signal files for the owner's queue (`keepsail knowledge queue`); commit them.
 - **Attaching an executable check to a record?** Before you propose it, run
   `keepsail knowledge bite-test <id>` to confirm the check actually bites.
 - `keepsail knowledge check` (full) and `keepsail doc check` are also

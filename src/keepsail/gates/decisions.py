@@ -1,11 +1,13 @@
 """Single source of truth for the 10-state pre-tool-use gate matrix.
 
 This module is the **canonical** home of lifecycle-event-model §3.7's "Gate
-矩阵". Gate policy lives here in two literals: `PRE_TOOL_USE_DECISIONS` (the
-per-state default `(decision, reason)` matrix) and `PLAN_ARTIFACT_ALLOW_STATES`
-(the PLAN_REJECTED plan-artifact narrowing — HG-PLAN-AUTHORING). The in-process
+矩阵". Gate policy lives here in literals: `PRE_TOOL_USE_DECISIONS` (the
+per-state default `(decision, reason)` matrix) and its narrowings
+`PLAN_ARTIFACT_ALLOW_STATES` (the PLAN_REJECTED plan-artifact narrowing —
+HG-PLAN-AUTHORING), `PLAN_PATH_ALLOW_STATES` (the INTENT_DECLARED plan document)
+and `SCRATCH_ROOT` (the scratch area, every state). The in-process
 `keepsail.gates.pre_tool_use.PreToolUseGate` — used by both the
-`keepsail-hook` decision path and the `gate check` CLI — reads BOTH literals
+`keepsail-hook` decision path and the `gate check` CLI — reads these literals
 so the policy lives in exactly one module. The gate does NOT invent or fork policy
 — it only executes what this module declares. (Cold-path gates in Phase 12/13 read
 their own tables; the invariant is that no reader forks THESE.)
@@ -44,7 +46,7 @@ PRE_TOOL_USE_DECISIONS: dict[str, tuple[str, str]] = {
 # States whose default (above) is `block`, but where an edit to one of the change's
 # recorded plan artifacts (ChangeState.plan_artifacts — marked `.md` only) is ALLOWED:
 # the authorized in-gate plan-authoring path (HG-PLAN-AUTHORING). This lives HERE, in
-# the single policy module, so d-keepsail-single-gate-policy holds — the gate READS this set,
+# the single policy module, so every gate reader shares it — the gate READS this set,
 # it does not fork its own per-path policy. The exception can only NARROW `block` to a
 # specific allow for a marked `.md` the (reviewed) plan submission recorded; it never
 # widens to source. PLAN_REJECTED is the only state that both blocks by default and is

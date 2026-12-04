@@ -439,8 +439,8 @@ def done_cmd(
         click.echo(
             format_error(
                 subcommand="done", message=str(exc),
-                hint="Inspect `keepsail knowledge show`, then deliver current constraints "
-                     "or resolve the blocking impact.",
+                hint="Inspect `keepsail knowledge show`, then deliver current constraints, "
+                     "resolve the blocking impact or record the knowledge close-out.",
             ),
             err=True,
         )
