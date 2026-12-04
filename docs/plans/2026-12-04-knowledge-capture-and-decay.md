@@ -9,6 +9,13 @@ stage: plan
 `docs/plans/2026-12-01-git-resident-knowledge.md` 的 owner 决定 5（"C4 的沉淀入口纳入（第 3 个 Change）"）与"不做"一节
 （"候选的捕获入口、腐烂信号与队列、`revisit_when`（第 3 个 Change）"）。
 
+## 修订说明（修订 5）
+
+第 5 轮计划审查（证据 `codex-plan-354cd2856d6d-9c42473-20261204`）拒绝了修订 4，1 个阻塞问题经核对属实：收尾后新建、又在 `done`
+前删掉文件的候选，在 base 与 head 中都不存在，比较不到，也绕过了候选只能经 reject 退出的生命周期。改为：`knowledge new` 在有
+Change 时先在追溯中追加 `knowledge_noted`（kind `candidate`：记录 id、正文哈希），它是一个事实；本 Change 的候选是追溯中的
+candidate note 与 head 相对可信基线的新记录 id 的并集；追溯中记过的候选在 head 中必须仍存在（任何状态），否则收尾与闸门拒绝。
+
 ## 修订说明（修订 4）
 
 第 4 轮计划审查（证据 `codex-plan-679ee9df27e7-82c0dc6-20261204`）拒绝了修订 3，2 个阻塞问题经核对属实：
@@ -98,8 +105,9 @@ stage: plan
 ### CAPTURE 知识收尾声明
 
 - 新命令 `keepsail knowledge close-out <change> --operation-id <id> --expected-revision <rev> [--none "<reason>"]`：
-  1. 计算本 Change 的候选：工作树中存在、可信基线中不存在的全部记录 id（不论当前状态：新记录只能以 `proposed` 进入，
-     之后被认可或拒绝仍计入）；
+  1. 计算本 Change 的候选：追溯中 candidate note 的记录 id，与工作树中存在、可信基线中不存在的全部记录 id（不论当前状态：
+     新记录只能以 `proposed` 进入，之后被认可或拒绝仍计入）的并集；candidate note 记过的记录在工作树中已不存在时拒绝，
+     提示候选只能经 `knowledge recognize --decision reject` 退出；
   2. 计算本 Change 追溯中需要处置的事实：未解决的 challenge（任何权威）、owner 授权的豁免、doubt note；对还没有处置的，
      写出信号文件（见 SIGNALS）；
   3. 在追溯中追加一条 `knowledge_noted`，kind `close-out`：`candidates`（id 列表）、`facts`（它覆盖的全部事实 id：
@@ -108,7 +116,7 @@ stage: plan
   4. 输出本 Change 的 challenge、豁免、带理由的 reject，以及提示：owner 的裁定、评审中的原则性意见、踩到的产品层面的坑，
      如果是会约束以后产品工作的原则，用 `knowledge new` 提出；协作习惯不写成记录。
 - **事实与顺序**：本 Change 的事实是追溯中**出现过**的 challenge（任何权威，不论之后是否被 uphold 或版本不再适用）、owner 授权的
-  豁免与 doubt note，各有 id，并在本 Change 的追溯中有先后顺序（追溯是追加的）。
+  豁免、doubt note 与 candidate note（候选只计入 `candidates` 与 `facts`，不需要处置），各有 id，并在本 Change 的追溯中有先后顺序（追溯是追加的）。
 - **需要处置的事实**：仍未解决的 challenge（没有 uphold 且版本仍适用）、全部豁免与全部 doubt。已解决的 challenge 不需要信号。
 - **已处置**：一个需要处置的事实已处置，当且仅当 (a) 存在 `ref` 等于其 id 的信号文件，或 (b) 追溯中**排在它之后**的某条
   `close-signals` note（见 RECOGNIZE）列出了它，且该 note 指向的记录在 head 带有本 Change 的新认可。较早的认可不能关闭较晚的事实。
@@ -119,7 +127,9 @@ stage: plan
 - `implementation_complete`（`done`）在启用知识策略时要求当前的收尾声明；合并闸门对 head 提交同样判定（见 GATE-CHANGE）。
   未启用策略时不要求。`knowledge check --change` 只在输出的 `close_out` 字段报告状态（缺失、过期或当前及原因），不因此失败；
   `knowledge check --change --paths`（独立工作判定）不看收尾声明。
-- `knowledge new` 增加 `--change`（默认活动 Change）并写入 `proposed: {change, at}`；`source` 照旧必填。
+- `knowledge new` 增加 `--change`（默认活动 Change）并写入 `proposed: {change, at}`；`source` 照旧必填。有 Change 且启用知识策略时，
+  命令先在该 Change 的追溯中追加 candidate note（自己生成 operation id、按当时的 revision 追加），再写记录文件。
+- 合并闸门同样要求：追溯中每条 candidate note 的记录在 head 中存在。
 
 ### SIGNALS 腐烂信号文件
 
@@ -181,13 +191,13 @@ stage: plan
 不改 `.harness/review-recognition.yaml` 与 `.harness/verification.yaml`，不是 keepsail 意义上的风险边界，按第 1 个 Change 的
 先例在此逐项声明，由 owner 2026-12-04 的确认和认可的计划审查放行：
 
-1. `attest-verify` 的知识部分（`_knowledge_attestation`）新增：启用策略时，本 Change 追溯中最新的 close-out 按 head 提交
-   判定是当前的（候选集合按 base 与 head 的记录计算；信号文件与 `close-signals` 所需的认可都读 head 提交，事实顺序取自追溯）；
+1. `attest-verify` 的知识部分（`_knowledge_attestation`）新增：启用策略时，追溯中每条 candidate note 的记录在 head 中存在，
+   且本 Change 追溯中最新的 close-out 按 head 提交判定是当前的（候选集合按 base 与 head 的记录计算；信号文件与 `close-signals` 所需的认可都读 head 提交，事实顺序取自追溯）；
    否则拒绝。
 2. 同一处新增：base 中存在、head 中被删除的信号文件，必须出现在本 Change 某条 `close-signals` note 中，且该 note 的记录在 head
    带有本 Change 的新认可（`recognition.change_id` 为本 Change，且认可与 base 不同）；否则拒绝。head 中的信号文件必须可解析且 `record` 在 head 中存在。
 3. 视图的 challenge 判定按 ISSUE-167 改变：guidance 的未解决 challenge 不阻塞，但须已处置（第 1 条）。
-4. 新的 note kind `close-out`、`doubt`、`close-signals` 只是 `knowledge_noted` 的 kind，随事件进入 attestation 快照；attestation 格式版本不变。
+4. 新的 note kind `close-out`、`doubt`、`close-signals`、`candidate` 只是 `knowledge_noted` 的 kind，随事件进入 attestation 快照；attestation 格式版本不变。
 
 ## 与适用记录的关系
 
@@ -256,6 +266,8 @@ plan 阶段交付（`knowledge deliver --scope`，见评审包中的 `knowledge-
 8c. 先认可记录 K，再对 K 提出新的 doubt、guidance challenge、豁免（各一遍），再删除其信号文件：本地与闸门都判为未处置
    （较早的认可不能关闭较晚的事实）。
 8d. close-out 之后再 `knowledge signal`（立刻有信号文件）、再记豁免：旧声明过期，`done` 与闸门拒绝；重跑 close-out 后通过。
+8g. close-out（`--none`）之后 `knowledge new` 一条候选，再在 `done` 前删掉它的文件：本地 close-out、`done` 与闸门都拒绝，
+   提示用 reject 退出；改为 owner reject 后重跑 close-out，通过。
 8f. close-out（`--none`）之后 `knowledge new` 一条候选，再由 owner ratify（另一遍：reject）后才 `done`：旧声明仍过期，本地与
    闸门都拒绝；重跑 close-out 后 `candidates` 含它，通过。
 8e. close-out 之后记一条 challenge 并在 `done` 前 uphold（另一遍：被质疑的版本不再适用）：旧声明仍过期，本地与闸门都拒绝；
