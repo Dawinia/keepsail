@@ -430,13 +430,32 @@ def test_context_mode_session_start_carries_the_queue_field_and_failure_line(
     assert "Owner knowledge queue: 1 candidates" in failure
 
 
-def test_gate_refuses_a_noted_candidate_deleted_at_head_and_accepts_it_restored(
+def test_a_deleted_noted_candidate_is_refused_at_done_and_at_the_gate(
         gate_workspace):  # noqa: F811
     from tests.integration.lifecycle.test_knowledge_gate import record_coverage
 
     w = gate_workspace
     implement(w)
     w.deliver()
+    # 8g before done: a noted candidate deleted is refused by close-out and by done;
+    # the way out is the owner's rejection (the file stays, retired).
+    close_out(w, *NONE)
+    propose(w, "gone")
+    gone = w.root / "docs/knowledge/gone.md"
+    text = gone.read_text(encoding="utf-8")
+    gone.unlink()
+    close_out(w, *NONE, code=2)
+    from keepsail.cli import main
+
+    done = w.runner.invoke(main, ["--workspace", str(w.root), "done", "change-a"])
+    assert done.exit_code == 2 and "close-out" in done.output, done.output
+    assert any("leaves only through" in r for r in status(w)["problems"])
+    gone.write_text(text, encoding="utf-8")
+    recognize(w, "gone", "reject")
+    assert parse_decision_file(gone).status == "retired"
+    git(w.root, "add", "docs/knowledge/gone.md")
+    git(w.root, "commit", "-qm", "rejected candidate")
+    # 8g at the gate: a candidate deleted after the attestation.
     propose(w)
     git(w.root, "add", "docs/knowledge/cand.md")
     git(w.root, "commit", "-qm", "propose a candidate")
