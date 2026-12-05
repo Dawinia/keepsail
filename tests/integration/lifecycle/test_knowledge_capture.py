@@ -338,3 +338,137 @@ def test_gate_refuses_a_base_signal_removed_without_recognition(gate_workspace):
     git(w.root, "commit", "-qm", "drop it")
     result = verdict(w)
     assert any("without a recognition" in b for b in result.blockers), result.blockers
+
+
+# Code review round 1 ------------------------------------------------------------------
+
+def test_a_replayed_signal_operation_keeps_one_signal_file(w):
+    from keepsail.core.knowledge import change_revision, load_ledger, load_policy
+
+    base_record(w, version())
+    w.deliver()
+    ledger, _ = load_ledger(w.root / ".harness/events.jsonl", load_policy(w.root))
+    args = ("knowledge", "signal", "database-choice", "--change", "change-a", "--reason",
+            "old", "--operation-id", "doubt-once", "--expected-revision",
+            change_revision(ledger, "change-a"))
+    first = w.cli(*args)["data"]["signal"]
+    assert w.cli(*args)["data"]["signal"] == first
+    assert [p.name for p in signals(w)] == [Path(first).name]
+
+
+def test_global_session_start_shows_the_queue_without_a_knowledge_policy(w, capsys,
+                                                                         monkeypatch):
+    from types import SimpleNamespace
+
+    import keepsail.core.knowledge as knowledge
+    from keepsail.cli.change import _emit_global_knowledge
+
+    propose(w)
+    monkeypatch.setattr(knowledge, "load_policy", lambda root: None)
+    capsys.readouterr()
+    _emit_global_knowledge(SimpleNamespace(obj={}), w.root)
+    out = capsys.readouterr().out
+    assert "Owner knowledge queue: 1 candidates" in out and "Global knowledge" not in out
+    assert w.cli("knowledge", "queue")["data"]["summary"]["candidates"] == 1
+
+
+def test_recognition_closes_an_earlier_exemption_but_not_a_later_one(w):
+    digest = base_record(w, version())
+    subject = f"database-choice@{digest}"
+    w.deliver()
+
+    def exempt(n: int) -> None:
+        w.submit("import", w.operation(evidence=w.evidence(
+            "applicability", subject, "not_applicable", target_change_id="change-a",
+            authorization_effect="requires-human-authorization",
+            human_authorization={"by": "owner", "statement": f"exempt {n}"})))
+
+    exempt(1)
+    recognize(w, "database-choice")                 # after the exemption: closes it
+    w.deliver()
+    data = close_out(w, *NONE)
+    assert data["signals_written"] == [] and any(
+        f["kind"] == "exemption" for f in data["facts"])
+    exempt(2)                                       # after the recognition: not closed
+    w.deliver()
+    st = status(w)
+    assert st["status"] == "stale" and st["unhandled"]
+    written = close_out(w, *NONE)["signals_written"]
+    assert len(written) == 1 and "kind: exemption" in (w.root / written[0]).read_text("utf-8")
+
+
+def test_context_mode_session_start_carries_the_queue_field_and_failure_line(
+        context_workspace, capsys, monkeypatch):
+    import io
+
+    from keepsail.daemon.context_hook import run_context_hook
+
+    root = context_workspace.root
+    write_record(root, version(knowledge_id="idea", body="Maybe cache"), status="proposed",
+                 change=None)
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("KEEPSAIL_CHANGE_ID", "change-a")
+
+    def start(payload: dict) -> str:
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        capsys.readouterr()
+        run_context_hook("session-start", "keepsail")
+        return json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+
+    hint = json.loads(start({"hook_event_name": "SessionStart", "session_id": "queue-a",
+                             "source": "startup", "cwd": str(root)}))
+    assert hint["change"] == "change-a" and hint["knowledge_queue"]["candidates"] == 1
+    assert "not binding" in hint["knowledge_queue"]["note"]
+    failure = start({"hook_event_name": "SessionStart", "session_id": "queue-b",
+                     "source": "startup", "cwd": str(root), "agent_id": "child"})
+    assert failure.startswith("Keepsail context unavailable")
+    assert "Owner knowledge queue: 1 candidates" in failure
+
+
+def test_gate_refuses_a_noted_candidate_deleted_at_head_and_accepts_it_restored(
+        gate_workspace):  # noqa: F811
+    from tests.integration.lifecycle.test_knowledge_gate import record_coverage
+
+    w = gate_workspace
+    implement(w)
+    w.deliver()
+    propose(w)
+    git(w.root, "add", "docs/knowledge/cand.md")
+    git(w.root, "commit", "-qm", "propose a candidate")
+    record_coverage(w)
+    complete(w)
+    assert verdict(w).ok, verdict(w).blockers
+    git(w.root, "rm", "-q", "docs/knowledge/cand.md")
+    git(w.root, "commit", "-qm", "drop the candidate")
+    result = verdict(w)
+    assert not result.ok and any("leaves only through" in b for b in result.blockers), (
+        result.blockers)
+    git(w.root, "revert", "--no-edit", "HEAD")
+    assert verdict(w).ok, verdict(w).blockers
+
+
+def test_gate_accepts_a_base_signal_closed_by_a_recognition_in_this_change(
+        gate_workspace):  # noqa: F811
+    from tests.integration.lifecycle.test_knowledge_gate import on_main, record_coverage
+
+    w = gate_workspace
+
+    def file_signal() -> None:
+        from keepsail.core.knowledge_signals import Signal, write_signal
+
+        write_signal(w.root, Signal(record="database-choice", kind="doubt", change="other",
+                                    raised_at="2026-12-01T00:00:00Z", text_hash=None,
+                                    authority="constraint", ref="op-other", reason="old doubt"))
+
+    on_main(w, "a signal from another Change", file_signal)
+    implement(w)
+    w.deliver()
+    closed = recognize(w, "database-choice")        # the owner keeps the record
+    assert len(closed["closed_signals"]) == 1 and signals(w) == []
+    git(w.root, "add", "-A", "docs/knowledge")
+    git(w.root, "commit", "-qm", "owner recognition closes the signal")
+    record_coverage(w)
+    w.deliver()
+    complete(w)
+    result = verdict(w)
+    assert result.ok, result.blockers

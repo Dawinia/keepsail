@@ -543,16 +543,18 @@ def _emit_global_knowledge(ctx: click.Context, root: Path) -> None:
         render_knowledge,
     )
 
+    line = _queue_line(root)        # the owner's queue shows with or without a policy
     try:
-        if load_policy(root) is None:
-            return
-        versions = global_versions(root)
+        versions = global_versions(root) if load_policy(root) is not None else None
     except (KnowledgeError, ApprovalError, OSError, ValueError):
+        versions = None
+    if versions is None:
+        if line:
+            click.echo(line)
         return
     view = {"constraints": [v for v in versions if v["authority"] == "constraint"],
             "guidance": [v for v in versions if v["authority"] != "constraint"]}
     text = render_knowledge(view, heading="Global knowledge (no active Change)")
-    line = _queue_line(root)
     click.echo(text + ("\n" + line if line else ""))
 
 

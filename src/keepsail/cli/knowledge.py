@@ -376,7 +376,7 @@ def signal(ctx: click.Context, record_id: str, change: str, reason: str,
     """
     from keepsail.core.decisions import compute_body_hash
     from keepsail.core.knowledge_records import records_in_workspace
-    from keepsail.core.knowledge_signals import Signal, write_signal
+    from keepsail.core.knowledge_signals import Signal, signals_in_workspace, write_signal
 
     def action(root: Path) -> dict[str, Any]:
         _records_policy(root)
@@ -390,6 +390,9 @@ def signal(ctx: click.Context, record_id: str, change: str, reason: str,
                                       "reason": reason},
                        prefix=f"doubt-{record_id}", operation_id=operation_id,
                        expected_revision=expected_revision)
+        existing = signals_in_workspace(root).by_ref().get(result["record_id"])
+        if existing is not None:        # a replayed operation: one fact, one signal file
+            return {**result, "signal": existing.path}
         path = write_signal(root, Signal(
             record=record_id, kind="doubt", change=change, raised_at=utc_now_iso(),
             text_hash=text_hash, authority=record.authority, ref=result["record_id"],
