@@ -329,8 +329,11 @@ def test_gate_accepts_a_committed_challenge_signal_and_refuses_when_it_is_droppe
                                  for b in result.blockers), result.blockers
 
 
-def test_gate_refuses_a_base_signal_removed_without_recognition(gate_workspace):  # noqa: F811
-    from tests.integration.lifecycle.test_knowledge_gate import on_main
+def test_gate_refuses_a_base_signal_removed_without_recognition_until_one_closes_it(
+        gate_workspace):  # noqa: F811
+    """Scenario 8: a base signal deleted without this Change's recognition is refused;
+    the owner's recognition (`knowledge recognize` closes the signal) lets the gate pass."""
+    from tests.integration.lifecycle.test_knowledge_gate import on_main, record_coverage
 
     w = gate_workspace
 
@@ -350,7 +353,17 @@ def test_gate_refuses_a_base_signal_removed_without_recognition(gate_workspace):
     git(w.root, "commit", "-qm", "drop it")
     result = verdict(w)
     assert any("without a recognition" in b for b in result.blockers), result.blockers
-
+    git(w.root, "revert", "--no-edit", "HEAD")      # the signal back; the owner closes it
+    w.cli("implementation", "reopen", "change-a", "--reason", "owner recognition")
+    closed = recognize(w, "database-choice")
+    assert len(closed["closed_signals"]) == 1 and signals(w) == []
+    git(w.root, "add", "-A", "docs/knowledge")
+    git(w.root, "commit", "-qm", "owner recognition closes the signal")
+    record_coverage(w)
+    w.deliver()
+    w.cli("done", "change-a")
+    result = _attest(w, "code-b")
+    assert result.ok, result.blockers
 
 # Code review round 1 ------------------------------------------------------------------
 
@@ -478,33 +491,6 @@ def test_a_deleted_noted_candidate_is_refused_at_done_and_at_the_gate(
         result.blockers)
     git(w.root, "revert", "--no-edit", "HEAD")
     assert verdict(w).ok, verdict(w).blockers
-
-
-def test_gate_accepts_a_base_signal_closed_by_a_recognition_in_this_change(
-        gate_workspace):  # noqa: F811
-    from tests.integration.lifecycle.test_knowledge_gate import on_main, record_coverage
-
-    w = gate_workspace
-
-    def file_signal() -> None:
-        from keepsail.core.knowledge_signals import Signal, write_signal
-
-        write_signal(w.root, Signal(record="database-choice", kind="doubt", change="other",
-                                    raised_at="2026-12-01T00:00:00Z", text_hash=None,
-                                    authority="constraint", ref="op-other", reason="old doubt"))
-
-    on_main(w, "a signal from another Change", file_signal)
-    implement(w)
-    w.deliver()
-    closed = recognize(w, "database-choice")        # the owner keeps the record
-    assert len(closed["closed_signals"]) == 1 and signals(w) == []
-    git(w.root, "add", "-A", "docs/knowledge")
-    git(w.root, "commit", "-qm", "owner recognition closes the signal")
-    record_coverage(w)
-    w.deliver()
-    complete(w)
-    result = verdict(w)
-    assert result.ok, result.blockers
 
 
 # Code review round 4: each fact after close-out at done and at the merge gate ---------
