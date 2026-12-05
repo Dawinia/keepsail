@@ -1081,7 +1081,7 @@ def recognized_by_change(base: Any, head: Any, change: str) -> set[str]:
 
 def close_out_status(ledger: dict[str, Any], change: str, view: dict[str, Any], *,
                      new_record_ids: set[str], existing_record_ids: set[str],
-                     signals_by_ref: dict[str, Any], deleted_signals: dict[str, Any],
+                     head_signals: dict[str, Any], deleted_signals: dict[str, Any],
                      recognized: set[str], signal_errors: list[str] | None = None
                      ) -> dict[str, Any]:
     """Whether CHANGE's latest knowledge close-out is current (pure)."""
@@ -1089,8 +1089,11 @@ def close_out_status(ledger: dict[str, Any], change: str, view: dict[str, Any], 
     pos = ledger["positions"]
     closures = [c for c in ledger["closures"] if c["change_id"] == change]
     problems = [f"invalid signal file {e}" for e in (signal_errors or [])]
-    problems += [f"signal {s.path or ref} names {s.record}, which is not a knowledge record"
-                for ref, s in sorted(signals_by_ref.items()) if s.record not in existing_record_ids]
+    problems += [f"signal {path} names {s.record}, which is not a knowledge record"
+                for path, s in sorted(head_signals.items()) if s.record not in existing_record_ids]
+    # A fact is filed only by a signal of this Change with its id: refs are operation ids,
+    # unique within a Change's trace, not across Changes.
+    signals_by_ref = {s.ref: s for s in head_signals.values() if s.change == change}
     noted = {c["record_id"] for c in ledger["candidates"] if c["change_id"] == change}
     for rid in sorted(noted - existing_record_ids):
         problems.append(f"candidate {rid} was proposed in this Change but its record is gone; a "
@@ -1148,7 +1151,7 @@ def close_out_inputs(root: Path, change: str) -> dict[str, Any]:
     return {
         "new_record_ids": set(current.records) - set(base.records),
         "existing_record_ids": set(current.records),
-        "signals_by_ref": head_signals.by_ref(),
+        "head_signals": head_signals.signals,
         "deleted_signals": {p: s for p, s in base_signals.signals.items()
                             if p not in head_signals.signals},
         "recognized": recognized_by_change(base, current, change),

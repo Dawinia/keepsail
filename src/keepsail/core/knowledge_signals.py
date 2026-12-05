@@ -96,8 +96,9 @@ class SignalSet:
     signals: dict[str, Signal]          # repository-relative POSIX path -> signal
     errors: list[str]
 
-    def by_ref(self) -> dict[str, Signal]:
-        return {s.ref: s for s in self.signals.values()}
+    def by_ref(self, change: str) -> dict[str, Signal]:
+        """CHANGE's own signals by the fact they file (refs are unique only per Change)."""
+        return {s.ref: s for s in self.signals.values() if s.change == change}
 
 
 def _parse_all(texts: dict[str, str]) -> SignalSet:

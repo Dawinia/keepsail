@@ -301,6 +301,9 @@ def test_a_future_revisit_is_not_due_and_an_empty_queue_prints_nothing(w):
 # 1, 5, 8, 12: done and the merge gate --------------------------------------------------
 
 def test_done_requires_a_current_close_out(gate_workspace):  # noqa: F811
+    """Scenario 1. The gate cannot be reached without a close-out: attest write needs a
+    completed Change and done refuses first. The gate's own close-out check (the same
+    close_out_status at head) is exercised by the stale, candidate and signal gate tests."""
     w = gate_workspace
     implement(w)
     w.deliver()
@@ -556,7 +559,9 @@ NEW_CANDIDATES = "candidates changed since the close-out"
 @pytest.mark.parametrize(("before", "after"), [
     ("challenge-inapplicable", "challenge-upheld"),   # 3, 8e
     ("exemption", "doubt"),                           # 8d
+    ("doubt", "exemption"),                           # 8d, the converse
     ("candidate-ratify", "candidate-reject"),         # 8f
+    ("candidate-reject", "candidate-ratify"),         # 8f, the converse
 ])
 def test_a_fact_after_close_out_is_refused_at_done_and_at_the_gate(
         gate_workspace, before, after):  # noqa: F811
@@ -565,14 +570,18 @@ def test_a_fact_after_close_out_is_refused_at_done_and_at_the_gate(
 
     A challenge whose version stops applying because the trusted base moved also moves the
     code subject, so after done it cannot reach the gate without a new done (which refuses
-    the stale close-out); an exemption after done changes the delivered basis the same way.
-    Those kinds therefore run before done.
+    the stale close-out); that kind runs before done only. A first exemption after done
+    changes the delivered basis the same way, so the exemption after done here follows one
+    made before it. Every gate-side case ends with the recovery: close-out again, then the
+    gate passes.
     """
     from tests.integration.lifecycle.test_knowledge_gate import record_coverage
 
     w = gate_workspace
     implement(w)
     digest = w.deliver()["constraints"][0]["version_digest"]
+    if after == "exemption" and before != "exemption":
+        _fact(w, "exemption", 0, digest)            # the basis holds an exemption already
     close_out_and_commit(w)
     _fact(w, before, 1, digest)
     assert status(w)["status"] == "stale"
@@ -593,15 +602,29 @@ def test_a_fact_after_close_out_is_refused_at_done_and_at_the_gate(
         git(w.root, "add", "docs/knowledge")
         git(w.root, "commit", "-qm", "a later candidate")
         assert _stale_at_gate(verdict(w), NEW_CANDIDATES)
-        return
-    if after.startswith("challenge"):               # the version current after phase 1
-        digest = report(w.root, "change-a")["constraints"][0]["version_digest"]
-    _fact(w, after, 2, digest)                      # after done: the gate refuses
-    assert _stale_at_gate(_attest(w, "code-a"), NEW_FACTS)
-    if after == "challenge-upheld":
-        assert close_out(w, *NONE)["signals_written"] == []   # resolved: no signal
-        result = _attest(w, None)                   # close-out again: the gate passes
-        assert result.ok, result.blockers
+    else:
+        if after.startswith("challenge"):           # the version current after phase 1
+            digest = report(w.root, "change-a")["constraints"][0]["version_digest"]
+        _fact(w, after, 2, digest)                  # after done: the gate refuses
+        assert _stale_at_gate(_attest(w, "code-a"), NEW_FACTS)
+        if after == "challenge-upheld":
+            assert close_out(w, *NONE)["signals_written"] == []   # resolved: no signal
+            result = _attest(w, None)               # close-out again: the gate passes
+            assert result.ok, result.blockers
+            return
+    # Recovery: close-out again with the new candidate or signal committed, then done and
+    # the gate pass.
+    w.cli("implementation", "reopen", "change-a", "--reason", "close-out again")
+    data = close_out_and_commit(w)
+    if after.startswith("candidate"):
+        assert "cand2" in data["candidates"]
+    git(w.root, "add", "-A", "docs/knowledge")
+    git(w.root, "commit", "-q", "--allow-empty", "-m", "close-out again")
+    record_coverage(w)
+    w.deliver()
+    w.cli("done", "change-a")
+    result = _attest(w, "code-b")
+    assert result.ok, result.blockers
 
 
 def test_recognition_after_close_out_keeps_it_current_through_done_and_gate(
@@ -690,3 +713,28 @@ def test_an_earlier_recognition_does_not_close_later_facts_at_the_gate(
     w.cli("done", "change-a")
     result = _attest(w, "code-b")
     assert result.ok, result.blockers
+
+
+# Code review round 7 ------------------------------------------------------------------
+
+def test_another_changes_signal_with_the_same_ref_does_not_file_this_changes_fact(w):
+    """Refs are operation ids, unique within a Change only: a fact is filed by this
+    Change's own signal, and every signal file must name an existing record."""
+    from keepsail.core.knowledge_signals import Signal, write_signal
+
+    base_record(w, version())
+    w.deliver()
+    data = w.cli("knowledge", "signal", "database-choice", "--change", "change-a",
+                 "--reason", "mine", "--operation-id", "doubt-same")["data"]
+    (w.root / data["signal"]).unlink()
+    write_signal(w.root, Signal(record="database-choice", kind="doubt", change="other",
+                                raised_at="2026-12-01T00:00:00Z", text_hash=None,
+                                authority="constraint", ref="doubt-same", reason="theirs"))
+    st = status(w)
+    assert st["unhandled"] == ["doubt-same"]        # the other Change's file does not count
+    written = close_out(w, *NONE)["signals_written"]
+    assert len(written) == 1 and "change: change-a" in (w.root / written[0]).read_text("utf-8")
+    write_signal(w.root, Signal(record="ghost", kind="doubt", change="third",
+                                raised_at="2026-12-01T00:00:00Z", text_hash=None,
+                                authority=None, ref="doubt-same", reason="stray"))
+    assert any("ghost" in p for p in status(w)["problems"])

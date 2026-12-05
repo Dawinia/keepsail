@@ -393,7 +393,7 @@ def signal(ctx: click.Context, record_id: str, change: str, reason: str,
         if result["idempotent_replay"]:
             # A replay never writes: the file may have been closed by the owner since.
             # A doubt still unhandled is filed again by close-out.
-            existing = signals_in_workspace(root).by_ref().get(result["record_id"])
+            existing = signals_in_workspace(root).by_ref(change).get(result["record_id"])
             return {**result, "signal": existing.path if existing is not None else None}
         path = write_signal(root, Signal(
             record=record_id, kind="doubt", change=change, raised_at=utc_now_iso(),
@@ -453,8 +453,8 @@ def close_out(ctx: click.Context, change: str, none_reason: str | None,
                 record=fact["record"], kind=fact["kind"], change=change, raised_at=at,
                 text_hash=fact["text_hash"], authority=fact["authority"], ref=fid,
                 reason=fact["reason"] or fact["kind"])))
-        refs = close_out_inputs(root, change)["signals_by_ref"]
-        signals = sorted(s.path for ref, s in refs.items() if ref in by_id)
+        heads = close_out_inputs(root, change)["head_signals"]
+        signals = sorted(s.path for s in heads.values() if s.change == change and s.ref in by_id)
         result = _note(root, change, {
             "kind": "close-out", "candidates": candidates, "facts": sorted(by_id),
             "signals": signals, "none_reason": None if candidates else none_reason,

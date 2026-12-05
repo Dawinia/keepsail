@@ -383,7 +383,7 @@ def _knowledge_attestation(
         ledger, state.change_id, view,
         new_record_ids=set(head_records.records) - set(base_records.records),
         existing_record_ids=set(head_records.records),
-        signals_by_ref=head_signals.by_ref(),
+        head_signals=head_signals.signals,
         deleted_signals={p: s for p, s in base_signals.signals.items()
                          if p not in head_signals.signals},
         recognized=recognized_by_change(base_records, head_records, state.change_id),
