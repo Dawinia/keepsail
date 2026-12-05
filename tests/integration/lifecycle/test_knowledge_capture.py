@@ -531,15 +531,23 @@ def _stale_at_gate(result) -> bool:
     return not result.ok and any("close-out is stale" in b for b in result.blockers)
 
 
-@pytest.mark.parametrize("kind", ["challenge-upheld", "challenge-inapplicable", "doubt",
-                                  "exemption", "candidate-ratify", "candidate-reject"])
-def test_a_fact_after_close_out_is_refused_at_done_and_at_the_gate(gate_workspace, kind):  # noqa: F811
+# Each pair runs one kind before done (local status and done refuse, close-out again
+# passes) and the other after done (the gate refuses), so both enforcement points see a
+# fact of each scenario while one workspace serves both.
+@pytest.mark.parametrize(("before", "after"), [
+    ("challenge-inapplicable", "challenge-upheld"),   # 3, 8e
+    ("exemption", "doubt"),                           # 8d
+    ("candidate-ratify", "candidate-reject"),         # 8f
+])
+def test_a_fact_after_close_out_is_refused_at_done_and_at_the_gate(
+        gate_workspace, before, after):  # noqa: F811
     """Scenarios 3, 8d, 8e, 8f: the old close-out stays stale even when the fact is
     resolved, ratified or rejected; done and the gate refuse until close-out again.
 
     A challenge whose version stops applying because the trusted base moved also moves the
     code subject, so after done it cannot reach the gate without a new done (which refuses
-    the stale close-out); that variant is checked locally and at done only.
+    the stale close-out); an exemption after done changes the delivered basis the same way.
+    Those kinds therefore run before done.
     """
     from tests.integration.lifecycle.test_knowledge_gate import record_coverage
 
@@ -547,53 +555,59 @@ def test_a_fact_after_close_out_is_refused_at_done_and_at_the_gate(gate_workspac
     implement(w)
     digest = w.deliver()["constraints"][0]["version_digest"]
     close_out_and_commit(w)
-    _fact(w, kind, 1, digest)
+    _fact(w, before, 1, digest)
     assert status(w)["status"] == "stale"
     w.cli("done", "change-a", code=2)               # done refuses the stale close-out
     data = close_out_and_commit(w)
-    if kind.startswith("candidate"):
+    if before.startswith("candidate"):
         assert data["candidates"] == ["cand1"]
         git(w.root, "add", "docs/knowledge")
         git(w.root, "commit", "-qm", "candidate")
     else:
-        assert any(f["kind"] == kind.split("-")[0] for f in data["facts"])
+        assert any(f["kind"] == before.split("-")[0] for f in data["facts"])
     record_coverage(w)
     w.deliver()
     w.cli("done", "change-a")
-    if kind in ("challenge-upheld", "doubt", "exemption"):  # after done: the gate refuses
-        _fact(w, kind, 2, digest)
-        assert _stale_at_gate(_attest(w, "code-a"))
-        if kind == "challenge-upheld":
-            assert close_out(w, *NONE)["signals_written"] == []  # resolved: no signal
-            result = _attest(w, None)               # close-out again: the gate passes
-            assert result.ok, result.blockers
-    elif kind.startswith("candidate"):              # a candidate after the attestation
+    if after.startswith("candidate"):               # a candidate after the attestation
         assert _attest(w, "code-a").ok
-        _fact(w, kind, 2, digest)
+        _fact(w, after, 2, digest)
         git(w.root, "add", "docs/knowledge")
         git(w.root, "commit", "-qm", "a later candidate")
         assert _stale_at_gate(verdict(w))
+        return
+    if after.startswith("challenge"):               # the version current after phase 1
+        digest = report(w.root, "change-a")["constraints"][0]["version_digest"]
+    _fact(w, after, 2, digest)                      # after done: the gate refuses
+    assert _stale_at_gate(_attest(w, "code-a"))
+    if after == "challenge-upheld":
+        assert close_out(w, *NONE)["signals_written"] == []   # resolved: no signal
+        result = _attest(w, None)                   # close-out again: the gate passes
+        assert result.ok, result.blockers
 
 
-@pytest.mark.parametrize("kind", ["challenge", "exemption"])
 def test_recognition_after_close_out_keeps_it_current_through_done_and_gate(
-        gate_workspace, kind):  # noqa: F811
-    """Scenario 8a: the owner re-ratifies after close-out; the signal is closed."""
+        gate_workspace):  # noqa: F811
+    """Scenario 8a: the owner re-ratifies after close-out; the challenge's and the
+    exemption's signals are closed and done and the gate pass (the challenge is on a
+    guidance record: an exemption of the same version would resolve it by itself)."""
     from tests.integration.lifecycle.test_knowledge_gate import record_coverage
 
     w = gate_workspace
+    guidance(w)
     implement(w)
-    digest = w.deliver()["constraints"][0]["version_digest"]
-    if kind == "challenge":                         # not on this Change's paths
-        challenge(w, digest, w.deliver()["delivery_id"], dependent_paths=["docs/elsewhere"])
-    else:
-        _exempt(w, digest, 1)
+    delivery = w.deliver()
+    naming = next(v["version_digest"] for v in delivery["guidance"]
+                  if v["knowledge_id"] == "naming")
+    challenge(w, naming, delivery["delivery_id"], dependency="global")
+    _exempt(w, delivery["constraints"][0]["version_digest"], 1)
     w.deliver()
-    assert close_out_and_commit(w)["signals_written"]
+    written = close_out_and_commit(w)["signals_written"]
+    assert len(written) == 2
     recognize(w, "database-choice")
+    recognize(w, "naming")
     assert signals(w) == [] and status(w)["status"] == "current"
     git(w.root, "add", "-A", "docs/knowledge")
-    git(w.root, "commit", "-qm", "owner recognition closes the signal")
+    git(w.root, "commit", "-qm", "owner recognition closes the signals")
     record_coverage(w)
     w.deliver()
     w.cli("done", "change-a")
@@ -601,42 +615,42 @@ def test_recognition_after_close_out_keeps_it_current_through_done_and_gate(
     assert result.ok, result.blockers
 
 
-@pytest.mark.parametrize("kind", ["doubt", "guidance-challenge", "exemption"])
-def test_an_earlier_recognition_does_not_close_a_later_fact_at_the_gate(
-        gate_workspace, kind):  # noqa: F811
-    """Scenarios 8b, 8c: a signal removed at head without a later recognition."""
+def test_an_earlier_recognition_does_not_close_later_facts_at_the_gate(
+        gate_workspace):  # noqa: F811
+    """Scenarios 8b, 8c: a doubt, a guidance challenge and an exemption raised after the
+    owner's recognition of their records; their signals removed at head are unhandled."""
     from tests.integration.lifecycle.test_knowledge_gate import record_coverage
 
     w = gate_workspace
-    if kind == "guidance-challenge":
-        guidance(w)
+    guidance(w)
     implement(w)
     digest = w.deliver()["constraints"][0]["version_digest"]
-    target = "naming" if kind == "guidance-challenge" else "database-choice"
-    recognize(w, target)                            # the earlier recognition
+    recognize(w, "database-choice")                 # the earlier recognitions
+    recognize(w, "naming")
     git(w.root, "add", "-A", "docs/knowledge")
     git(w.root, "commit", "-qm", "owner recognition")
-    if kind == "guidance-challenge":
-        naming = next(v["version_digest"] for v in report(w.root, "change-a")["guidance"]
-                      if v["knowledge_id"] == "naming")
-        challenge(w, naming, w.deliver()["delivery_id"], dependency="global")
-        w.deliver()
-    else:
-        _fact(w, kind, 1, digest)
-    close_out(w, *NONE)                             # writes or keeps the signal file
-    [path] = signals(w)
-    text = path.read_text(encoding="utf-8")
-    path.unlink()                                   # locally: not handled
+    naming = next(v["version_digest"] for v in report(w.root, "change-a")["guidance"]
+                  if v["knowledge_id"] == "naming")
+    challenge(w, naming, w.deliver()["delivery_id"], dependency="global")
+    w.cli("knowledge", "signal", "database-choice", "--change", "change-a", "--reason", "d")
+    _exempt(w, digest, 1)
+    w.deliver()
+    close_out(w, *NONE)                             # writes the remaining signal files
+    files = {p: p.read_text(encoding="utf-8") for p in signals(w)}
+    assert len(files) == 3
+    for path in files:
+        path.unlink()                               # locally: none of them is handled
     st = status(w)
-    assert st["status"] != "current" and st["unhandled"]
-    path.write_text(text, encoding="utf-8")
+    assert st["status"] != "current" and len(st["unhandled"]) == 3
+    for path, text in files.items():
+        path.write_text(text, encoding="utf-8")
     git(w.root, "add", "docs/knowledge/signals")
-    git(w.root, "commit", "-qm", "signal")
+    git(w.root, "commit", "-qm", "signals")
     record_coverage(w)
     w.deliver()
     w.cli("done", "change-a")
     assert _attest(w, "code-a").ok
     git(w.root, "rm", "-q", "-r", "docs/knowledge/signals")
-    git(w.root, "commit", "-qm", "drop the signal")
+    git(w.root, "commit", "-qm", "drop the signals")
     result = verdict(w)
     assert not result.ok and any("close-out" in b for b in result.blockers), result.blockers
