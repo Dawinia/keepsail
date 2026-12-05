@@ -89,6 +89,17 @@ def propose(w: Workspace, rid: str = "cand") -> dict:
                  "--change", "change-a")["data"]
 
 
+def done_refused(w: Workspace, *expected: str) -> str:
+    """done exits 2 and its message names every EXPECTED reason."""
+    from keepsail.cli import main
+
+    result = w.runner.invoke(main, ["--workspace", str(w.root), "done", "change-a"])
+    assert result.exit_code == 2, result.output
+    for text in expected:
+        assert text in result.output, result.output
+    return result.output
+
+
 def signals(w: Workspace) -> list[Path]:
     return sorted((w.root / "docs/knowledge/signals").glob("*.md"))
 
@@ -293,7 +304,7 @@ def test_done_requires_a_current_close_out(gate_workspace):  # noqa: F811
     w = gate_workspace
     implement(w)
     w.deliver()
-    w.cli("done", "change-a", code=2)
+    done_refused(w, "knowledge close-out is missing", "has no knowledge close-out")
     close_out(w, *NONE)
     w.cli("done", "change-a")
 
@@ -314,7 +325,8 @@ def test_gate_accepts_a_committed_challenge_signal_and_refuses_when_it_is_droppe
     git(w.root, "rm", "-q", "-r", "docs/knowledge/signals")
     git(w.root, "commit", "-qm", "drop the signal")
     result = verdict(w)
-    assert not result.ok and any("close-out" in b for b in result.blockers), result.blockers
+    assert not result.ok and any("facts without a signal file" in b
+                                 for b in result.blockers), result.blockers
 
 
 def test_gate_refuses_a_base_signal_removed_without_recognition(gate_workspace):  # noqa: F811
@@ -445,10 +457,7 @@ def test_a_deleted_noted_candidate_is_refused_at_done_and_at_the_gate(
     text = gone.read_text(encoding="utf-8")
     gone.unlink()
     close_out(w, *NONE, code=2)
-    from keepsail.cli import main
-
-    done = w.runner.invoke(main, ["--workspace", str(w.root), "done", "change-a"])
-    assert done.exit_code == 2 and "close-out" in done.output, done.output
+    done_refused(w, "candidate gone was proposed in this Change but its record is gone")
     assert any("leaves only through" in r for r in status(w)["problems"])
     gone.write_text(text, encoding="utf-8")
     recognize(w, "gone", "reject")
@@ -546,8 +555,13 @@ def _attest(w: Workspace, eid: str | None) -> object:
     return verdict(w)
 
 
-def _stale_at_gate(result) -> bool:
-    return not result.ok and any("close-out is stale" in b for b in result.blockers)
+def _stale_at_gate(result, reason: str) -> bool:
+    return not result.ok and any("close-out is stale" in b and reason in b
+                                 for b in result.blockers)
+
+
+NEW_FACTS = "new challenges, exemptions, doubts or candidates since the close-out"
+NEW_CANDIDATES = "candidates changed since the close-out"
 
 
 # Each pair runs one kind before done (local status and done refuse, close-out again
@@ -576,7 +590,7 @@ def test_a_fact_after_close_out_is_refused_at_done_and_at_the_gate(
     close_out_and_commit(w)
     _fact(w, before, 1, digest)
     assert status(w)["status"] == "stale"
-    w.cli("done", "change-a", code=2)               # done refuses the stale close-out
+    done_refused(w, "knowledge close-out is stale")  # done refuses the stale close-out
     data = close_out_and_commit(w)
     if before.startswith("candidate"):
         assert data["candidates"] == ["cand1"]
@@ -592,12 +606,12 @@ def test_a_fact_after_close_out_is_refused_at_done_and_at_the_gate(
         _fact(w, after, 2, digest)
         git(w.root, "add", "docs/knowledge")
         git(w.root, "commit", "-qm", "a later candidate")
-        assert _stale_at_gate(verdict(w))
+        assert _stale_at_gate(verdict(w), NEW_CANDIDATES)
         return
     if after.startswith("challenge"):               # the version current after phase 1
         digest = report(w.root, "change-a")["constraints"][0]["version_digest"]
     _fact(w, after, 2, digest)                      # after done: the gate refuses
-    assert _stale_at_gate(_attest(w, "code-a"))
+    assert _stale_at_gate(_attest(w, "code-a"), NEW_FACTS)
     if after == "challenge-upheld":
         assert close_out(w, *NONE)["signals_written"] == []   # resolved: no signal
         result = _attest(w, None)                   # close-out again: the gate passes
@@ -661,6 +675,7 @@ def test_an_earlier_recognition_does_not_close_later_facts_at_the_gate(
         path.unlink()                               # locally: none of them is handled
     st = status(w)
     assert st["status"] != "current" and len(st["unhandled"]) == 3
+    unhandled = st["unhandled"]
     for path, text in files.items():
         path.write_text(text, encoding="utf-8")
     git(w.root, "add", "docs/knowledge/signals")
@@ -672,4 +687,20 @@ def test_an_earlier_recognition_does_not_close_later_facts_at_the_gate(
     git(w.root, "rm", "-q", "-r", "docs/knowledge/signals")
     git(w.root, "commit", "-qm", "drop the signals")
     result = verdict(w)
-    assert not result.ok and any("close-out" in b for b in result.blockers), result.blockers
+    blocker = next((b for b in result.blockers if "close-out" in b), "")
+    assert not result.ok and "facts without a signal file" in blocker, result.blockers
+    for fact in unhandled:                          # each fact kind is unhandled on its own
+        assert fact in blocker, (fact, blocker)
+    # 8b: the owner's later recognition closes them and the gate passes again.
+    w.cli("implementation", "reopen", "change-a", "--reason", "owner recognition")
+    closed = recognize(w, "database-choice")["closed_facts"]
+    closed += recognize(w, "naming")["closed_facts"]
+    assert sorted(closed) == sorted(unhandled)
+    git(w.root, "add", "-A", "docs/knowledge")
+    git(w.root, "commit", "-qm", "owner recognition closes the facts")
+    record_coverage(w)
+    w.deliver()
+    assert status(w)["status"] == "current"
+    w.cli("done", "change-a")
+    result = _attest(w, "code-b")
+    assert result.ok, result.blockers
