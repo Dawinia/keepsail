@@ -390,9 +390,11 @@ def signal(ctx: click.Context, record_id: str, change: str, reason: str,
                                       "reason": reason},
                        prefix=f"doubt-{record_id}", operation_id=operation_id,
                        expected_revision=expected_revision)
-        existing = signals_in_workspace(root).by_ref().get(result["record_id"])
-        if existing is not None:        # a replayed operation: one fact, one signal file
-            return {**result, "signal": existing.path}
+        if result["idempotent_replay"]:
+            # A replay never writes: the file may have been closed by the owner since.
+            # A doubt still unhandled is filed again by close-out.
+            existing = signals_in_workspace(root).by_ref().get(result["record_id"])
+            return {**result, "signal": existing.path if existing is not None else None}
         path = write_signal(root, Signal(
             record=record_id, kind="doubt", change=change, raised_at=utc_now_iso(),
             text_hash=text_hash, authority=record.authority, ref=result["record_id"],

@@ -354,6 +354,11 @@ def test_a_replayed_signal_operation_keeps_one_signal_file(w):
     first = w.cli(*args)["data"]["signal"]
     assert w.cli(*args)["data"]["signal"] == first
     assert [p.name for p in signals(w)] == [Path(first).name]
+    recognize(w, "database-choice")                 # the owner closes the signal
+    assert w.cli(*args)["data"]["signal"] is None   # a late retry does not reopen it
+    assert signals(w) == []
+    w.deliver()
+    assert close_out(w, *NONE)["signals_written"] == []
 
 
 def test_global_session_start_shows_the_queue_without_a_knowledge_policy(w, capsys,
