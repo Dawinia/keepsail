@@ -434,9 +434,6 @@ def _apply(ledger: dict[str, Any], event_type: str, request: dict[str, Any],
     _need(_text(request.get("change_id")), "knowledge operation needs change_id")
     op = _operation(request)
     _need(op not in ledger["operations"], "duplicate operation event")
-    # Operation and evidence ids share one namespace: both name facts of a trace and
-    # their order (positions), so one id must never stand for two facts.
-    _need(op not in ledger["evidence"], "operation ID already names imported evidence")
     change = request["change_id"]
     if event_type == SUPPLY_EVENT:
         delivery = request.get("delivery")
@@ -528,8 +525,6 @@ def _apply(ledger: dict[str, Any], event_type: str, request: dict[str, Any],
         evidence = _evidence(request.get("evidence"), policy)
         eid = evidence["evidence_id"]
         _need(eid not in ledger["evidence"], "evidence ID already imported")
-        _need(eid == op or eid not in ledger["operations"],
-              "evidence ID already names a knowledge operation")
         kind, decision, subject = evidence["kind"], evidence["decision"], evidence["subject_id"]
         if kind == "applicability":
             _need(decision in {"apply", "not_applicable"}, "no applicability conclusion")
@@ -932,6 +927,15 @@ def prepare(
             raise KnowledgeError("operation ID reused with different request", exit_code=5)
         return {"request": prior["request"], "result": prior["result"],
                 "policy_digest": policy["policy_digest"]}, True
+    # Operation and evidence ids share one namespace for new operations: both name facts
+    # of a trace (close-out lists facts by id). Checked when writing, not on replay, so a
+    # log that was valid when it was appended stays readable.
+    _need(op not in ledger["evidence"], "operation ID already names imported evidence")
+    evidence = normalized.get("evidence")
+    if event_type == CONCLUSION_EVENT and isinstance(evidence, dict):
+        eid = evidence.get("evidence_id")
+        _need(eid == op or eid not in ledger["operations"],
+              "evidence ID already names a knowledge operation")
     current_revision = change_revision(ledger, str(normalized.get("change_id")))
     if request.get("expected_revision") != current_revision:
         raise KnowledgeError("knowledge revision conflict", code="knowledge_conflict", exit_code=5)

@@ -763,3 +763,35 @@ def test_an_operation_id_and_an_evidence_id_never_name_two_facts(w):
     w.deliver()
     close_out(w, *NONE)
     assert status(w)["status"] == "current"
+
+
+def test_a_log_with_an_id_shared_before_the_check_still_replays(w):
+    """The shared-namespace rule applies to new operations only (append-only log)."""
+    from keepsail.core.events import Actor, Event, serialize_event
+    from keepsail.core.knowledge import CONCLUSION_EVENT
+    from keepsail.core.ulid import new_event_id
+
+    digest = base_record(w, version())
+    w.deliver()
+    w.cli("knowledge", "signal", "database-choice", "--change", "change-a", "--reason", "x",
+          "--operation-id", "old-shared")
+    exemption = w.evidence("applicability", f"database-choice@{digest}", "not_applicable",
+                           target_change_id="change-a",
+                           authorization_effect="requires-human-authorization",
+                           human_authorization={"by": "owner", "statement": "exempt"})
+    exemption["evidence_id"] = "old-shared"
+    request = {**w.operation(evidence=exemption)}
+    from keepsail.core.knowledge import load_policy
+
+    payload = {"request": request, "result": {"evidence_id": "old-shared",
+                                              "decision": "not_applicable", "effective": True},
+               "policy_digest": load_policy(w.root)["policy_digest"]}
+    line = serialize_event(Event(                   # as an older keepsail appended it
+        event_id=new_event_id(), type=CONCLUSION_EVENT, change_id="change-a",
+        timestamp="2026-12-05T00:00:00Z", actor=Actor(type="agent",
+                                                      identifier="knowledge-cli"),
+        framework="plain", payload=payload))
+    with (w.root / ".harness/events.jsonl").open("a", encoding="utf-8") as log:
+        log.write(line if line.endswith("\n") else line + "\n")
+    report(w.root, "change-a")                      # the log still loads
+    w.cli("knowledge", "show", "--change", "change-a")
