@@ -738,3 +738,28 @@ def test_another_changes_signal_with_the_same_ref_does_not_file_this_changes_fac
                                 raised_at="2026-12-01T00:00:00Z", text_hash=None,
                                 authority=None, ref="doubt-same", reason="stray"))
     assert any("ghost" in p for p in status(w)["problems"])
+
+
+def test_an_operation_id_and_an_evidence_id_never_name_two_facts(w):
+    """One id must not stand for both an exemption and a doubt (close-out lists facts by id)."""
+    digest = base_record(w, version())
+    w.deliver()
+    exemption = w.evidence("applicability", f"database-choice@{digest}", "not_applicable",
+                           target_change_id="change-a",
+                           authorization_effect="requires-human-authorization",
+                           human_authorization={"by": "owner", "statement": "exempt"})
+    exemption["evidence_id"] = "same-id"
+    w.submit("import", w.operation(evidence=exemption))
+    w.cli("knowledge", "signal", "database-choice", "--change", "change-a", "--reason", "x",
+          "--operation-id", "same-id", code=2)
+    w.cli("knowledge", "signal", "database-choice", "--change", "change-a", "--reason", "x",
+          "--operation-id", "other-id")
+    again = w.evidence("applicability", f"database-choice@{digest}", "not_applicable",
+                       target_change_id="change-a",
+                       authorization_effect="requires-human-authorization",
+                       human_authorization={"by": "owner", "statement": "exempt again"})
+    again["evidence_id"] = "other-id"
+    w.submit("import", w.operation(evidence=again), code=2)
+    w.deliver()
+    close_out(w, *NONE)
+    assert status(w)["status"] == "current"

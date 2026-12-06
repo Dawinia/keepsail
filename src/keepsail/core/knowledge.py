@@ -434,6 +434,9 @@ def _apply(ledger: dict[str, Any], event_type: str, request: dict[str, Any],
     _need(_text(request.get("change_id")), "knowledge operation needs change_id")
     op = _operation(request)
     _need(op not in ledger["operations"], "duplicate operation event")
+    # Operation and evidence ids share one namespace: both name facts of a trace and
+    # their order (positions), so one id must never stand for two facts.
+    _need(op not in ledger["evidence"], "operation ID already names imported evidence")
     change = request["change_id"]
     if event_type == SUPPLY_EVENT:
         delivery = request.get("delivery")
@@ -525,6 +528,8 @@ def _apply(ledger: dict[str, Any], event_type: str, request: dict[str, Any],
         evidence = _evidence(request.get("evidence"), policy)
         eid = evidence["evidence_id"]
         _need(eid not in ledger["evidence"], "evidence ID already imported")
+        _need(eid == op or eid not in ledger["operations"],
+              "evidence ID already names a knowledge operation")
         kind, decision, subject = evidence["kind"], evidence["decision"], evidence["subject_id"]
         if kind == "applicability":
             _need(decision in {"apply", "not_applicable"}, "no applicability conclusion")
