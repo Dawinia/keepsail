@@ -184,6 +184,7 @@ def test_completion_recovers_a_partial_suffix_with_active_knowledge(tmp_path, mo
     repo.record(change, ["feature.txt"])
     repo.ok("knowledge", "deliver", change, "--operation-id", "for-completion",
             "--expected-revision", _knowledge_revision(path))
+    repo.ok("knowledge", "close-out", change, "--none", "no product knowledge to keep")
     before = path.read_bytes()
 
     def interrupt_append(writer, data, suffix):

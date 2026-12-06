@@ -116,8 +116,8 @@ def patterns_for_state(
     (in production, `gates.decisions.PLAN_PATH_ALLOW_STATES`), so the YAML read
     below is skipped entirely elsewhere. Both gate construction sites
     (`daemon.hook_entry._decide` and `cli.gate.gate_check`) call this rather
-    than repeating the condition inline — d-keepsail-single-gate-policy: one policy, all
-    readers, so the hook and `gate check` can never disagree.
+    than repeating the condition inline — one policy, all readers, so the hook and
+    `gate check` can never disagree.
 
     `allow_states` is a parameter, not an import, so this module can stay in
     `core`: `core-is-base` forbids `core` importing `gates`, and the canonical

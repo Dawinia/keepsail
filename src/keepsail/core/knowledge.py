@@ -58,8 +58,14 @@ PREREQUISITES = frozenset(
         "merged",
     }
 )
+# Capture notes (knowledge close-out and signals): not tied to a delivery.
+CANDIDATE_KIND = "candidate"
+DOUBT_KIND = "doubt"
+CLOSE_SIGNALS_KIND = "close-signals"
+CLOSE_OUT_KIND = "close-out"
+CAPTURE_KINDS = frozenset({CANDIDATE_KIND, DOUBT_KIND, CLOSE_SIGNALS_KIND, CLOSE_OUT_KIND})
 NOTE_KINDS = frozenset({"statement", "challenge", "acquisition", "context-acquisition", "emitted",
-                        "reconcile"})
+                        "reconcile"}) | CAPTURE_KINDS
 
 
 class KnowledgeError(ApprovalError):
@@ -400,6 +406,13 @@ def _empty() -> dict[str, Any]:
         "operations": {},
         "events": [],
         "by_change": {},
+        # Capture notes, and the order of every operation and conclusion: a close-out
+        # covers the facts before it, and a recognition closes only earlier facts.
+        "candidates": [],
+        "doubts": {},
+        "closures": [],
+        "closeouts": [],
+        "positions": {},
     }
 
 
@@ -445,6 +458,17 @@ def _apply(ledger: dict[str, Any], event_type: str, request: dict[str, Any],
             # Not tied to a delivery: a tier-2 record needs re-review when its anchored
             # code changes, whether or not it is in this Change's applicable set.
             ledger["reconciles"].append({**record, "change_id": change})
+        elif kind in CAPTURE_KINDS:
+            _validate_capture_note(record)
+            entry = {**deepcopy(record), "change_id": change, "operation_id": op}
+            if kind == CANDIDATE_KIND:
+                ledger["candidates"].append(entry)
+            elif kind == DOUBT_KIND:
+                ledger["doubts"][op] = entry
+            elif kind == CLOSE_SIGNALS_KIND:
+                ledger["closures"].append(entry)
+            else:
+                ledger["closeouts"].append(entry)
         else:
             delivery = ledger["deliveries"].get(record.get("delivery_id"))
             _need(delivery is not None and delivery["change_id"] == change,
@@ -521,11 +545,57 @@ def _apply(ledger: dict[str, Any], event_type: str, request: dict[str, Any],
         else:
             raise KnowledgeError("unsupported conclusion kind")
         ledger["evidence"][eid] = evidence
+        ledger["positions"][eid] = len(ledger["operations"])
         result = {"evidence_id": eid, "decision": decision, "effective": True}
     else:
         raise KnowledgeError("unsupported knowledge event")
+    ledger["positions"][op] = len(ledger["operations"])
     ledger["operations"][op] = {"request": deepcopy(request), "result": deepcopy(result)}
     return result
+
+
+def _ids(value: object) -> bool:
+    from keepsail.core.decisions import is_valid_id
+
+    return isinstance(value, list) and all(isinstance(v, str) and is_valid_id(v) for v in value)
+
+
+def _validate_capture_note(record: dict[str, Any]) -> None:
+    from keepsail.core.decisions import is_valid_id
+
+    kind = record["kind"]
+    if kind == CANDIDATE_KIND:
+        _need(set(record) == {"kind", "record_id", "text_hash"}
+              and isinstance(record["record_id"], str) and is_valid_id(record["record_id"])
+              and _text(record["text_hash"]), "candidate note needs record_id and text_hash")
+    elif kind == DOUBT_KIND:
+        _need(set(record) == {"kind", "record_id", "text_hash", "authority", "reason"}
+              and isinstance(record["record_id"], str) and is_valid_id(record["record_id"])
+              and _text(record["text_hash"]) and _text(record["reason"])
+              and record["authority"] in {"constraint", "guidance", None},
+              "doubt note needs record_id, text_hash, authority and reason")
+    elif kind == CLOSE_SIGNALS_KIND:
+        _need(set(record) == {"kind", "record_ids", "facts", "signals"}
+              and _ids(record["record_ids"]) and bool(record["record_ids"])
+              and isinstance(record["facts"], list) and all(_text(f) for f in record["facts"])
+              and isinstance(record["signals"], list)
+              and all(_text(s) for s in record["signals"]),
+              "close-signals note needs record_ids, facts and signals")
+    else:
+        _need(set(record) == {"kind", "candidates", "facts", "signals", "none_reason"}
+              and _ids(record["candidates"])
+              and record["candidates"] == sorted(set(record["candidates"]))
+              and isinstance(record["facts"], list) and all(_text(f) for f in record["facts"])
+              and record["facts"] == sorted(set(record["facts"]))
+              and isinstance(record["signals"], list)
+              and all(_text(s) for s in record["signals"]),
+              "close-out note needs sorted candidates, facts and signals")
+        if record["candidates"]:
+            _need(record["none_reason"] is None,
+                  "a close-out with candidates takes no none_reason")
+        else:
+            _need(_text(record["none_reason"]),
+                  "a close-out without candidates needs a none_reason (--none \"<why>\")")
 
 
 def _read_ledger_content(path: Path, policy: dict[str, Any] | None) -> bytes:
@@ -641,7 +711,10 @@ def _view(ledger: dict[str, Any], policy: dict[str, Any], change: str,
                 deepcopy(version))
         elif match == "unknown" and version["authority"] == "constraint":
             blockers.append(f"unknown applicability: {subject}")
-    current = {v["version_digest"] for v in constraints}
+    # #167: a challenge of guidance stays unresolved until upheld or the version stops
+    # applying, like one of a constraint; only a constraint challenge blocks work.
+    current = {v["version_digest"] for v in constraints + guidance}
+    binding = {v["version_digest"] for v in constraints}
     challenges = {cid: c for cid, c in ledger["challenges"].items() if c["change_id"] == change}
     unresolved = {}
     for cid, challenge in challenges.items():
@@ -649,7 +722,7 @@ def _view(ledger: dict[str, Any], policy: dict[str, Any], change: str,
                     or challenge["version_digest"] not in current)
         if not resolved:
             unresolved[cid] = challenge
-            if _depends(challenge, context["paths"]):
+            if challenge["version_digest"] in binding and _depends(challenge, context["paths"]):
                 # Work on the disputed constraint's paths waits; independent work does not.
                 blockers.append(f"unresolved challenge: {cid}")
     basis = digest_record({
@@ -854,6 +927,15 @@ def prepare(
             raise KnowledgeError("operation ID reused with different request", exit_code=5)
         return {"request": prior["request"], "result": prior["result"],
                 "policy_digest": policy["policy_digest"]}, True
+    # Operation and evidence ids share one namespace for new operations: both name facts
+    # of a trace (close-out lists facts by id). Checked when writing, not on replay, so a
+    # log that was valid when it was appended stays readable.
+    _need(op not in ledger["evidence"], "operation ID already names imported evidence")
+    evidence = normalized.get("evidence")
+    if event_type == CONCLUSION_EVENT and isinstance(evidence, dict):
+        eid = evidence.get("evidence_id")
+        _need(eid == op or eid not in ledger["operations"],
+              "evidence ID already names a knowledge operation")
     current_revision = change_revision(ledger, str(normalized.get("change_id")))
     if request.get("expected_revision") != current_revision:
         raise KnowledgeError("knowledge revision conflict", code="knowledge_conflict", exit_code=5)
@@ -916,12 +998,179 @@ def validate_event(events_file: Path, event: Event, *,
         if event.type == "implementation_complete":
             reconcile = reconcile_blockers(root, held.ledger, event.change_id)
             _need(not reconcile, "; ".join(reconcile))
+            closing = workspace_close_out(root, held.ledger, event.change_id, view)
+            _need(closing["status"] == "current",
+                  "knowledge close-out is " + closing["status"] + ": "
+                  + "; ".join(closing["reasons"])
+                  + f"; run `keepsail knowledge close-out {event.change_id}`")
         if event.type == "plan_ready":
             subject = event.payload.get("plan_subject")
             if isinstance(subject, dict):
                 basis = subject.get("knowledge_basis") or {}
                 _need(basis.get("digest") == view["basis_digest"],
                       "the plan subject was not made under the current knowledge delivery")
+
+
+# --- Knowledge close-out: the capture moment and the facts that become signals ---------
+
+def _supplied_version(ledger: dict[str, Any], digest: str,
+                      delivery_id: str | None = None) -> dict[str, Any] | None:
+    deliveries = ([ledger["deliveries"][delivery_id]]
+                  if delivery_id in ledger["deliveries"] else ledger["deliveries"].values())
+    for delivery in deliveries:
+        for v in delivery["constraints"] + delivery["guidance"]:
+            if v["version_digest"] == digest:
+                return dict(v)
+    return None
+
+
+def trace_facts(ledger: dict[str, Any], change: str, view: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every fact that occurred in CHANGE's trace, in order.
+
+    Challenges count whether or not they were later resolved, so a challenge raised and
+    upheld after a close-out still makes it stale; only unresolved challenges,
+    exemptions and doubts need handling (a signal file or a later recognition).
+    Candidate notes are facts that need no handling.
+    """
+    from keepsail.core.decisions import compute_body_hash
+
+    pos = ledger["positions"]
+    unresolved = set(view.get("unresolved_challenges") or [])
+    facts: list[dict[str, Any]] = []
+
+    def described(version: dict[str, Any] | None) -> dict[str, Any]:
+        if version is None:
+            return {"record": None, "text_hash": None, "authority": None}
+        return {"record": version["knowledge_id"], "text_hash": compute_body_hash(version["body"]),
+                "authority": version["authority"]}
+
+    for cid, challenge in ledger["challenges"].items():
+        if challenge["change_id"] != change:
+            continue
+        version = _supplied_version(ledger, challenge["version_digest"],
+                                    challenge.get("delivery_id"))
+        facts.append({"id": cid, "kind": "challenge", "pos": pos[cid],
+                      "needs_handling": cid in unresolved, "reason": challenge["reason"],
+                      **described(version)})
+    for eid, evidence in ledger["evidence"].items():
+        if (evidence.get("kind") != "applicability" or evidence.get("decision") != "not_applicable"
+                or evidence.get("target_change_id") != change):
+            continue
+        rid, _, digest = str(evidence["subject_id"]).partition("@")
+        info = described(_supplied_version(ledger, digest))
+        facts.append({"id": eid, "kind": "exemption", "pos": pos[eid], "needs_handling": True,
+                      "reason": f"owner-authorized exemption {eid} for Change {change}; its "
+                                "applicability may be too broad",
+                      **info, "record": rid})
+    for op, doubt in ledger["doubts"].items():
+        if doubt["change_id"] == change:
+            facts.append({"id": op, "kind": "doubt", "pos": pos[op], "needs_handling": True,
+                          "reason": doubt["reason"], "record": doubt["record_id"],
+                          "text_hash": doubt["text_hash"], "authority": doubt["authority"]})
+    for note in ledger["candidates"]:
+        if note["change_id"] == change:
+            op = note["operation_id"]
+            facts.append({"id": op, "kind": "candidate", "pos": pos[op], "needs_handling": False,
+                          "reason": None, "record": note["record_id"],
+                          "text_hash": note["text_hash"], "authority": None})
+    return sorted(facts, key=lambda f: f["pos"])
+
+
+def recognized_by_change(base: Any, head: Any, change: str) -> set[str]:
+    """Records whose recognition at HEAD is new and was made for CHANGE."""
+    found = set()
+    for rid, record in head.records.items():
+        recognition = record.recognition or {}
+        prior = base.records.get(rid)
+        if recognition.get("change_id") == change and (
+                prior is None or prior.recognition != record.recognition):
+            found.add(rid)
+    return found
+
+
+def close_out_status(ledger: dict[str, Any], change: str, view: dict[str, Any], *,
+                     new_record_ids: set[str], existing_record_ids: set[str],
+                     head_signals: dict[str, Any], deleted_signals: dict[str, Any],
+                     recognized: set[str], signal_errors: list[str] | None = None
+                     ) -> dict[str, Any]:
+    """Whether CHANGE's latest knowledge close-out is current (pure)."""
+    facts = trace_facts(ledger, change, view)
+    pos = ledger["positions"]
+    closures = [c for c in ledger["closures"] if c["change_id"] == change]
+    problems = [f"invalid signal file {e}" for e in (signal_errors or [])]
+    problems += [f"signal {path} names {s.record}, which is not a knowledge record"
+                for path, s in sorted(head_signals.items()) if s.record not in existing_record_ids]
+    # A fact is filed only by a signal of this Change with its id: refs are operation ids,
+    # unique within a Change's trace, not across Changes.
+    signals_by_ref = {s.ref: s for s in head_signals.values() if s.change == change}
+    noted = {c["record_id"] for c in ledger["candidates"] if c["change_id"] == change}
+    for rid in sorted(noted - existing_record_ids):
+        problems.append(f"candidate {rid} was proposed in this Change but its record is gone; a "
+                       "candidate leaves only through `keepsail knowledge recognize "
+                       "--decision reject`")
+    candidates = sorted(noted | new_record_ids)
+
+    def closed(fact_id: str, record: str | None, after: int, signal: str | None = None) -> bool:
+        return any((signal in c["signals"] if signal else fact_id in c["facts"])
+                   and pos[c["operation_id"]] > after
+                   and record in c["record_ids"] and record in recognized
+                   for c in closures)
+
+    unhandled = [f for f in facts if f["needs_handling"] and f["id"] not in signals_by_ref
+                 and not closed(f["id"], f["record"], f["pos"])]
+    for path, signal in sorted(deleted_signals.items()):
+        if not closed("", signal.record, -1, signal=path):
+            problems.append(f"signal {path} was removed without a recognition of {signal.record} "
+                           "by this Change (`keepsail knowledge recognize` closes signals)")
+    latest = max((c for c in ledger["closeouts"] if c["change_id"] == change),
+                 key=lambda c: pos[c["operation_id"]], default=None)
+    fact_ids = sorted(f["id"] for f in facts)
+    reasons = list(problems)
+    if latest is None:
+        status = "missing"
+        reasons.append("this Change has no knowledge close-out")
+    else:
+        status = "current"
+        if latest["candidates"] != candidates:
+            status = "stale"
+            reasons.append(f"candidates changed since the close-out (now {candidates})")
+        if latest["facts"] != fact_ids:
+            status = "stale"
+            reasons.append("new challenges, exemptions, doubts or candidates since the close-out")
+        if unhandled:
+            status = "stale"
+            reasons.append("facts without a signal file or a later recognition: "
+                           + ", ".join(f"{f['kind']} {f['id']}" for f in unhandled))
+    if reasons and status == "current":
+        status = "invalid"
+    return {"status": status, "reasons": reasons, "problems": problems,
+            "candidates": candidates, "facts": facts, "unhandled": [f["id"] for f in unhandled]}
+
+
+def close_out_inputs(root: Path, change: str) -> dict[str, Any]:
+    """Records and signals of the working tree against the trusted base."""
+    from keepsail.core.knowledge_records import records_at_commit, records_in_workspace
+    from keepsail.core.knowledge_signals import signals_at_commit, signals_in_workspace
+
+    base_commit = resolve_contract_base(root)
+    base = records_at_commit(root, base_commit)
+    current = records_in_workspace(root)
+    head_signals = signals_in_workspace(root)
+    base_signals = signals_at_commit(root, base_commit, base.records_dir)
+    return {
+        "new_record_ids": set(current.records) - set(base.records),
+        "existing_record_ids": set(current.records),
+        "head_signals": head_signals.signals,
+        "deleted_signals": {p: s for p, s in base_signals.signals.items()
+                            if p not in head_signals.signals},
+        "recognized": recognized_by_change(base, current, change),
+        "signal_errors": head_signals.errors,
+    }
+
+
+def workspace_close_out(root: Path, ledger: dict[str, Any], change: str,
+                        view: dict[str, Any]) -> dict[str, Any]:
+    return close_out_status(ledger, change, view, **close_out_inputs(root, change))
 
 
 def reconcile_blockers(root: Path, ledger: dict[str, Any], change: str) -> list[str]:
@@ -957,8 +1206,10 @@ def check(root: Path, change: str, *, paths: list[str] | None = None,
     if paths:
         paths = [_path(p) for p in paths]
         relevant = []
+        binding = {v["version_digest"] for v in view["constraints"]}
         for cid in view["unresolved_challenges"]:
-            if _depends(view["challenges"][cid], paths):
+            challenge = view["challenges"][cid]
+            if challenge["version_digest"] in binding and _depends(challenge, paths):
                 relevant.append(cid)
         unknown = any(b.startswith("unknown applicability:") for b in view["blocking_reasons"])
         view["blocking_reasons"] = [f"unresolved dependent challenge: {c}" for c in relevant]
@@ -970,6 +1221,13 @@ def check(root: Path, change: str, *, paths: list[str] | None = None,
                 "current constraints require an exact retained delivery")
             view["stale"] = stale_detail(replay.ledger, change, view)
         view["blocking_reasons"].extend(reconcile_blockers(root, replay.ledger, change))
+        # Reported, never blocking here: done and the merge gate require it, and the
+        # independence check (--paths) must stay usable during implementation.
+        try:
+            view["close_out"] = workspace_close_out(root, replay.ledger, change, view)
+        except (ApprovalError, GitScopeError, ValueError, OSError,
+                subprocess.CalledProcessError) as exc:
+            view["close_out"] = {"status": "unknown", "reasons": [str(exc)]}
     if view["blocking_reasons"]:
         error = KnowledgeError("; ".join(view["blocking_reasons"]))
         error.data = view

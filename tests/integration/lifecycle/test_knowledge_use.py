@@ -150,6 +150,7 @@ def test_export_follows_the_real_transitions(use_workspace):
                                  "references": ["src/db/a.py"]},
                   "coverage": [{"path": row["path"]} for row in subject["manifest"]]}
     w.cli("implementation", "record", "change-b", "--assessment", str(w.write(assessment)))
+    w.cli("knowledge", "close-out", "change-b", "--none", "no product knowledge to keep")
     w.cli("done", "change-b")
     code_subject = state(w, "change-b").current_code_subject["subject_id"]
     assert export(w, "change-b", "code")["data"]["subject_id"] == code_subject
@@ -237,6 +238,7 @@ def implement_a(w: Workspace, path: str, text: str) -> None:
 
 
 def attest(w: Workspace) -> None:
+    w.cli("knowledge", "close-out", "change-a", "--none", "no product knowledge to keep")
     w.cli("done", "change-a")
     code = state(w, "change-a").current_code_subject["subject_id"]
     review(w, "change-a", "code", code, "code-a")

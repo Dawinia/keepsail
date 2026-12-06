@@ -4,7 +4,7 @@
 # decision. The decision record's tier-1 `check` block runs the matching contract
 # via `lint-imports --contract <id>`; that decision is the human-ratified anchor.
 #
-# - core-is-base  -> docs/decisions/d-keepsail-core-is-base.md
+# - core-is-base  -> docs/knowledge/d-keepsail-core-is-base.md
 #
 # Run locally: PYTHONPATH=src lint-imports --config .importlinter --no-cache
 [importlinter]

@@ -338,8 +338,8 @@ def _decide(
         )
         snapshot = StateSnapshot(change_id=context_change, state=state)
     # Deferral (design 2026-07-29) lives inside `patterns_for_state` — see its
-    # docstring in `core/plan_paths.py` for the rationale and the
-    # d-keepsail-single-gate-policy note on why `cli/gate.py` calls the same helper.
+    # docstring in `core/plan_paths.py` for the rationale and for why `cli/gate.py`
+    # calls the same helper (one policy, all readers).
     patterns = patterns_for_state(root, snapshot.state, PLAN_PATH_ALLOW_STATES)
     result = PreToolUseGate(plan_path_patterns=patterns, entry_context=entry_context).decide(
         ProposedAction(

@@ -515,7 +515,20 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
             text += "\n\n" + render_knowledge(
                 {**knowledge, "change_id": slug},
                 heading=f"Knowledge that applies to {slug}")
+        line = _queue_line(root)
+        if line:
+            text += "\n" + line + "\n"
         click.echo(text)
+
+
+def _queue_line(root: Path) -> str | None:
+    """The owner's knowledge queue summary; best-effort, never fails a session start."""
+    from keepsail.core.knowledge_signals import build_queue, queue_line
+
+    try:
+        return queue_line(build_queue(root)["summary"])
+    except (OSError, ValueError):
+        return None
 
 
 def _emit_global_knowledge(ctx: click.Context, root: Path) -> None:
@@ -530,15 +543,19 @@ def _emit_global_knowledge(ctx: click.Context, root: Path) -> None:
         render_knowledge,
     )
 
+    line = _queue_line(root)        # the owner's queue shows with or without a policy
     try:
-        if load_policy(root) is None:
-            return
-        versions = global_versions(root)
+        versions = global_versions(root) if load_policy(root) is not None else None
     except (KnowledgeError, ApprovalError, OSError, ValueError):
+        versions = None
+    if versions is None:
+        if line:
+            click.echo(line)
         return
     view = {"constraints": [v for v in versions if v["authority"] == "constraint"],
             "guidance": [v for v in versions if v["authority"] != "constraint"]}
-    click.echo(render_knowledge(view, heading="Global knowledge (no active Change)"))
+    text = render_knowledge(view, heading="Global knowledge (no active Change)")
+    click.echo(text + ("\n" + line if line else ""))
 
 
 @change_group.command("resume")

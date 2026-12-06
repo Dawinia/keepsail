@@ -72,6 +72,9 @@ def _summary(root: Path, entry: dict[str, Any], projection: dict[str, Any]) -> s
             "no understanding/compliance claim."
         ),
     }
+    queue = _queue_summary(root)
+    if queue is not None:
+        summary["knowledge_queue"] = queue
     text = json.dumps(summary, ensure_ascii=False)
     if len(text.encode("utf-8")) > 7 * 1024:
         summary["constraints"] = []
@@ -80,6 +83,22 @@ def _summary(root: Path, entry: dict[str, Any], projection: dict[str, Any]) -> s
     if len(text.encode("utf-8")) > 7 * 1024:
         raise KnowledgeError("entry hint exceeds context budget")
     return text
+
+
+def _queue_summary(root: Path) -> dict[str, Any] | None:
+    """The owner's review queue counts: not binding knowledge, never acquired or adopted."""
+    from keepsail.core.knowledge_signals import build_queue, queue_line
+
+    try:
+        summary = build_queue(root)["summary"]
+        line = queue_line(summary)
+    except (OSError, ValueError):
+        return None
+    if line is None:
+        return None
+    return {**summary, "command": "keepsail knowledge queue",
+            "note": "owner review queue (candidates, signals, due revisits); not binding "
+                    "knowledge to acquire or adopt"}
 
 
 def run_context_hook(event: str, cli: str | None) -> None:
@@ -171,6 +190,16 @@ def run_context_hook(event: str, cli: str | None) -> None:
         if event == "pre-tool-use":
             sys.stderr.write(message + "\n")
             raise SystemExit(2) from exc
+        if event == "session-start":
+            try:
+                from keepsail.core.knowledge_signals import build_queue, queue_line
+                from keepsail.core.paths import find_harness_root as _root
+
+                line = queue_line(build_queue(_root(Path.cwd()))["summary"])
+            except Exception:  # the queue line is best-effort here
+                line = None
+            if line:
+                message += "\n" + line
         sys.stdout.write(json.dumps({"hookSpecificOutput": {
             "hookEventName": names[event], "additionalContext": message,
         }}, ensure_ascii=False) + "\n")

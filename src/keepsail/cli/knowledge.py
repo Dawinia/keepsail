@@ -28,14 +28,18 @@ from keepsail.core.knowledge import (
     _inputs_from_content,
     change_revision,
     check,
+    close_out_inputs,
+    close_out_status,
     delivery_is_current,
     export_for_review,
     load_ledger,
     load_policy,
     policy_configuration,
     prepare,
+    read_inputs,
     read_record,
     report,
+    trace_facts,
 )
 from keepsail.core.paths import HarnessNotInitialized, events_path, find_harness_root
 from keepsail.core.post_emit import refresh_state_after_emit
@@ -331,6 +335,156 @@ def reconcile(ctx: click.Context, change: str, record_id: str, reason: str,
     _run(ctx, "knowledge reconcile", action)
 
 
+def _note(root: Path, change: str, record: dict[str, Any], *, prefix: str,
+          operation_id: str | None = None, expected_revision: str | None = None
+          ) -> dict[str, Any]:
+    """Append one note to CHANGE's knowledge trace (revision read now unless given)."""
+    ledger, _ = load_ledger(events_path(root), load_policy(root))
+    return _submit(root, NOTE_EVENT, {
+        "schema_version": PROTOCOL,
+        "operation_id": operation_id or f"{prefix}-{new_event_id()}",
+        "expected_revision": expected_revision or change_revision(ledger, change),
+        "change_id": change,
+        "record": record,
+    })
+
+
+CAPTURE_PROMPT = (
+    "Before closing this Change: owner rulings, review findings of principle and "
+    "product-level pitfalls that should bind later product work are proposed with "
+    "`keepsail knowledge new` (the owner recognizes them); collaboration habits are not "
+    "records. A doubt about an existing record's value is filed with `keepsail knowledge "
+    "signal`. keepsail does not judge what is worth keeping."
+)
+
+
+@knowledge_group.command("signal")
+@click.argument("record_id")
+@click.option("--change", required=True, help="The Change whose trace records the doubt.")
+@click.option("--reason", required=True, help="Why the record may no longer hold or have value.")
+@click.option("--operation-id", default=None, help="Defaults to a new id.")
+@click.option("--expected-revision", default=None,
+              help="Defaults to the Change's current knowledge revision.")
+@click.pass_context
+def signal(ctx: click.Context, record_id: str, change: str, reason: str,
+           operation_id: str | None, expected_revision: str | None) -> None:
+    """File a doubt about a ratified record for the owner's review queue.
+
+    The doubt goes into CHANGE's trace first, then into a signal file under the
+    records directory, which merges with the Change. It has no authority and does not
+    change what applies to any work; the owner closes it by recognizing the record.
+    """
+    from keepsail.core.decisions import compute_body_hash
+    from keepsail.core.knowledge_records import records_in_workspace
+    from keepsail.core.knowledge_signals import Signal, signals_in_workspace, write_signal
+
+    def action(root: Path) -> dict[str, Any]:
+        _records_policy(root)
+        record = records_in_workspace(root).records.get(record_id)
+        if record is None or record.status != "ratified":
+            raise KnowledgeError(f"{record_id} is not a ratified knowledge record; a signal is a "
+                                 "doubt about an effective record")
+        text_hash = compute_body_hash(record.body)
+        result = _note(root, change, {"kind": "doubt", "record_id": record_id,
+                                      "text_hash": text_hash, "authority": record.authority,
+                                      "reason": reason},
+                       prefix=f"doubt-{record_id}", operation_id=operation_id,
+                       expected_revision=expected_revision)
+        if result["idempotent_replay"]:
+            # A replay never writes: the file may have been closed by the owner since.
+            # A doubt still unhandled is filed again by close-out.
+            existing = signals_in_workspace(root).by_ref(change).get(result["record_id"])
+            return {**result, "signal": existing.path if existing is not None else None}
+        path = write_signal(root, Signal(
+            record=record_id, kind="doubt", change=change, raised_at=utc_now_iso(),
+            text_hash=text_hash, authority=record.authority, ref=result["record_id"],
+            reason=reason))
+        return {**result, "signal": path}
+
+    _run(ctx, "knowledge signal", action)
+
+
+@knowledge_group.command("close-out")
+@click.argument("change")
+@click.option("--none", "none_reason", default=None,
+              help="This Change proposes no candidate; say why.")
+@click.option("--operation-id", default=None, help="Defaults to a new id.")
+@click.option("--expected-revision", default=None,
+              help="Defaults to the Change's current knowledge revision.")
+@click.pass_context
+def close_out(ctx: click.Context, change: str, none_reason: str | None,
+              operation_id: str | None, expected_revision: str | None) -> None:
+    """Record CHANGE's knowledge close-out, required by done and the merge gate.
+
+    Lists the candidates this Change proposed (or --none with a reason) and every fact
+    of its trace -- challenges, exemptions, doubts, candidates -- and writes a signal
+    file for each unresolved one not yet handled, so it reaches the owner's queue after
+    the Change merges. A later fact makes the close-out stale: run it again.
+    """
+    from keepsail.core.knowledge_signals import Signal, write_signal
+
+    def action(root: Path) -> dict[str, Any]:
+        if load_policy(root) is None:
+            raise KnowledgeError("no enabled knowledge policy at the trusted base: no close-out "
+                                 "obligation", exit_code=3)
+        replay = read_inputs(root)
+        view = report(root, change, inputs=replay)
+        status = close_out_status(replay.ledger, change, view,
+                                  **close_out_inputs(root, change))
+        if status["problems"]:
+            raise KnowledgeError("; ".join(status["problems"]))
+        candidates = status["candidates"]
+        if candidates and none_reason is not None:
+            raise KnowledgeError(f"this Change proposed candidates {candidates}; drop --none")
+        if not candidates and not (none_reason or "").strip():
+            error = KnowledgeError("this Change proposed no candidate: pass --none \"<why>\", or "
+                                   "propose one first. " + CAPTURE_PROMPT)
+            error.data = {"prompt": CAPTURE_PROMPT}
+            raise error
+        at = utc_now_iso()
+        by_id = {f["id"]: f for f in status["facts"]}
+        written = []
+        for fid in status["unhandled"]:
+            fact = by_id[fid]
+            if not fact["record"]:
+                raise KnowledgeError(f"{fact['kind']} {fid} names no record in this Change's "
+                                     "deliveries")
+            written.append(write_signal(root, Signal(
+                record=fact["record"], kind=fact["kind"], change=change, raised_at=at,
+                text_hash=fact["text_hash"], authority=fact["authority"], ref=fid,
+                reason=fact["reason"] or fact["kind"])))
+        heads = close_out_inputs(root, change)["head_signals"]
+        signals = sorted(s.path for s in heads.values() if s.change == change and s.ref in by_id)
+        result = _note(root, change, {
+            "kind": "close-out", "candidates": candidates, "facts": sorted(by_id),
+            "signals": signals, "none_reason": None if candidates else none_reason,
+        }, prefix="close-out", operation_id=operation_id, expected_revision=expected_revision)
+        from keepsail.core.knowledge import _supplied_version
+
+        rejects = [{"knowledge_id": (_supplied_version(replay.ledger, s["version_digest"],
+                                                       s.get("delivery_id")) or {}
+                                     ).get("knowledge_id"), "reason": s["reason"]}
+                   for s in replay.ledger["statements"]
+                   if s["change_id"] == change and s.get("decision") == "reject"]
+        return {**result, "candidates": candidates,
+                "facts": [{k: f[k] for k in ("id", "kind", "record", "needs_handling")}
+                          for f in status["facts"]],
+                "signals_written": written, "signals": signals, "rejects": rejects,
+                "prompt": CAPTURE_PROMPT,
+                "next": "commit the signal files and candidate records with the Change"}
+
+    _run(ctx, "knowledge close-out", action)
+
+
+@knowledge_group.command("queue")
+@click.pass_context
+def queue(ctx: click.Context) -> None:
+    """The owner's review queue (read-only): candidates, signals by record, due revisits."""
+    from keepsail.core.knowledge_signals import build_queue
+
+    _run(ctx, "knowledge queue", build_queue)
+
+
 # --- Knowledge records (Git-resident) -------------------------------------------------
 
 def _records_policy(root: Path) -> dict[str, Any]:
@@ -349,15 +503,27 @@ def _records_policy(root: Path) -> dict[str, Any]:
 @click.option("--path", "paths", multiple=True, help="Applies to work touching this path prefix.")
 @click.option("--source", "sources", multiple=True, required=True,
               help="Where this comes from (owner's words, review, incident); repeatable.")
+@click.option("--change", "change_id", default=None,
+              help="The Change proposing it (default: the active Change).")
+@click.option("--revisit-after", default=None, help="YYYY-MM-DD: re-check the record from then.")
+@click.option("--revisit-when", default=None, help="The condition under which to re-check it.")
 @click.pass_context
 def new_record(ctx: click.Context, record_id: str, text: str, authority: str, is_global: bool,
-               paths: tuple[str, ...], sources: tuple[str, ...]) -> None:
-    """Propose a candidate record; it has no authority until it is recognized."""
+               paths: tuple[str, ...], sources: tuple[str, ...], change_id: str | None,
+               revisit_after: str | None, revisit_when: str | None) -> None:
+    """Propose a candidate record; it has no authority until it is recognized.
+
+    With a Change and an enabled knowledge policy the candidate is noted in that
+    Change's trace first; it leaves only through `knowledge recognize`.
+    """
+    from keepsail.core.active_change import read_active_change_id
     from keepsail.core.decisions import (
         Decision,
+        compute_body_hash,
         decisions_dir,
         is_valid_id,
         validate_applies_to,
+        validate_revisit,
         write_decision,
     )
 
@@ -371,11 +537,28 @@ def new_record(ctx: click.Context, record_id: str, text: str, authority: str, is
                                       for p in directory.glob("*.md")):
             raise ValueError(f"record {record_id!r} already exists")
         applies_to = validate_applies_to({"global": True} if is_global else {"paths": list(paths)})
+        if revisit_when is not None and revisit_after is None:
+            raise ValueError("--revisit-when needs --revisit-after (a date that triggers it)")
+        revisit = (validate_revisit({"after": revisit_after,
+                                     **({"when": revisit_when} if revisit_when else {})})
+                   if revisit_after else None)
+        change = change_id or read_active_change_id(root)
         path = directory / f"{record_id}.md"
-        write_decision(Decision(id=record_id, status="proposed", body=text, path=path,
-                                authority=authority, applies_to=applies_to,  # type: ignore[arg-type]
-                                source=list(sources)))
-        return {"record": record_id, "status": "proposed",
+        record = Decision(id=record_id, status="proposed", body=text, path=path,
+                          authority=authority, applies_to=applies_to,  # type: ignore[arg-type]
+                          source=list(sources), revisit=revisit,
+                          proposed={"change": change, "at": utc_now_iso()} if change else None)
+        noted = None
+        if change and load_policy(root) is not None:
+            from keepsail.core.decisions import parse_decision_text, serialize_decision
+
+            body = parse_decision_text(serialize_decision(record), record_id).body
+            noted = _note(root, change, {"kind": "candidate", "record_id": record_id,
+                                         "text_hash": compute_body_hash(body)},
+                          prefix=f"candidate-{record_id}")
+        write_decision(record)
+        return {"record": record_id, "status": "proposed", "change": change,
+                "noted": noted["record_id"] if noted else None,
                 "path": path.relative_to(root).as_posix()}
 
     _run(ctx, "knowledge new", action)
@@ -439,15 +622,23 @@ def bite_test_record(ctx: click.Context, record_id: str) -> None:
 @click.option("--evidence", default=None,
               help="A recognized process's conclusion (JSON, - or file) instead of an "
                    "interactive confirmation.")
+@click.option("--revisit-after", default=None,
+              help="YYYY-MM-DD: when to re-check these records (sets revisit.after).")
+@click.option("--revisit-when", default=None, help="The condition under which to re-check them.")
 @click.pass_context
 def recognize(ctx: click.Context, record_ids: tuple[str, ...], decision: str, issuer: str,
               process_id: str, change_id: str, superseded_by: str | None,
-              evidence: str | None) -> None:
+              evidence: str | None, revisit_after: str | None,
+              revisit_when: str | None) -> None:
     """Recognize records: the only way a record gains, changes or loses authority.
 
     Without --evidence this needs an interactive terminal: the records and their
     changes are shown and the person confirms by typing a phrase. That
     confirmation is recorded as human_authorization. Agents must not run this.
+
+    The same act closes the signals on the decided records: their signal files are
+    deleted and a close-signals note in the --change trace names the closed facts.
+    Re-ratifying an unchanged record is how the owner keeps it after a doubt.
     """
     from keepsail.core.approval import resolve_contract_base
     from keepsail.core.check_runner import bite_test
@@ -538,12 +729,55 @@ def recognize(ctx: click.Context, record_ids: tuple[str, ...], decision: str, is
             for record in changed:
                 record.recognition["human_authorization"] = {  # type: ignore[index]
                     "by": issuer, "at": at, "statement": statement}
+        if revisit_after or revisit_when:
+            from keepsail.core.decisions import validate_revisit
+
+            if not revisit_after:
+                raise KnowledgeError("--revisit-when needs --revisit-after")
+            revisit = validate_revisit({"after": revisit_after,
+                                        **({"when": revisit_when} if revisit_when else {})})
+            for record in changed:
+                record.revisit = revisit
+        closing = _closing_signals(root, change_id, {r.id for r in changed})
         for record in changed:
             write_decision(record)
+        closed = _close_signals(root, change_id, closing)
         return {"recognized": summary, "human_authorization_required": needed,
-                "by": issuer, "process": process_id}
+                "by": issuer, "process": process_id, **closed}
 
     _run(ctx, "knowledge recognize", action)
+
+
+def _closing_signals(root: Path, change: str, decided: set[str]) -> dict[str, Any]:
+    """The signal files and trace facts a recognition of DECIDED closes (computed first,
+    so an unknown Change refuses before any record is written)."""
+    from keepsail.core.knowledge_signals import signals_in_workspace
+
+    paths = sorted(p for p, s in signals_in_workspace(root).signals.items()
+                   if s.record in decided)
+    replay = read_inputs(root)
+    facts: list[str] = []
+    if change in replay.states:
+        view = report(root, change, inputs=replay)
+        facts = sorted(f["id"] for f in trace_facts(replay.ledger, change, view)
+                       if f["needs_handling"] and f["record"] in decided)
+    elif paths:
+        raise KnowledgeError(f"Change {change} is not in this checkout's log, so the closing of "
+                             f"{len(paths)} signal(s) cannot be recorded; recognize from the "
+                             "checkout that runs that Change")
+    return {"decided": sorted(decided), "paths": paths, "facts": facts}
+
+
+def _close_signals(root: Path, change: str, closing: dict[str, Any]) -> dict[str, Any]:
+    from keepsail.core.knowledge_signals import delete_signals
+
+    if not (closing["paths"] or closing["facts"]):
+        return {"closed_signals": [], "closed_facts": []}
+    note = _note(root, change, {"kind": "close-signals", "record_ids": closing["decided"],
+                                "facts": closing["facts"], "signals": closing["paths"]},
+                 prefix="close-signals")
+    return {"closed_signals": delete_signals(root, closing["paths"]),
+            "closed_facts": closing["facts"], "close_signals_note": note["record_id"]}
 
 
 def _resolve_root(ctx: click.Context, sub: str) -> Path:

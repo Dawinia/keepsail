@@ -368,6 +368,29 @@ def _knowledge_attestation(
     if reconcile:
         raise ApprovalError("; ".join(p.message().replace("<change>", state.change_id)
                                       for p in reconcile))
+    # The capture moment: the latest knowledge close-out covers every fact of this
+    # Change's trace, and each unresolved one is a signal file at head or was closed by a
+    # later recognition made for this Change; a removed base signal needs the same.
+    from keepsail.core.knowledge import close_out_status, recognized_by_change
+    from keepsail.core.knowledge_signals import signals_at_commit
+
+    try:
+        head_signals = signals_at_commit(root, target, head_records.records_dir)
+        base_signals = signals_at_commit(root, trusted, base_records.records_dir)
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        raise ApprovalError(f"knowledge signals cannot be read: {exc}") from exc
+    closing = close_out_status(
+        ledger, state.change_id, view,
+        new_record_ids=set(head_records.records) - set(base_records.records),
+        existing_record_ids=set(head_records.records),
+        head_signals=head_signals.signals,
+        deleted_signals={p: s for p, s in base_signals.signals.items()
+                         if p not in head_signals.signals},
+        recognized=recognized_by_change(base_records, head_records, state.change_id),
+        signal_errors=head_signals.errors)
+    if closing["status"] != "current":
+        raise ApprovalError(f"knowledge close-out is {closing['status']} at head: "
+                            + "; ".join(closing["reasons"]))
 
 
 def events_from_stateful_attestation(root: Path, slug: str, *,
