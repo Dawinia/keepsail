@@ -637,3 +637,31 @@ def test_authorizations_respect_the_window(tmp_path):
     )
     assert report.authorizations_total == 1
     assert [a.reason for a in report.authorizations] == ["new"]
+
+
+def test_logs_of_different_changes_may_reuse_an_event_id(tmp_path):
+    """An event id is unique within one Change's log only (plan C1.3): each log's
+    completion transactions are expanded on their own, then the logs are joined."""
+    from keepsail.core.completion_transaction import encode_completion
+    from keepsail.core.events import Actor, Event
+
+    common = dict(timestamp="2026-07-02T00:00:00Z",
+                  actor=Actor(type="human", identifier="u"), framework="plain")
+    first = tmp_path / "a" / "events.jsonl"
+    first.parent.mkdir()
+    first.write_text(json.dumps({
+        "event_id": "shared", "type": "intent_declared", "change_id": "a",
+        "timestamp": "2026-07-01T00:00:00Z", "actor": {"type": "human", "identifier": "u"},
+        "framework": "plain", "payload": {}}) + "\n", encoding="utf-8")
+    second = tmp_path / "b" / "events.jsonl"
+    second.parent.mkdir()
+    second.write_bytes(encode_completion([
+        Event(event_id="shared", type="implementation_complete", change_id="b",
+              payload={"code_subject": {"subject_id": "code:subject"}}, **common),
+        Event(event_id="two", type="code_review_not_required", change_id="b",
+              payload={"subject_id": "code:subject", "trusted_base": "a" * 40,
+                       "policy_digest": "b" * 64, "reason": "outside review scope"}, **common),
+    ]))
+    report = build_value_report([first, second], since=None, until=None,
+                                workspace_root=tmp_path)
+    assert report.changes_touched == 2

@@ -1022,3 +1022,23 @@ def test_status_remaining_rounds_uses_the_per_change_count(tmp_path: Path) -> No
     progress = json.loads(r.output)["data"]["changes"][0]["review_progress"]
     assert progress["automatic_rounds_used"] == 3
     assert progress["automatic_rounds_remaining"] == 3
+
+
+def test_status_all_json_shows_only_the_summary_of_terminal_changes(tmp_path: Path) -> None:
+    """`--all` reads terminal Changes from the index summary (plan C1.2): it emits
+    only the summary fields and says so, never defaults standing in for log facts."""
+    from keepsail.core.post_emit import SUMMARY_FIELDS
+
+    _init(tmp_path)
+    _start(tmp_path, "ch-active")
+    _start(tmp_path, "ch-doomed")
+    _abandon(tmp_path, "ch-doomed")
+    r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "status", "--all"])
+    assert r.exit_code == 0, r.output
+    by_id = {c["change_id"]: c for c in json.loads(r.output)["data"]["changes"]}
+    doomed = by_id["ch-doomed"]
+    assert doomed["shape"] == "summary"
+    assert set(doomed) == {"shape", *SUMMARY_FIELDS}
+    assert "effective_approval" not in doomed and "event_counts" not in doomed
+    assert by_id["ch-active"]["shape"] == "full"
+    assert "effective_approval" in by_id["ch-active"]

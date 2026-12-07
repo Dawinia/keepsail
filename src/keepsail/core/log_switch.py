@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 from keepsail.core.clock import utc_now_iso
+from keepsail.core.file_lock import exclusive_file_lock
 
 SWITCH_VERSION = "per-change-log-switch/v1"
 
@@ -56,22 +58,14 @@ def open_legacy_changes(root: Path) -> tuple[str | None, list[str]]:
     digest = sha256(content).hexdigest()
     if not content.strip():
         return digest, []
-    from keepsail.core.events import effective_event_lines, parse_event_line
-    from keepsail.core.reducer import derive_state_from_lines
+    # The former log is folded by the previous release's reader (frozen copy):
+    # it legitimately holds attestation/v2 lines and recovery envelopes that the
+    # current per-Change reader refuses.
+    from keepsail.core._legacy_log import legacy_states
     from keepsail.core.state import TERMINAL_STATES
 
     try:
-        lines = list(effective_event_lines(
-            content.decode("utf-8").splitlines(keepends=True)))
-        # Strict: a line that does not parse as an event could hold an
-        # unfinished Change, so it refuses the switch instead of being skipped.
-        for number, line in enumerate(lines, start=1):
-            if line.strip():
-                try:
-                    parse_event_line(line)
-                except Exception as exc:
-                    raise ValueError(f"line {number}: {exc}") from exc
-        states = derive_state_from_lines(lines, _effective=True)
+        states = legacy_states(content.decode("utf-8"))
     except Exception as exc:  # any failure to read history refuses the switch
         raise LogSwitchError(
             f"the former event log .harness/events.jsonl cannot be read ({exc})",
@@ -80,18 +74,39 @@ def open_legacy_changes(root: Path) -> tuple[str | None, list[str]]:
                           if cs.current_state not in TERMINAL_STATES)
 
 
+def _switch_lock(root: Path) -> Path:
+    return root / ".harness" / "changes" / ".switch.lock"
+
+
 def _write_record(root: Path, record: dict[str, Any]) -> None:
+    """Publish the record atomically; called only while holding the switch lock."""
     path = switch_record_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(".switch.json.tmp")
-    tmp.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(prefix=".switch.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+            tmp.write(json.dumps(record, sort_keys=True, indent=2) + "\n")
+        os.replace(tmp_name, path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
 
 
 def ensure_switched(root: Path) -> None:
-    """Return when per-Change logs are in use; raise LogSwitchError otherwise."""
+    """Return when per-Change logs are in use; raise LogSwitchError otherwise.
+
+    The decision is serialized by a lock under .harness/changes/ and the record
+    is re-checked once the lock is held, so concurrent first runs decide once.
+    """
     if switch_record_path(root).is_file():
         return
+    with exclusive_file_lock(_switch_lock(root)):
+        if switch_record_path(root).is_file():
+            return
+        _decide(root)
+
+
+def _decide(root: Path) -> None:
     digest, open_changes = open_legacy_changes(root)
     if open_changes:
         raise LogSwitchError(
@@ -106,10 +121,15 @@ def ensure_switched(root: Path) -> None:
 
 def switch_abandoning(root: Path, *, confirmation: str) -> dict[str, Any]:
     """The owner leaves the former log's unfinished Changes behind (recorded)."""
-    if switch_record_path(root).is_file():
-        existing: dict[str, Any] = json.loads(
-            switch_record_path(root).read_text(encoding="utf-8"))
-        return existing
+    with exclusive_file_lock(_switch_lock(root)):
+        if switch_record_path(root).is_file():
+            existing: dict[str, Any] = json.loads(
+                switch_record_path(root).read_text(encoding="utf-8"))
+            return existing
+        return _decide_abandoning(root, confirmation)
+
+
+def _decide_abandoning(root: Path, confirmation: str) -> dict[str, Any]:
     digest, open_changes = open_legacy_changes(root)
     record = {"version": SWITCH_VERSION, "decided_at": utc_now_iso(), "legacy_sha256": digest,
               "abandoned": open_changes, "owner_confirmation": confirmation if open_changes

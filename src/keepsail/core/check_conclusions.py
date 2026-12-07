@@ -107,15 +107,22 @@ def require_clean_worktree(root: Path) -> None:
         if not entry:
             continue
         status, path = entry[:2], entry[3:].decode("utf-8", errors="replace")
-        if status[:1] in {b"R", b"C"}:
-            index += 1  # the rename/copy source follows as its own entry
-        if is_attestation_path(path):
-            continue
-        # A runtime path is ignored only while untracked: a tracked one is part
-        # of the product tree, so modifying it changes the checked content.
-        if status == b"??" and is_runtime_path(path):
-            continue
-        dirty.append(path)
+        paths = [path]
+        if b"R" in status or b"C" in status:
+            # The rename/copy source follows as its own entry. The change is
+            # dirty if either side is a product path: renaming a tracked product
+            # file to an attestation path removes it from the product tree.
+            if index < len(entries) and entries[index]:
+                paths.append(entries[index].decode("utf-8", errors="replace"))
+            index += 1
+        for changed in paths:
+            if is_attestation_path(changed):
+                continue
+            # A runtime path is ignored only while untracked: a tracked one is part
+            # of the product tree, so modifying it changes the checked content.
+            if status == b"??" and is_runtime_path(changed):
+                continue
+            dirty.append(changed)
     if dirty:
         raise ApprovalError("the worktree has uncommitted product changes ("
                             + ", ".join(sorted(dirty)[:5])
@@ -147,9 +154,13 @@ def local_record(*, source: str, check_id: str, definition_digest: str, checked_
 
 def ci_record(*, source: str, check_id: str, definition: dict[str, Any], checked_commit: str,
               workflow_blob: str | None, check_runs: list[dict[str, Any]],
-              workflow_runs: list[dict[str, Any]],
+              workflow_runs: list[dict[str, Any]], repository: str,
               reused_from: str | None = None) -> dict[str, Any]:
-    """A CI conclusion derived from the retained raw check runs and workflow runs."""
+    """A CI conclusion derived from the retained raw check runs and workflow runs.
+
+    ``repository`` is the host repository (``owner/name``) the runs were read
+    from, resolved in the workspace; it is retained with the original evidence.
+    """
     workflow = definition["ci"]["workflow"]
     jobs = [ci_job_facts(check_runs, workflow_runs, workflow=workflow, job=name,
                          commit=checked_commit) for name in definition["ci"]["jobs"]]
@@ -157,7 +168,8 @@ def ci_record(*, source: str, check_id: str, definition: dict[str, Any], checked
             "checked_commit": checked_commit, "definition_digest": definition["definition_digest"],
             "ci": {"workflow": workflow, "workflow_blob": workflow_blob, "jobs": jobs},
             "status": combined_status(job_status(job) for job in jobs), "exit_code": None,
-            "evidence": _evidence({"check_runs": check_runs, "workflow_runs": workflow_runs}),
+            "evidence": _evidence({"repository": repository, "check_runs": check_runs,
+                                   "workflow_runs": workflow_runs}),
             "reused_from": reused_from}
 
 
@@ -224,8 +236,13 @@ def _validate_record(record: object) -> None:
                 or any(not isinstance(job, dict) or set(job) != _JOB_KEYS
                        or not isinstance(job["name"], str) for job in ci["jobs"])):
             raise ApprovalError("CI check conclusion has invalid CI facts")
-        if set(evidence) != {"digest", "check_runs", "workflow_runs"}:
-            raise ApprovalError("CI check evidence must hold the raw check and workflow runs")
+        if set(evidence) != {"digest", "repository", "check_runs", "workflow_runs"}:
+            raise ApprovalError("CI check evidence must hold its repository and the raw check "
+                                "and workflow runs")
+        repository = evidence["repository"]
+        if (not isinstance(repository, str) or repository.count("/") != 1
+                or not all(repository.split("/"))):
+            raise ApprovalError("CI check evidence must name its repository as owner/name")
     else:
         raise ApprovalError("check conclusion origin must be local or ci")
 

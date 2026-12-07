@@ -68,6 +68,14 @@ def _items(pages: list[Any], key: str) -> list[dict[str, Any]]:
     return items
 
 
+def _repository(pages: list[Any]) -> str:
+    """``owner/name`` of the repository object ``gh`` resolved in the workspace."""
+    name = pages[0].get("full_name") if len(pages) == 1 and isinstance(pages[0], dict) else None
+    if not isinstance(name, str) or name.count("/") != 1 or not all(name.split("/")):
+        raise gh.GhError("unexpected GitHub API response: no repository full_name")
+    return name
+
+
 @checks_group.command("import")
 @click.argument("change")
 @click.option("--commit", "commit", default=None,
@@ -100,11 +108,15 @@ def import_checks(ctx: click.Context, change: str, commit: str | None) -> None:
         click.echo(format_error(subcommand=command, message=str(exc)), err=True)
         sys.exit(EXIT_VALIDATION)
     try:
+        # gh runs in the workspace root, never the process directory: the
+        # repository is resolved once there, recorded with the evidence, and
+        # named explicitly in every later call.
+        repository = _repository(gh.api_pages("repos/{owner}/{repo}", cwd=root))
         check_runs = _items(gh.api_pages(
-            f"repos/{{owner}}/{{repo}}/commits/{checked}/check-runs?per_page=100"),
+            f"repos/{repository}/commits/{checked}/check-runs?per_page=100", cwd=root),
             "check_runs")
         workflow_runs = _items(gh.api_pages(
-            f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={checked}&per_page=100"),
+            f"repos/{repository}/actions/runs?head_sha={checked}&per_page=100", cwd=root),
             "workflow_runs")
     except gh.GhError as exc:
         click.echo(format_error(subcommand=command, message=f"cannot read check runs: {exc}",
@@ -121,7 +133,7 @@ def import_checks(ctx: click.Context, change: str, commit: str | None) -> None:
             records.append(ci_record(
                 source=source, check_id=check_id, definition=row, checked_commit=checked,
                 workflow_blob=optional_blob_id(root, checked, row["ci"]["workflow"]),
-                check_runs=runs,
+                check_runs=runs, repository=repository,
                 workflow_runs=[run for run in workflow_runs
                                if run.get("check_suite_id") in suites]))
         events = read_change_events(events_file, change)

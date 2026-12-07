@@ -404,9 +404,19 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
 
     try:
         if ctx.obj.get("json"):
+            from keepsail.core.post_emit import SUMMARY_FIELDS
+            from keepsail.core.state import TERMINAL_STATES
+
             changes_data = []
             for cs in target:
-                entry = asdict(cs)
+                if all_changes and cs.current_state in TERMINAL_STATES:
+                    # `--all` reads terminal Changes from the index summary only
+                    # (plan C1.2): emit just those fields, never defaults standing
+                    # in for facts of the log. `status <slug>` shows the full state.
+                    changes_data.append({"shape": "summary",
+                                         **{k: getattr(cs, k) for k in SUMMARY_FIELDS}})
+                    continue
+                entry = {"shape": "full", **asdict(cs)}
                 entry["no_review_decision"] = _no_review_details(cs)
                 entry["delivery_policy"] = delivery_details(root, cs)
                 entry["risk_boundary"] = risk_boundary_details(root, cs)

@@ -22,7 +22,8 @@ from keepsail.core.reducer import derive_state
 from keepsail.core.state import TERMINAL_STATES, ChangeState
 from keepsail.core.state_yaml import read_state_yaml, write_state_index
 
-_SLIM = ("change_id", "current_state", "framework", "last_event_id", "last_event_type",
+# The fields a terminal Change keeps in state.yaml (and `status --all` shows for it).
+SUMMARY_FIELDS = ("change_id", "current_state", "framework", "last_event_id", "last_event_type",
          "last_event_at", "description", "pr_url", "merge_commit_sha")
 
 
@@ -30,7 +31,7 @@ def state_record(cs: ChangeState) -> dict[str, Any]:
     """The state.yaml entry of one Change: full while unfinished, slim when terminal."""
     full = asdict(cs)
     if cs.current_state in TERMINAL_STATES:
-        return {k: full[k] for k in _SLIM}
+        return {k: full[k] for k in SUMMARY_FIELDS}
     return full
 
 
@@ -68,7 +69,14 @@ def refresh_state_after_emit(workspace_root: Path, *, full: bool = False) -> int
         if full:
             changes, sizes = {}, {}
         refolded = 0
-        for log in change_log_paths(workspace_root):
+        logs = change_log_paths(workspace_root)
+        # Only Changes with a per-Change log exist after the switch (plan C1.4):
+        # entries a former state.yaml carried for the single log are dropped, so
+        # they are never shown or picked as the active Change.
+        present = {log.parent.name for log in logs}
+        changes = {cid: r for cid, r in changes.items() if cid in present}
+        sizes = {cid: s for cid, s in sizes.items() if cid in present}
+        for log in logs:
             cid = log.parent.name
             size = log.stat().st_size
             if not full and sizes.get(cid) == size and cid in changes:

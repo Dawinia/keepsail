@@ -18,6 +18,7 @@ import json
 import os
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Any, cast
 
 # ---------------------------------------------------------------------------
@@ -187,11 +188,12 @@ def view_pr(pr_number: int, *, fields: list[str]) -> dict[str, Any]:
         raise GhError(f"gh pr view {pr_number} returned non-JSON output") from exc
 
 
-def api_pages(path: str) -> list[Any]:
+def api_pages(path: str, *, cwd: Path | None = None) -> list[Any]:
     """``gh api --paginate <path>``: every page's JSON value, in order.
 
-    ``{owner}``/``{repo}`` placeholders in *path* are filled by ``gh`` from the
-    current repository.  Paginated output is a sequence of concatenated JSON
+    ``gh`` runs in *cwd* (the workspace root; default: the process directory),
+    so ``{owner}``/``{repo}`` placeholders in *path* are filled from that
+    checkout's repository.  Paginated output is a sequence of concatenated JSON
     documents (one per page), decoded here one by one.
 
     Raises
@@ -201,7 +203,8 @@ def api_pages(path: str) -> list[Any]:
     """
     args = ["gh", "api", "--paginate", "-H", "Accept: application/vnd.github+json", path]
     try:
-        out = subprocess.run(args, capture_output=True, check=True).stdout.decode("utf-8")
+        out = subprocess.run(args, capture_output=True, check=True,
+                             cwd=cwd).stdout.decode("utf-8")
     except subprocess.CalledProcessError as exc:
         raise GhError(f"gh api {path} failed (exit {exc.returncode})") from exc
     except FileNotFoundError as exc:

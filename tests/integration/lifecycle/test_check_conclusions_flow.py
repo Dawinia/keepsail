@@ -28,12 +28,25 @@ CI_VERIFICATION["checks"].append(
     {"id": "tests", "source": {"ci": {"workflow": WORKFLOW, "jobs": ["pytest"]}}})
 
 
-def fake_github(monkeypatch: pytest.MonkeyPatch, commit: str, conclusion: str | None, *,
-                workflow: str = WORKFLOW, status: str = "completed") -> list[str]:
-    calls: list[str] = []
+class Calls(list[str]):
+    """The API paths requested, and the directory gh ran in for each."""
 
-    def pages(path: str) -> list[dict[str, Any]]:
+    def __init__(self) -> None:
+        super().__init__()
+        self.cwds: list[Any] = []
+
+
+def fake_github(monkeypatch: pytest.MonkeyPatch, commit: str, conclusion: str | None, *,
+                workflow: str = WORKFLOW, status: str = "completed") -> Calls:
+    calls = Calls()
+    cwds = calls.cwds
+
+    def pages(path: str, *, cwd: Any = None) -> list[dict[str, Any]]:
         calls.append(path)
+        cwds.append(cwd)
+        if path == "repos/{owner}/{repo}":
+            return [{"full_name": "owner/repo"}]
+        assert path.startswith("repos/owner/repo/"), path
         if "/check-runs" in path:
             return [{"check_runs": [{"id": 11, "name": "pytest", "head_sha": commit,
                                      "status": status, "conclusion": conclusion,
@@ -123,6 +136,20 @@ def test_a_ci_check_that_did_not_pass_is_recorded_and_blocks(
     repo.ok("verify", "feature")
     refused = repo.cli("attest", "write", "feature")
     assert refused.exit_code != 0 and "user/tests did not pass" in refused.output
+
+
+def test_import_reads_the_workspace_repository_and_records_it(tmp_path, monkeypatch):
+    repo, head = delivered(tmp_path)
+    elsewhere = tmp_path / "another-checkout"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)  # gh must not resolve the repository from here
+    calls = fake_github(monkeypatch, head, "success")
+    imported = repo.cli("checks", "import", "feature")
+    assert imported.exit_code == 0, imported.output
+    assert calls[0] == "repos/{owner}/{repo}"
+    assert calls.cwds and all(cwd == repo.root for cwd in calls.cwds)
+    records = {row["id"]: row for row in last_conclusions(repo, "feature")["records"]}
+    assert records["tests"]["evidence"]["repository"] == "owner/repo"
 
 
 def test_import_refuses_a_commit_with_other_product_content(tmp_path, monkeypatch):

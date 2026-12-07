@@ -150,7 +150,10 @@ is cached in a repository that has replace refs, grafts or a shallow boundary wh
 the operation starts, or whose layout keepsail does not recognize without running
 Git. The guarantee assumes no `fetch --unshallow`, `replace` or graft rewrites the
 repository *during* that one operation. `HEAD` and branch refs are re-read on
-every use.
+every use. The reuse is bounded in memory (4096 entries, 32 MiB): a single Git
+fact larger than the bound is not kept, and the least recently used facts are
+evicted when the bound is reached, so one command may read such a fact from Git
+more than once.
 
 **One trusted base per command:** a command (or hook invocation) resolves the
 trusted base once and evaluates everything against that one commit. A base that

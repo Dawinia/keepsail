@@ -101,7 +101,8 @@ def ci_tests_record(repo: dict[str, Any], commit: str, *, conclusions: dict | No
     return ci_record(source=repo["rows"]["tests"]["source"], check_id="tests",
                      definition=repo["rows"]["tests"], checked_commit=commit,
                      workflow_blob=optional_blob_id(repo["root"], commit, WORKFLOW),
-                     check_runs=check_runs, workflow_runs=workflow_runs)
+                     check_runs=check_runs, workflow_runs=workflow_runs,
+                     repository="owner/repo")
 
 
 def conclusions(repo: dict[str, Any], records: list[dict], commit: str | None = None) -> dict:
@@ -170,6 +171,22 @@ def test_clean_worktree_refuses_product_changes(repo: dict[str, Any]) -> None:
     (root / "new.py").write_text("y = 1\n", encoding="utf-8")
     with pytest.raises(ApprovalError, match=r"uncommitted product changes .new\.py"):
         require_clean_worktree(root)
+
+
+@pytest.mark.parametrize("staged", ["rename", "copy"])
+def test_clean_worktree_sees_a_product_file_moved_to_an_attestation_path(
+        repo: dict[str, Any], staged: str) -> None:
+    root = repo["root"]
+    (root / ".harness/attestations/v4").mkdir(parents=True)
+    target = ".harness/attestations/v4/x.jsonl"
+    if staged == "rename":
+        git(root, "mv", "app.py", target)
+        with pytest.raises(ApprovalError, match=r"uncommitted product changes .app\.py"):
+            require_clean_worktree(root)
+    else:
+        (root / target).write_text("x = 2\n", encoding="utf-8")
+        git(root, "add", target)
+        require_clean_worktree(root)  # app.py is unchanged; only evidence was added
 
 
 def test_clean_worktree_ignores_only_untracked_runtime_paths(repo: dict[str, Any]) -> None:

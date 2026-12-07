@@ -161,10 +161,14 @@ def _read_all_events(events_files: Path | Sequence[Path]) -> list[Event]:
     lines: list[str] = []
     for events_file in files:
         if events_file.exists():
-            lines.extend(events_file.read_bytes().decode("utf-8").splitlines(keepends=True))
+            # Expanded per log: an event id is unique within one Change's log
+            # only (plan C1.3), so completion transactions of different logs
+            # must not be checked against each other.
+            lines.extend(effective_event_lines(
+                events_file.read_bytes().decode("utf-8").splitlines(keepends=True)))
     out: list[Event] = []
     seen: set[tuple[str, ...]] = set()
-    for line in effective_event_lines(lines):
+    for line in lines:
         if not line.strip():
             continue
         try:
