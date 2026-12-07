@@ -99,7 +99,8 @@ def test_local_and_ci_conclusions_reach_the_gate(tmp_path, monkeypatch):
     record = repo.attest("feature")  # verify again: CI record carried forward, local reused
     assert {row["id"] for row in last_conclusions(repo, "feature")["records"]} == {
         "fixture", "tests"}
-    assert record["schema_version"] == "attestation/v3"
+    assert record["schema_version"] == "attestation/v4"
+    assert {row["id"] for row in record["check_conclusions"]["records"]} == {"fixture", "tests"}
     gate = repo.verify(repo.base)
     assert gate.exit_code == 0, gate.output
 

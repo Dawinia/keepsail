@@ -583,12 +583,12 @@ SIGNED_PLAN_MIGRATION = (
 )
 
 
-def _recognition_from_mapping(raw: object, *, historical: bool = False) -> Recognition:
+def _recognition_from_mapping(raw: object) -> Recognition:
     """Parse an enabled v1 policy.
 
     A policy listing ``signed-plan-decision`` is refused with migration guidance
     (never reinterpreted as an unsigned form), whether it is the trusted base or
-    a candidate.  ``historical`` keeps retained historical records readable.
+    a candidate.
     """
     if not isinstance(raw, dict) or raw.get("version") != RECOGNITION_VERSION:
         raise ApprovalError("unrecognized review recognition policy version")
@@ -618,7 +618,7 @@ def _recognition_from_mapping(raw: object, *, historical: bool = False) -> Recog
         raise ApprovalError("enabled review recognition needs a policy digest")
     if policy_digest != recognition_policy_digest(raw):
         raise ApprovalError("review recognition policy digest does not match its contents")
-    if SIGNED_PLAN_FORM in forms and not historical:
+    if SIGNED_PLAN_FORM in forms:
         raise ApprovalError(SIGNED_PLAN_MIGRATION)
     return Recognition(
         version=RECOGNITION_VERSION,
@@ -1025,10 +1025,14 @@ def _name_status(raw: str) -> list[tuple[str, tuple[str, ...]]]:
 
 
 def is_attestation_path(path: str) -> bool:
-    """Match the flat and versioned evidence locations accepted by the reader."""
+    """Match the attestation evidence locations: v4 records and committed v1-v3 files.
+
+    Retired formats stay evidence (never product content) though the gate no
+    longer verifies them.
+    """
     parts = path.split("/")
     return (parts[:2] == [".harness", "attestations"]
-            and (len(parts) == 3 or (len(parts) == 4 and parts[2] in {"v2", "v3"}))
+            and (len(parts) == 3 or (len(parts) == 4 and parts[2] in {"v2", "v3", "v4"}))
             and ".." not in parts and posixpath.splitext(parts[-1])[1] == ".jsonl")
 
 

@@ -202,8 +202,7 @@ def on_merge_cli(ctx: click.Context, commit: str, change: str | None) -> None:
                 message=str(e),
                 hint=(
                     "Inspect `keepsail status` and `knowledge check` for the named "
-                    "precondition. A verified historical merge may require "
-                    "`change recover`; do not disable current policy."
+                    "precondition; do not disable current policy."
                 ),
             ),
             err=True,

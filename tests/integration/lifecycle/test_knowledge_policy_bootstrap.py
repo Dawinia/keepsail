@@ -13,14 +13,12 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.approval import ApprovalError, make_code_subject, recognition_policy_digest
+from keepsail.core.attestation_replay import _knowledge_attestation
+from keepsail.core.attestation_v4 import parse_v4_line
 from keepsail.core.knowledge import KnowledgeError, load_policy, policy_digest
 from keepsail.core.paths import change_events_path, change_log_paths
 from keepsail.core.reducer import derive_state
-from keepsail.engineering.attestation import (
-    _knowledge_attestation,
-    parse_name_status,
-    verify_attestations,
-)
+from keepsail.engineering.attestation import parse_name_status, verify_attestations
 from tests.change_logs import all_bytes
 from tests.unit.core.test_knowledge import Workspace, git, policy
 
@@ -137,10 +135,17 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
     state = derive_state(log)["change-a"]
     w.approve("change-a", "code", state.current_code_subject["subject_id"])
     w.cli("attest", "write", "change-a")
-    att = tmp_path / ".harness/attestations/change-a.jsonl"
+    from tests.integration.lifecycle.test_knowledge_gate import replay
+
+    record_path = tmp_path / ".harness/attestations/v4/change-a.jsonl"
+    from keepsail.core.attestation_format import inactive_knowledge_checkpoint
+
+    checkpoint = parse_v4_line(record_path.read_bytes())["lifecycle"]["knowledge_checkpoint"]
+    assert checkpoint == inactive_knowledge_checkpoint()
+    att = replay(record_path)
     assert not any(json.loads(line)["type"].startswith("knowledge_")
                    for line in att.read_text().splitlines())
-    git(tmp_path, "add", ".harness/attestations/change-a.jsonl")
+    git(tmp_path, "add", ".harness/attestations/v4/change-a.jsonl")
     git(tmp_path, "commit", "-qm", "retain ordinary delivery evidence")
     diff = parse_name_status(git(tmp_path, "diff", "--name-status", "main...HEAD"))
     inactive_base = git(tmp_path, "rev-parse", "main")

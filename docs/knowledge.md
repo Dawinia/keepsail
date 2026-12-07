@@ -243,8 +243,8 @@ reopened implementation or a later Change.
 ## Trace and the merge gate
 
 The local event log keeps only each Change's own knowledge events
-(`knowledge_supplied`, `knowledge_noted`, `knowledge_concluded`). v2 and v3 attestations
-carry them as lifecycle rows, plus a `knowledge-trace/v1` reference
+(`knowledge_supplied`, `knowledge_noted`, `knowledge_concluded`). The attestation/v4
+lifecycle snapshot carries them as lifecycle rows, plus a `knowledge-trace/v1` reference
 (`knowledge_checkpoint` field: `{schema_version, records_commit, digest}`). The version
 supplied at the time stays recoverable from the delivery and from Git history.
 
@@ -305,9 +305,8 @@ Only global and explicitly matched applicability, plus recognized judgments, is 
 Semantic omissions, all-agent tool interception, cross-repository knowledge, automatic
 extraction and the full agent loop remain outside. A Change's lifecycle (approvals,
 deliveries, review imports) lives in the log of the checkout it runs in; continuing the
-same Change in another checkout is not supported. `change recover` (recovery v1) restores
-only Changes delivered without the knowledge protocol; a knowledge-protocol delivery keeps
-its trace in its v2/v3 attestation.
+same Change in another checkout is not supported; a delivery keeps its trace in its
+attestation/v4 record.
 
 ## Session entry
 

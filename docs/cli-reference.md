@@ -117,7 +117,7 @@ keepsail attest COMMAND [ARGS...]
 
 ## keepsail attest verify
 
-Fail if any changed file lacks a complete, ordered, scope-covering attestation.
+Fail if any changed file lacks a verified attestation/v4 delivery record.
 
 ```
 keepsail attest verify [OPTIONS]
@@ -127,8 +127,8 @@ keepsail attest verify [OPTIONS]
 |-------|------|---------|-------------|
 | `--base` | text | *required* | Base ref/SHA (e.g. PR base.sha). |
 | `--head` | text | *required* | Head ref/SHA (e.g. PR head.sha). |
-| `--repository-id` | text | — | Trusted host repository identity for v3 evidence. |
-| `--target-ref` | text | — | Trusted host's full target branch ref for v3 evidence. |
+| `--repository-id` | text | — | Trusted host repository identity, reported as given. |
+| `--target-ref` | text | — | Trusted host's full target branch ref, reported as given. |
 
 **Exit codes:**
 
@@ -139,7 +139,7 @@ keepsail attest verify [OPTIONS]
 
 ## keepsail attest write
 
-Snapshot the per-change event slice to .harness/attestations/<slug>.jsonl.
+Write the delivery record .harness/attestations/v4/<slug>.jsonl (attestation/v4).
 
 ```
 keepsail attest write [OPTIONS] SLUG
@@ -148,7 +148,6 @@ keepsail attest write [OPTIONS] SLUG
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `SLUG` | text | *required* |  |
-| `--format` | {v2\|v3} | — | Output version; an activated delivery policy selects v3 by default. Otherwise the knowledge policy selects v2 or v1. Explicit formats never fall back. |
 | `--disclose-gate-bypass` | text | — | Disclose+justify that the gate was bypassed during this change (clears the merge-gate blocker). |
 
 **Exit codes:**
@@ -228,27 +227,6 @@ keepsail change list [OPTIONS]
 - `0` success
 - `1` generic error
 - `3` no `.harness/`
-
-## keepsail change recover
-
-Recover retained evidence of an already verified historical merge.
-
-```
-keepsail change recover [OPTIONS] SLUG
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `SLUG` | text | *required* |  |
-| `--source-commit` | text | *required* | Actual merged Git object retaining attestation. |
-| `--pr` | integer range | *required* |  |
-| `--apply` | flag | `False` | Append after successful dry-run and revision check. |
-| `--expected-revision` | text | — | Exact dry-run physical ledger SHA256. |
-
-**Exit codes:**
-
-- `0` success
-- `1` generic error
 
 ## keepsail change recover-completion
 

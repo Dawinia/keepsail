@@ -102,54 +102,6 @@ def recover_completion(ctx: click.Context, slug: str) -> None:
         raise SystemExit(EXIT_VALIDATION) from exc
 
 
-@change_group.command("recover")
-@click.argument("slug")
-@click.option("--source-commit", required=True,
-              help="Actual merged Git object retaining attestation.")
-@click.option("--pr", required=True, type=click.IntRange(min=1))
-@click.option("--apply", is_flag=True, help="Append after successful dry-run and revision check.")
-@click.option("--expected-revision", default=None, help="Exact dry-run physical ledger SHA256.")
-@click.pass_context
-def recover(ctx: click.Context, slug: str, source_commit: str, pr: int,
-            apply: bool, expected_revision: str | None) -> None:
-    """Recover retained evidence of an already verified historical merge."""
-    import subprocess
-
-    from keepsail.core.recovery import prepare_recovery, recovery_event
-    from keepsail.core.scope_match import GitScopeError, resolve_commit
-
-    try:
-        validate_slug(slug)
-        root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
-        source_commit = resolve_commit(root, source_commit)
-        pending = change_events_path(root, slug).with_name(".events.recovery-pending.json").exists()
-        if apply and not expected_revision:
-            raise ValueError("--apply requires the dry-run --expected-revision")
-        if pending:
-            if not apply:
-                raise ValueError("pending append; resume with the original --apply revision")
-            EventWriter(change_events_path(root, slug)).recover(
-                None, expected_revision=str(expected_revision), change=slug,
-                source_commit=source_commit, pr=pr)
-            data = {"change_id": slug, "merge_commit_sha": source_commit, "resumed": True}
-        else:
-            data = prepare_recovery(root, slug, source_commit, pr)
-            if apply and not data["idempotent_replay"]:
-                EventWriter(change_events_path(root, slug)).recover(
-                    recovery_event(data), expected_revision=str(expected_revision),
-                    change=slug, source_commit=source_commit, pr=pr)
-            data.pop("event", None)
-        if apply:
-            refresh_state_after_emit(root)
-        data["applied"] = apply
-        click.echo(json_envelope(command="change recover", status="pass", exit_code=0, data=data)
-                   if ctx.obj.get("json") else str(data))
-    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError,
-            HarnessNotInitialized, GitScopeError) as exc:
-        click.echo(format_error(subcommand="change recover", message=str(exc)), err=True)
-        raise SystemExit(EXIT_VALIDATION) from exc
-
-
 @change_group.command("start")
 @click.argument("slug")
 @click.option("--description", default="", help="Human-readable change description.")

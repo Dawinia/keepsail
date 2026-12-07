@@ -323,7 +323,7 @@ def test_gate_accepts_a_committed_challenge_signal_and_refuses_when_it_is_droppe
     w.deliver()
     assert close_out_and_commit(w)["signals_written"]
     att = complete(w)
-    trace = json.loads(att.read_text(encoding="utf-8"))
+    trace = json.loads(att.read_text(encoding="utf-8"))["lifecycle"]
     assert any(r.get("type") == "knowledge_noted" for r in trace["lifecycle"])
     assert verdict(w).ok, verdict(w).blockers
     git(w.root, "rm", "-q", "-r", "docs/knowledge/signals")
@@ -558,7 +558,7 @@ def _attest(w: Workspace, eid: str | None) -> object:
         review(w, "change-a", "code", code.current_code_subject["subject_id"], eid)
     _verify_committed(w)
     w.cli("attest", "write", "change-a")
-    git(w.root, "add", ".harness/attestations/v2/change-a.jsonl")
+    git(w.root, "add", ".harness/attestations/v4/change-a.jsonl")
     git(w.root, "commit", "-qm", "attest")
     return verdict(w)
 

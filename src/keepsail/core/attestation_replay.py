@@ -1,4 +1,4 @@
-"""Shared replay checks for committed lifecycle evidence."""
+"""Replay checks over the expanded lifecycle of one committed delivery record."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from keepsail.core.events import Event, EventSchemaError, effective_event_lines,
 from keepsail.core.reducer import derive_state
 from keepsail.core.scope_match import GitScopeError, resolve_commit
 
-ATTESTATIONS_DIRNAME = ".harness/attestations"
 PLACEHOLDER_IDENTITY = "cli"
 
 
@@ -96,11 +95,11 @@ def _new_contract_blockers(
     recognition: Recognition,
     base: str | None,
     head: str | None,
-    attestation_path: Path | None = None,
+    attestation_path: Path,
     evidence_validator: Callable[[dict[str, Any], str], None] | None = None,
     code_review_required: bool = True,
 ) -> list[str]:
-    """Check authority and subjects for a new-contract attestation."""
+    """Check authority and subjects for a recognized delivery (``attestation_path``: its replay)."""
     blockers: list[str] = []
     try:
         approval = validate_approval(state.effective_approval, change_id=slug)
@@ -190,7 +189,7 @@ def _new_contract_blockers(
     # Required-check conclusions are verified by each caller against its trusted
     # contract (`check_conclusions.verify_check_conclusions`).
 
-    attestation_events = events_from_stateful_attestation(root, slug, path=attestation_path)
+    attestation_events = events_from_replay(attestation_path, slug)
     code_review = next(
         (event for event in reversed(attestation_events) if event.type == "code_review_passed"),
         None,
@@ -388,10 +387,8 @@ def _knowledge_attestation(
                             + "; ".join(closing["reasons"]))
 
 
-def events_from_stateful_attestation(root: Path, slug: str, *,
-                                    path: Path | None = None) -> list[Event]:
-    """Read one attestation's valid event lines for new-contract checks."""
-    path = path or root / ATTESTATIONS_DIRNAME / f"{slug}.jsonl"
+def events_from_replay(path: Path, slug: str) -> list[Event]:
+    """Read the valid event lines of one Change from an expanded lifecycle replay."""
     events: list[Event] = []
     try:
         lines = path.read_bytes().decode("utf-8").splitlines(keepends=True)
@@ -501,7 +498,7 @@ def derive_independence(events: list[Event]) -> dict[str, Any]:
 
     This is disclosure, not enforcement: the identity is self-asserted and a solo
     owner can set both sides freely. The one blocker built on it lives in
-    ``verify_attestations``.
+    ``verify_v4_delivery``.
     """
     author = next((e.actor.identifier for e in events if e.type == "intent_declared"), None)
     return {

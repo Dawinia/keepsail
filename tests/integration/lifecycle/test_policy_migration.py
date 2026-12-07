@@ -262,7 +262,8 @@ def test_signed_policy_migrates_with_the_old_release_then_upgrades_reader_first(
     # The format break is the expected one (plan section 6): the owner merges the
     # upgrade outside keepsail, so the gate built from the old base is not passed.
     assert verified.returncode != 0
-    assert ("verification does not prove the frozen code subject passed"
+    # The old reader knows no attestation/v4 directory: the record is not evidence to it.
+    assert ("not covered by any complete lifecycle: .harness/attestations/v4/upgrade.jsonl"
             in verified.stdout + verified.stderr), verified.stdout + verified.stderr
     repo.advance_main(upgraded)
 

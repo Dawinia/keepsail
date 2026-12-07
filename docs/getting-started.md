@@ -590,7 +590,7 @@ When the PR opens, the CI workflow runs eight jobs:
    the local `verify` you ran in step 6).
 4. **`attest-verify`** — runs `keepsail attest verify --base ... --head ...`;
    from a verifier installed from the trusted `BASE_SHA`, and blocks unless
-   every changed file is covered by a complete, ordered lifecycle attestation
+   every changed file is covered by a verified attestation/v4 delivery record
    and matching new-contract subjects.
 5. **`candidate-acceptance`** — installs the candidate package separately and
    runs the new-contract acceptance tests; it cannot approve the candidate's
@@ -731,8 +731,8 @@ reconcile: ask the owner to revise or retire it.
 > Rust / Java / C-C++).
 
 **Attestation trail.** When you open a PR, the CI `attest-verify` job requires every
-changed file to be covered by a complete, ordered lifecycle attestation
-(`keepsail attest write <slug>` snapshots it to `.harness/attestations/`). This
+changed file to be covered by a verified delivery record
+(`keepsail attest write <slug>` writes it to `.harness/attestations/v4/<slug>.jsonl`). This
 is what makes the merge gate refuse work that skipped a lifecycle step.
 
 ---

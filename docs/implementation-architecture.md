@@ -212,16 +212,20 @@ sedimentation arm's territory.)
 
 ## 9. Attestation
 
-`attest write` snapshots a change's complete, ordered event slice under
-`.harness/attestations/`: legacy evidence uses `<slug>.jsonl`, the knowledge
-protocol uses `v2/<slug>.jsonl` (with a `knowledge-trace/v1` reference and the Change's
-own knowledge events), and an active v2 delivery policy or an
-accepted risk-boundary change uses `v3/<slug>.jsonl`. The CI `attest-verify` job blocks a merge
-unless every changed file is covered by such an attestation. For a new-contract
-Change, the attestation must also carry an applicable plan approval, complete
-Git code subject, implementation coverage, and verification bound to that same
-subject. Code review or a no-review decision is required according to the active
-delivery policy. `review import` evidence must be recognized by the owner policy and
+`attest write` writes one delivery record, `attestation/v4`, as a single canonical JSON
+line at `.harness/attestations/v4/<slug>.jsonl` (`core/attestation_v4.py`). It binds the
+trusted base, the base's recognition policy identity (none, `review-recognition/v1` or
+`review-recognition/v2`) and recognition bases, the owner's policy acceptance when the
+Change alters obligations, the check conclusions for the delivered product content, and a
+derived lifecycle snapshot (`lifecycle-snapshot/v4`, with a `knowledge-trace/v1`
+reference and the Change's own knowledge events) that the verifier replays. The CI
+`attest-verify` job blocks a merge unless every changed file is covered by such a record:
+an applicable plan approval, the recomputed Git code subject, implementation coverage, and
+passing required checks for exactly the merged product content. Code review or a no-review
+decision is required according to the trusted base's delivery policy. A diff that adds or
+modifies a file in an older format (`<slug>.jsonl`, `v2/`, `v3/`) is blocked; committed
+older files that the diff does not touch are ignored. A record is bound to its trusted
+base, so a moved target needs `attest write` again. `review import` evidence must be recognized by the owner policy and
 retain its original object; an empty result, failure to produce evidence, or old
 skip record is never treated as approval. This is a trail and floor, not
 cryptographic proof of the external process; see §11.

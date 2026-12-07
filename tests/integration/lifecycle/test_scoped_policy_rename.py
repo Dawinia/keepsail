@@ -108,7 +108,7 @@ def test_rename_either_side_of_scope_requires_exact_code_review(tmp_path):
         assert cli("verify", change).exit_code == 0
         attested = cli("attest", "write", change)
         assert attested.exit_code == 0, attested.output
-        git(root, "add", f".harness/attestations/v3/{change}.jsonl")
+        git(root, "add", f".harness/attestations/v4/{change}.jsonl")
         git(root, "commit", "-qm", "retain reviewed evidence")
         verified = cli("attest", "verify", "--base", base, "--head", "HEAD")
         assert verified.exit_code == 0, verified.output

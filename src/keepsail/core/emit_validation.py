@@ -179,14 +179,6 @@ def validate_preconditions(
     preconditions use those lines. The Git subject can use the live ledger
     when the snapshot contains preceding, unappended candidates.
     """
-    if new_event.type == "historical_change_recovered":
-        from keepsail.core.recovery import validate_recovery
-
-        try:
-            validate_recovery(events_file, new_event, prefix=snapshot[0] if snapshot else None)
-        except (ValueError, KeyError, TypeError) as exc:
-            raise EmitPreconditionError(str(exc)) from exc
-        return
     content, lines = snapshot if snapshot is not None else ledger_snapshot(events_file)
     held: list[Any] = []
 
@@ -323,9 +315,8 @@ def validate_authority_context(
 ) -> None:
     """Shared authority predicates against preceding state, not later evidence.
 
-    The native writer supplies live policy/Git checks. Historical recovery
-    supplies retained recognition and validates immutable Git subjects separately;
-    offline replay never fetches mutable authority or grants new authoring rights.
+    The native writer supplies live policy/Git checks; offline replay never
+    fetches mutable authority or grants new authoring rights.
     """
     try:
         payload = new_event.payload or {}
@@ -466,28 +457,11 @@ def validate_authority_context(
                 if current is None or current.effective_approval is None:
                     raise ApprovalError("check conclusions require an applicable plan approval")
                 return
-            if not new_contract:
-                return
-            # Historical subject-bound verification records (replayed by recovery only;
-            # the live writer refuses them).
-            verification = payload.get("verification")
-            if not isinstance(verification, dict):
+            if "verification" in payload:
+                raise ApprovalError("subject-bound verification records are retired; record "
+                                    "check conclusions (check-conclusions/v1)")
+            if new_contract:
                 raise ApprovalError("new-contract verification needs check conclusions")
-            expected_outcome = "passed" if new_event.type == "verification_passed" else "failed"
-            if verification.get("outcome") != expected_outcome:
-                raise ApprovalError(
-                    f"{new_event.type} outcome does not match its verification record"
-                )
-            code_subject = validate_code_subject(
-                verification.get("code_subject"), change_id=new_event.change_id
-            )
-            if verification.get("subject_id") != code_subject.get("subject_id"):
-                raise ApprovalError("verification subject_id does not match its code subject")
-            if current is None or current.effective_approval is None:
-                raise ApprovalError("verification requires an applicable plan approval")
-            if code_subject.get("approval_id") != current.effective_approval.get("approval_id"):
-                raise ApprovalError("verification uses a different plan approval")
-            check_git(code_subject)
         elif authorizing_event(new_event.type):
             if not new_contract:
                 return

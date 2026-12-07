@@ -17,7 +17,7 @@ from keepsail.core.approval import (
     digest_record,
     recognition_policy_digest,
 )
-from keepsail.core.attestation_v3_verify import verify_v3_delivery, verify_v3_transition
+from keepsail.core.attestation_v4 import verify_v4_delivery
 from keepsail.core.paths import change_events_path
 from keepsail.core.review_verdict import read_change_events
 from keepsail.engineering.pr_metadata import build_metadata
@@ -102,11 +102,11 @@ def test_risk_boundary_change_sequence_reaches_the_installed_verifier(tmp_path):
     tampered["authorization"]["acceptance"]["obligation_changes"] = []
     tampered["digest"] = digest_record({k: v for k, v in tampered.items() if k != "digest"})
     git(repo.root, "switch", "-qc", "tampered")
-    path = repo.harness / "attestations/v3/switch.jsonl"
+    path = repo.harness / "attestations/v4/switch.jsonl"
     path.write_bytes((canonical_json(tampered) + "\n").encode("utf-8"))
     repo.commit("tamper with the recorded acceptance")
     with pytest.raises(ApprovalError, match="does not match the recomputed change"):
-        verify_v3_transition(repo.root, tampered, base=repo.base, head="HEAD")
+        verify_v4_delivery(repo.root, tampered, base=repo.base, head="HEAD")
     assert repo.verify(repo.base).exit_code == 2
 
 
@@ -126,7 +126,7 @@ def test_ordinary_delivery_under_an_adopted_policy_needs_no_acceptance(tmp_path)
     assert verified.exit_code == 0, verified.output
     decision = json.loads(verified.output)["data"]["delivery_decisions"]["ordinary"]
     assert decision["risk_boundary"] is None and decision["code_review_required"] is False
-    assert verify_v3_delivery(repo.root, record, base=repo.base, head="HEAD")[
+    assert verify_v4_delivery(repo.root, record, base=repo.base, head="HEAD")[
         "target_policy_digest"] == policy_digest(policy)
 
 
@@ -215,7 +215,7 @@ def test_deactivation_is_a_recorded_change_delivered_under_the_old_obligations(t
     assert "missing" not in verified.output
 
 
-def test_checks_only_change_under_a_v1_base_is_accepted_and_delivered_as_v3(tmp_path):
+def test_checks_only_change_under_a_v1_base_is_accepted_and_delivered(tmp_path):
     old = v1_policy()
     repo = PolicyRepo(tmp_path / "repo", old)
     repo.approve("checks", OLD_PROCESS, old, risk_boundary="Add a required lint check")
@@ -234,7 +234,7 @@ def test_checks_only_change_under_a_v1_base_is_accepted_and_delivered_as_v3(tmp_
     repo.ok("done", "checks")
     repo.code_review("checks", OLD_PROCESS, old)
     record = repo.attest("checks")
-    assert record["schema_version"] == "attestation/v3"
+    assert record["schema_version"] == "attestation/v4"
     assert repo.verify(repo.base).exit_code == 0
 
 
@@ -380,9 +380,8 @@ def test_trusted_signed_plan_policy_is_refused_everywhere_with_migration_guidanc
     assert "previous keepsail version" in repo.cli("policy", "accept", "signed").output
     assert "previous keepsail version" in repo.cli("change", "start", "other").output
     assert "previous keepsail version" in repo.cli("done", "working").output
-    # The gate reads the trusted policy on the path of the evidence it verifies:
-    # v3 under a v2 base, the flat attestation under a v1 base.
-    folder = repo.harness / ("attestations/v3" if version == "v2" else "attestations")
+    # The gate reads the trusted policy before it verifies any record.
+    folder = repo.harness / "attestations/v4"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "signed.jsonl").write_text("{}\n", encoding="utf-8")
     repo.commit("any delivery")

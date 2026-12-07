@@ -274,8 +274,8 @@ class Workspace:
 
 def test_review_conclusion_is_stored_once_with_exact_preceding_reference(workspace):
     from keepsail.core.approval import ApprovalError, resolve_review_reference
+    from keepsail.core.attestation_replay import _review_reference_blockers
     from keepsail.core.events import parse_event_line
-    from keepsail.engineering.attestation import _review_reference_blockers
 
     log_text = change_events_path(workspace.root, workspace.change).read_text(encoding="utf-8")
     events = [parse_event_line(line) for line in log_text.splitlines()]

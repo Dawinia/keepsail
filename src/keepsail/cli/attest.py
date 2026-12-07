@@ -1,13 +1,14 @@
 """`keepsail attest` — Layer-2 CI merge gate (HG-DF item C).
 
-`attest write <slug>` snapshots a change's committed attestation
-(`.harness/attestations/<slug>.jsonl`); `attest verify --base --head` is the CI
-gate that fails when any changed file lacks a complete, ordered, scope-covering
-attestation. The `git` boundary lives here (patchable in tests), mirroring how
-`cli/pr.py` keeps the `gh` boundary at the CLI import site.
+`attest write <slug>` writes a completed change's delivery record
+(`.harness/attestations/v4/<slug>.jsonl`, `attestation/v4`); `attest verify
+--base --head` is the CI gate that fails when any changed file lacks a newly
+added record of a complete delivery meeting the trusted base's obligations.
+The `git` boundary lives here (patchable in tests), mirroring how `cli/pr.py`
+keeps the `gh` boundary at the CLI import site.
 
 Exit codes:
-- `attest write`: 0 ok / 1 no events for the slug / 3 no `.harness/`.
+- `attest write`: 0 ok / 1 the delivery cannot be recorded (named) / 3 no `.harness/`.
 - `attest verify`: 0 pass / 2 blocker(s) (EXIT_VALIDATION) / 3 no `.harness/` /
   4 git failure (EXIT_EXTERNAL_TOOL, FAIL-CLOSED — never a vacuous pass).
 """
@@ -28,10 +29,8 @@ from keepsail.core.paths import (
     change_events_path,
     find_harness_root,
 )
+from keepsail.core.scope_match import GitScopeError
 from keepsail.engineering.attestation import (
-    ATTESTATIONS_DIRNAME,
-    gate_bypass_for_attestation,
-    independence_for_attestation,
     parse_name_status,
     verify_attestations,
     write_attestation,
@@ -96,12 +95,6 @@ def attest_group() -> None:
 
 @attest_group.command("write")
 @click.argument("slug")
-@click.option("--format", "output_format",
-              type=click.Choice(["v2", "v3"]),
-              default=None,
-              help=("Output version; an activated delivery policy selects v3 by default. "
-                    "Otherwise the knowledge policy selects v2 or v1. Explicit formats never "
-                    "fall back."))
 @click.option(
     "--disclose-gate-bypass",
     "disclose_reason",
@@ -110,9 +103,8 @@ def attest_group() -> None:
     "(clears the merge-gate blocker).",
 )
 @click.pass_context
-def attest_write(ctx: click.Context, slug: str, disclose_reason: str | None,
-                 output_format: str | None) -> None:
-    """Snapshot the per-change event slice to .harness/attestations/<slug>.jsonl."""
+def attest_write(ctx: click.Context, slug: str, disclose_reason: str | None) -> None:
+    """Write the delivery record .harness/attestations/v4/<slug>.jsonl (attestation/v4)."""
     try:
         root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
     except HarnessNotInitialized as e:
@@ -128,8 +120,8 @@ def attest_write(ctx: click.Context, slug: str, disclose_reason: str | None,
         from keepsail.core.ulid import new_event_id
         from keepsail.core.writer import EventWriter
 
-        # Informational event: emit with skip_validation and do NOT refresh derived
-        # state (mirrors `_record_bypass` discipline — must not mutate the FSM).
+        # Informational event through the strict writer (it changes no lifecycle
+        # state); derived state is not refreshed here.
         ev = Event(
             event_id=new_event_id(),
             type="gate_bypass_disclosed",
@@ -139,18 +131,18 @@ def attest_write(ctx: click.Context, slug: str, disclose_reason: str | None,
             framework="plain",
             payload={"reason": disclose_reason},
         )
-        EventWriter(change_events_path(root, ev.change_id)).emit(ev, skip_validation=True)
+        EventWriter(change_events_path(root, ev.change_id)).emit(ev)
     try:
-        out = write_attestation(change_events_path(root, slug), root / ATTESTATIONS_DIRNAME, slug,
-                                format_version=output_format)
-    except ValueError as e:
+        out = write_attestation(root, slug)
+    except (ValueError, GitScopeError, OSError) as e:
         click.echo(
             format_error(
                 subcommand="attest write",
                 message=str(e),
                 hint=(
-                    "Run the lifecycle for this change first - events.jsonl must "
-                    "contain its events before an attestation can be written."
+                    "Complete the lifecycle first (plan approval, done, code review or the "
+                    "no-review decision, and passing check conclusions for the frozen code): "
+                    f"see `keepsail status {slug}`."
                 ),
             ),
             err=True,
@@ -197,12 +189,12 @@ def _git_name_status(base: str, head: str, cwd: Path) -> str:
 @attest_group.command("verify")
 @click.option("--base", required=True, help="Base ref/SHA (e.g. PR base.sha).")
 @click.option("--head", required=True, help="Head ref/SHA (e.g. PR head.sha).")
-@click.option("--repository-id", help="Trusted host repository identity for v3 evidence.")
-@click.option("--target-ref", help="Trusted host's full target branch ref for v3 evidence.")
+@click.option("--repository-id", help="Trusted host repository identity, reported as given.")
+@click.option("--target-ref", help="Trusted host's full target branch ref, reported as given.")
 @click.pass_context
 def attest_verify(ctx: click.Context, base: str, head: str, repository_id: str | None,
                   target_ref: str | None) -> None:
-    """Fail if any changed file lacks a complete, ordered, scope-covering attestation."""
+    """Fail if any changed file lacks a verified attestation/v4 delivery record."""
     try:
         root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
     except HarnessNotInitialized as e:
@@ -228,12 +220,8 @@ def attest_verify(ctx: click.Context, base: str, head: str, repository_id: str |
     verdict = verify_attestations(root, entries, base=base, head=head,
                                   repository_id=repository_id, target_ref=target_ref)
     # HG-12 cut 1: disclose review independence for each validated (newly-ADDED,
-    # scope-covering) attestation. Disclosure only — never changes pass/fail.
-    disclosures = {
-        slug: (verdict.independence[slug] if slug in verdict.independence else
-               independence_for_attestation(root / verdict.attestation_paths[slug]))
-        for slug in verdict.attestations
-    }
+    # covering) attestation. Disclosure only — never changes pass/fail.
+    disclosures = {slug: verdict.independence[slug] for slug in verdict.attestations}
     # One item per (attestation, role). `role` is carried explicitly rather than left
     # implicit in position: the list used to be code-review-only, so a reader who
     # remembers that shape must be able to see which role a row speaks for.
@@ -294,11 +282,15 @@ def attest_verify(ctx: click.Context, base: str, head: str, repository_id: str |
                 checks = ", ".join(f"{item['source']}/{item['id']}"
                                    for item in decision["required_checks"]) or "none"
                 click.echo(f"delivery policy [{slug}]: base={decision['trusted_base']} "
-                           f"policy={decision['policy_digest']}")
+                           f"policy={decision['policy_version'] or 'none'} "
+                           f"{decision['policy_digest'] or ''}".rstrip())
                 click.echo(f"  code review required: {decision['code_review_required']} "
                            f"({decision['reason']}); required checks: {checks} "
                            f"({decision['builtin_checks_version']})")
                 click.echo(f"  required project checks: {decision['required_project_checks']}")
+                for workflow in decision["candidate_workflows"]:
+                    click.echo(f"  ci checks ran under the candidate's {workflow} "
+                               "(accepted by the owner's policy acceptance)")
             # Iterates slugs rather than the flattened `independence` list, which now
             # carries two rows per attestation: driving the hold line off that list
             # would print it once per role.
@@ -319,8 +311,7 @@ def attest_verify(ctx: click.Context, base: str, head: str, repository_id: str |
                         "for a human funding decision (distinct rounds, not retries)"
                     )
             for slug in verdict.attestations:
-                gb = (verdict.gate_bypasses[slug] if slug in verdict.gate_bypasses else
-                      gate_bypass_for_attestation(root / verdict.attestation_paths[slug]))
+                gb = verdict.gate_bypasses[slug]
                 if gb["bypassed"]:
                     click.echo(
                         f"gate bypass: {gb['bypassed']} bypass(es), "
@@ -336,7 +327,7 @@ def attest_verify(ctx: click.Context, base: str, head: str, repository_id: str |
                     subcommand="attest verify",
                     message=f"{len(verdict.blockers)} blocker(s):\n  - "
                     + "\n  - ".join(verdict.blockers),
-                    hint="Each changed file must be in a complete lifecycle attestation's scope.",
+                    hint="Each changed file must be covered by a verified attestation/v4 record.",
                 ),
                 err=True,
             )

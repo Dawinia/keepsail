@@ -17,16 +17,17 @@ from click.testing import CliRunner
 import keepsail.sensors.verification_runner as verification_runner
 from keepsail.cli import main
 from keepsail.core.approval import (
-    ApprovalError,
+    canonical_json,
+    digest_record,
     evidence_digest,
     make_code_subject,
     recognition_policy_digest,
 )
+from keepsail.core.attestation_v4 import parse_v4_line
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.events import Actor, Event
 from keepsail.core.paths import change_events_path
 from keepsail.core.post_emit import refresh_state_after_emit
-from keepsail.core.reducer import derive_state
 from keepsail.core.ulid import new_event_id
 from keepsail.core.writer import EmitPreconditionError, EventWriter
 from keepsail.sensors import Activity, WorkspaceContext
@@ -256,36 +257,53 @@ def test_added_fixture_completes_real_verification_under_same_approval(
     assert "verification_failed" in types and "verification_passed" in types
 
     # Final CI coverage must use the assessed fixture, not the initial plan path.
-    invalid_v3 = cli("attest", "write", "c", "--format", "v3")
-    assert invalid_v3.exit_code != 0, invalid_v3.output
-    assert "v3 under a v1 policy requires" in invalid_v3.output
-    assert cli("attest", "write", "c").exit_code == 0
-    attestation = root / ".harness/attestations/c.jsonl"
-    original_attestation = attestation.read_text(encoding="utf-8")
-    _git(root, "add", ".harness/attestations/c.jsonl")
+    written = cli("attest", "write", "c")
+    assert written.exit_code == 0, written.output
+    attestation = root / ".harness/attestations/v4/c.jsonl"
+    original_attestation = attestation.read_bytes()
+    _git(root, "add", ".harness/attestations/v4/c.jsonl")
     _git(root, "commit", "-qm", "retain complete lifecycle attestation")
     verified = cli("attest", "verify", "--base", "main", "--head", "HEAD")
     assert verified.exit_code == 0, verified.output
     assert "external evidence" in verified.output
     assert "self-signed" not in verified.output
-    assert derive_state(attestation)["c"].current_code_subject == state.current_code_subject
+    retained = parse_v4_line(original_attestation)
+    assert retained["lifecycle"]["code_subject"] == state.current_code_subject
 
     for defect, expected in (
         ("omitted", "implementation coverage omits"),
         ("unrelated", "implementation coverage omits"),
-        ("approval", "requires an effective plan approval"),
-        ("conclusion-missing", "no check conclusions recorded"),
+        ("approval", "approval must be an object"),
+        ("conclusion-missing", "required check user/fixture"),
         ("conclusion-failed", "required check user/fixture did not pass"),
         ("conclusion-evidence", "retained evidence digest does not match"),
         ("code", "code subject does not match"),
         ("missing-evidence", "code review evidence is not retained"),
-        ("malformed-evidence", "not backed by recognized code evidence"),
-        ("unrecognized-evidence", "not backed by recognized code evidence"),
+        ("malformed-evidence", "review evidence must retain original evidence"),
+        ("unrecognized-evidence", "code recognition invalid"),
         ("wrong-subject-evidence", "not backed by recognized code evidence"),
-        ("wrong-policy-evidence", "code evidence is bound to another recognition policy"),
+        ("wrong-policy-evidence", "code recognition invalid"),
     ):
         # Corrupt only the isolated retained fixture; the real writer stays strict.
-        records = [json.loads(line) for line in original_attestation.splitlines()]
+        envelope = parse_v4_line(original_attestation)
+        snapshot = envelope["lifecycle"]
+        records = snapshot["lifecycle"]
+        if defect == "approval":
+            snapshot["approval"] = None
+        elif defect == "code":
+            subject = snapshot["code_subject"]
+            subject["manifest"] = []
+            subject["subject_id"] = "code:" + evidence_digest(
+                {k: v for k, v in subject.items() if k not in {"head", "subject_id"}})
+        elif defect.startswith("conclusion-"):
+            conclusions = envelope["check_conclusions"]
+            if defect == "conclusion-missing":
+                conclusions["records"] = []
+            for row in conclusions["records"]:
+                if defect == "conclusion-failed":
+                    row["status"] = "fail"
+                else:
+                    row["evidence"]["result"]["duration_ms"] += 1
         for record in records:
             payload = record["payload"]
             if record["type"] == "review_evidence_imported":
@@ -301,51 +319,23 @@ def test_added_fixture_completes_real_verification_under_same_approval(
                         evidence["subject_id"] = "code:stale"
                     elif defect == "wrong-policy-evidence":
                         evidence["provenance"]["policy_digest"] = "another-policy"
+                    if defect != "malformed-evidence":
+                        # Re-bind the retained copy so the gate judges the evidence itself.
+                        payload["evidence_digest"] = evidence_digest(evidence)
+                        payload["subject_id"] = evidence["subject_id"]
+                        for review in records:
+                            if (review["type"] == "code_review_passed"
+                                    and defect != "missing-evidence"):
+                                review["payload"]["evidence_digest"] = digest_record(evidence)
             if defect in {"omitted", "unrelated"} and record["type"] == "implementation_recorded":
                 payload["coverage"] = [] if defect == "omitted" else [{"path": "unrelated.txt"}]
-            elif defect == "approval" and record["type"] == "plan_approved":
-                payload.pop("approval", None)
-            elif (defect.startswith("conclusion-") and record["type"].startswith("verification_")
-                  and "check_conclusions" in payload):
-                if defect == "conclusion-missing":
-                    payload.pop("check_conclusions")
-                else:
-                    for row in payload["check_conclusions"]["records"]:
-                        if defect == "conclusion-failed":
-                            row["status"] = "fail"
-                        else:
-                            row["evidence"]["result"]["duration_ms"] += 1
-            elif defect == "code" and record["type"] in {
-                "implementation_complete", "code_review_passed"
-            }:
-                subject = payload.get("code_subject")
-                if subject:
-                    subject["manifest"] = []
-                    subject["subject_id"] = "code:" + evidence_digest(
-                        {k: v for k, v in subject.items() if k not in {"head", "subject_id"}}
-                    )
-        attestation.write_text("\n".join(json.dumps(row) for row in records) + "\n",
-                               encoding="utf-8")
+        snapshot["digest"] = digest_record({k: v for k, v in snapshot.items() if k != "digest"})
+        envelope["digest"] = digest_record({k: v for k, v in envelope.items() if k != "digest"})
+        attestation.write_bytes((canonical_json(envelope) + "\n").encode())
+        _git(root, "commit", "-qam", f"retain a {defect} defect")
         rejected = cli("attest", "verify", "--base", "main", "--head", "HEAD")
         assert rejected.exit_code != 0 and expected in rejected.output, rejected.output
-    attestation.write_text(original_attestation, encoding="utf-8")
-
-    # Re-export a completed lifecycle whose verification predates check conclusions.
-    # Keep the repository's native event history unchanged.
-    from keepsail.engineering.attestation import write_attestation
-
-    history = root / ".harness/legacy-resign-fixture.jsonl"
-    old_rows = [json.loads(line) for line in change_events_path(root, "c").read_text(
-        encoding="utf-8").splitlines()]
-    for row in old_rows:
-        if row["type"].startswith("verification_"):
-            row["payload"].pop("check_conclusions", None)
-    history.write_text("".join(json.dumps(row) + "\n" for row in old_rows), encoding="utf-8")
-    assert derive_state(history)["c"].current_state == "READY_TO_MERGE"
-    # The writer refuses it; the gate refusal of a retained one is the
-    # "conclusion-missing" defect above.
-    with pytest.raises(ApprovalError, match="no check conclusions recorded"):
-        write_attestation(history, root / ".harness/resign-fixture", "c", format_version="v1")
+        _git(root, "reset", "-q", "--hard", "HEAD~1")
 
 
 def test_external_failure_and_empty_output_emit_no_core_review_events(tmp_path: Path) -> None:
@@ -556,7 +546,6 @@ def test_plan_redeclare_withdraws_previous_authority(tmp_path: Path) -> None:
     assert state.legacy_plan_approval is None
     assert state.pending_revision is None
     assert state.current_code_subject is None
-    assert state.current_verification is None
 
     blocked = CliRunner().invoke(main, ["--workspace", str(root), "implementation", "start", "c"])
     assert blocked.exit_code != 0
@@ -884,6 +873,7 @@ def test_a17_candidate_import_path_cannot_replace_trusted_verifier(tmp_path: Pat
         text=True,
     )
     assert legacy_result.returncode != 0
-    assert "active review recognition requires an effective plan approval" in (
+    # An event-file attestation is the retired format: the gate refuses it outright.
+    assert "old-format attestation .harness/attestations/legacy.jsonl" in (
         legacy_result.stdout + legacy_result.stderr
     )

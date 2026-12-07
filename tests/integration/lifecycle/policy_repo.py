@@ -202,12 +202,12 @@ class PolicyRepo:
                 data=self.evidence(change, "code", subject, process, policy))
 
     def attest(self, change: str) -> dict[str, Any]:
-        from keepsail.core.attestation_v3 import parse_v3_line
+        from keepsail.core.attestation_v4 import parse_v4_line
 
         self.ok("verify", change)  # the gate needs check conclusions for the delivered content
         self.ok("attest", "write", change)
-        path = self.harness / f"attestations/v3/{change}.jsonl"
-        record = parse_v3_line(path.read_bytes())
+        path = self.harness / f"attestations/v4/{change}.jsonl"
+        record = parse_v4_line(path.read_bytes())
         git(self.root, "add", path.relative_to(self.root).as_posix())
         git(self.root, "commit", "-qm", f"retain {change} evidence")
         return record

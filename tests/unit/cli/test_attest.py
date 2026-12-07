@@ -47,35 +47,33 @@ def test_external_disclosure_names_provenance_without_claiming_independence():
     assert line.isascii()
 
 
-def test_attest_write_help_explains_policy_dependent_default():
+def test_attest_write_help_names_the_one_format():
     result = CliRunner().invoke(main, ["attest", "write", "--help"])
     text = " ".join(result.output.split())
     assert result.exit_code == 0
-    assert "activated delivery policy selects v3 by default" in text
-    assert "knowledge policy selects v2 or v1" in text
-    assert "Explicit formats never fall back" in text
+    assert "attestation/v4" in text
+    assert "--format" not in text
 
 
 # --------------------------------------------------------------------------- #
 # attest write (Task 6)
 # --------------------------------------------------------------------------- #
-def test_attest_write_creates_file(tmp_path):
-    _init(tmp_path)
-    r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "attest", "write", "s"])
-    assert r.exit_code == 0, r.output
-    assert (tmp_path / ".harness" / "attestations" / "s.jsonl").exists()
-
-
-@pytest.mark.parametrize("output_format", ["v2"])
-def test_explicit_format_without_policy_fails_before_writing(tmp_path, output_format):
+def test_attest_write_refuses_an_incomplete_change_before_writing(tmp_path):
     _init(tmp_path)
     before = all_bytes(tmp_path)
-    result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "attest", "write",
-                                      "s", "--format", output_format])
-    assert result.exit_code == 1
-    assert "requires an activated knowledge policy" in result.output
+    r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "attest", "write", "s"])
+    assert r.exit_code == 1
+    assert "READY_TO_MERGE" in r.output
     assert all_bytes(tmp_path) == before
     assert not (tmp_path / ".harness/attestations").exists()
+
+
+@pytest.mark.parametrize("output_format", ["v1", "v2", "v3"])
+def test_older_output_formats_are_gone(tmp_path, output_format):
+    _init(tmp_path)
+    result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "attest", "write",
+                                      "s", "--format", output_format])
+    assert result.exit_code == 2 and "--format" in result.output
 
 
 def test_attest_write_no_events_for_slug_errors(tmp_path):
@@ -158,38 +156,61 @@ import json  # noqa: E402
 from keepsail.core.clock import utc_now_iso  # noqa: E402
 from keepsail.core.events import Actor, Event  # noqa: E402
 from keepsail.core.ulid import new_event_id  # noqa: E402
-from keepsail.core.writer import EventWriter  # noqa: E402
 
-_DIFF = "A\t.harness/attestations/feat-x.jsonl\nM\tsrc/x.py\n"
+_DIFF = "A\t.harness/attestations/v4/feat-x.jsonl\nM\tsrc/x.py\n"
 
-
-def _emit_id(w: EventWriter, etype: str, slug: str, ident: str, payload=None) -> None:
-    w.emit(Event(
-        event_id=new_event_id(), type=etype, change_id=slug, timestamp=utc_now_iso(),
-        actor=Actor(type="human", identifier=ident), framework="plain",
-        payload=payload or {}))
+# The gate's verdict for a validated record carries the disclosure derived from its
+# lifecycle events (`derive_independence` / `gate_bypass_disclosure`); these CLI tests
+# stand the verdict in for the gate (the gate itself: test_attestation_v4_gate.py).
+_LIFECYCLES: dict[str, list[Event]] = {}
 
 
-def _attestation(root: Path, slug: str, author: str, reviewer: str, *, junk=False) -> None:
-    d = root / ".harness" / "attestations"
-    d.mkdir(parents=True, exist_ok=True)
-    path = d / f"{slug}.jsonl"
-    w = EventWriter(path)
-    _emit_id(w, "intent_declared", slug, author)
-    _emit_id(w, "plan_ready", slug, "cli", {"scope": {"files": ["src/x.py"]}})
-    _emit_id(w, "plan_approved", slug, "cli")
-    _emit_id(w, "implementation_started", slug, "cli")
-    _emit_id(w, "verification_passed", slug, "cli")
-    _emit_id(w, "implementation_complete", slug, "cli")
-    _emit_id(w, "code_review_passed", slug, reviewer)
-    if junk:  # tolerated-malformed line appended after a valid lifecycle
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write("{ this is not valid json\n")
+def _event(etype: str, slug: str, ident: str, payload=None) -> Event:
+    return Event(event_id=new_event_id(), type=etype, change_id=slug, timestamp=utc_now_iso(),
+                 actor=Actor(type="human", identifier=ident), framework="plain",
+                 payload=payload or {})
+
+
+def _attestation(root: Path, slug: str, author: str, reviewer: str) -> None:
+    del root
+    _LIFECYCLES[slug] = [
+        _event("intent_declared", slug, author),
+        _event("plan_approved", slug, "cli"),
+        _event("implementation_complete", slug, "cli"),
+        _event("code_review_passed", slug, reviewer),
+    ]
+
+
+def _fake_gate(root, entries, *, base, head, repository_id=None, target_ref=None):
+    from keepsail.core.attestation_replay import derive_independence, gate_bypass_disclosure
+    from keepsail.engineering.attestation import AttestationVerdict
+
+    subjects = {p for e in entries for p in e.paths if not p.startswith(".harness/")}
+    slugs = [p.rsplit("/", 1)[1][:-len(".jsonl")] for e in entries for p in e.paths
+             if p.startswith(".harness/attestations/v4/") and p.rsplit("/", 1)[1][:-6]
+             in _LIFECYCLES]
+    covered = {"src/x.py"} if slugs else set()
+    blockers = [f"changed file not covered by any complete lifecycle: {f}"
+                for f in sorted(subjects - covered)]
+    return AttestationVerdict(
+        ok=not blockers, blockers=blockers, subjects=sorted(subjects),
+        covered=sorted(covered), attestations=slugs,
+        attestation_paths={s: f".harness/attestations/v4/{s}.jsonl" for s in slugs},
+        independence={s: derive_independence(_LIFECYCLES[s]) for s in slugs},
+        gate_bypasses={s: gate_bypass_disclosure(_LIFECYCLES[s]) for s in slugs})
+
+
+@pytest.fixture(autouse=True)
+def _reset_lifecycles():
+    _LIFECYCLES.clear()
+    yield
+    _LIFECYCLES.clear()
 
 
 def _verify(tmp_path, monkeypatch, diff: str, *, json_mode: bool = False):
     _init(tmp_path)
     monkeypatch.setattr(attest_mod, "_git_name_status", lambda b, h, c: diff)
+    monkeypatch.setattr(attest_mod, "verify_attestations", _fake_gate)
     args = ["--workspace", str(tmp_path)]
     if json_mode:
         args.append("--json")
@@ -226,14 +247,6 @@ def test_verify_json_has_independence_and_stays_one_line(tmp_path, monkeypatch):
     assert payload["data"]["independence"][0]["classification"] == "independent"
 
 
-def test_verify_tolerated_malformed_line_still_discloses(tmp_path, monkeypatch):
-    _attestation(tmp_path, "feat-x", "alice@x", "bob@x", junk=True)
-    r = _verify(tmp_path, monkeypatch, _DIFF)
-    assert "code review independence:" in r.output
-    assert "plan review independence:" in r.output
-    assert r.exit_code == 0  # no crash out of the non-failing path
-
-
 def test_verify_fail_still_discloses_validated_attestation(tmp_path, monkeypatch):
     # feat-x covers src/x.py; src/y.py is an uncovered subject → overall FAIL,
     # but the validated attestation still gets its disclosure line.
@@ -247,6 +260,7 @@ def test_verify_quiet_suppresses_disclosure(tmp_path, monkeypatch):
     _attestation(tmp_path, "feat-x", "alice@x", "bob@x")
     _init(tmp_path)
     monkeypatch.setattr(attest_mod, "_git_name_status", lambda b, h, c: _DIFF)
+    monkeypatch.setattr(attest_mod, "verify_attestations", _fake_gate)
     r = CliRunner().invoke(main, [
         "--workspace", str(tmp_path), "--quiet",
         "attest", "verify", "--base", "main", "--head", "HEAD"])
@@ -255,59 +269,17 @@ def test_verify_quiet_suppresses_disclosure(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# Part C.3: gate-bypass disclosure (merge blocker + write-side clear)
+# Part C.3: gate-bypass disclosure line (the blocker: test_attestation_v4_gate.py)
 # --------------------------------------------------------------------------- #
-from keepsail.core.paths import change_events_path  # noqa: E402
-
-
-def _seed_lifecycle(root: Path, slug: str, author: str, reviewer: str) -> EventWriter:
-    """Emit a full READY_TO_MERGE lifecycle for *slug* into the Change's own log."""
-    _inactive_git_base(root)
-    (root / ".harness").mkdir(parents=True, exist_ok=True)
-    w = EventWriter(change_events_path(root, slug))
-    _emit_id(w, "intent_declared", slug, author)
-    _emit_id(w, "plan_ready", slug, "cli", {"scope": {"files": ["src/x.py"]}})
-    _emit_id(w, "plan_approved", slug, "cli")
-    _emit_id(w, "implementation_started", slug, "cli")
-    _emit_id(w, "verification_passed", slug, "cli")
-    _emit_id(w, "implementation_complete", slug, "cli")
-    _emit_id(w, "code_review_passed", slug, reviewer)
-    return w
-
-
-def test_attest_write_disclose_gate_bypass_clears_blocker(tmp_path, monkeypatch):
-    slug = "feat-x"
-    w = _seed_lifecycle(tmp_path, slug, "alice@x", "bob@x")
-    # Inject an undisclosed gate bypass (same emit discipline as _record_bypass).
-    _emit_id(w, "gate_bypassed", slug, "gate", {"tool": "Edit", "file": "src/x.py"})
-
-    monkeypatch.setattr(attest_mod, "_git_name_status", lambda b, h, c: _DIFF)
-
-    # Plain write -> verify: the undisclosed bypass BLOCKS the merge gate.
-    r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "attest", "write", slug])
+def test_verify_prints_the_disclosed_bypass_reason(tmp_path, monkeypatch):
+    _attestation(tmp_path, "feat-x", "alice@x", "bob@x")
+    _LIFECYCLES["feat-x"] += [
+        _event("gate_bypassed", "feat-x", "gate", {"tool": "Edit", "file": "src/x.py"}),
+        _event("gate_bypass_disclosed", "feat-x", "alice@x", {"reason": "daemon was wedged"}),
+    ]
+    r = _verify(tmp_path, monkeypatch, _DIFF)
     assert r.exit_code == 0, r.output
-    r = CliRunner().invoke(
-        main,
-        ["--workspace", str(tmp_path), "attest", "verify", "--base", "main", "--head", "HEAD"],
-    )
-    assert r.exit_code == 2, r.output
-    assert "without disclosure" in r.output
-
-    # Disclose -> re-write -> verify: blocker cleared and the reason surfaced.
-    r = CliRunner().invoke(
-        main,
-        [
-            "--workspace", str(tmp_path), "attest", "write", slug,
-            "--disclose-gate-bypass", "daemon was wedged",
-        ],
-    )
-    assert r.exit_code == 0, r.output
-    r = CliRunner().invoke(
-        main,
-        ["--workspace", str(tmp_path), "attest", "verify", "--base", "main", "--head", "HEAD"],
-    )
-    assert r.exit_code == 0, r.output
-    assert "daemon was wedged" in r.output
+    assert "gate bypass: 1 bypass(es), 1 disclosure(s) - daemon was wedged" in r.output
 
 
 def test_independence_line_override_skip():
@@ -334,17 +306,12 @@ def test_independence_line_names_its_role():
 # --------------------------------------------------------------------------- #
 # GitHub #96: the round-budget count reaches the merge disclosure
 # --------------------------------------------------------------------------- #
-def _budget_hold(w: EventWriter, slug: str, *, reviewer: str, attempted: int) -> None:
-    _emit_id(w, "review_budget_exceeded", slug, "review-protocol",
-             {"reviewer": reviewer, "attempted_round": attempted})
-
-
 def _attestation_with_holds(root: Path, slug: str, holds: list[tuple[str, int]]) -> None:
     """A complete lifecycle whose review was held by the budget `len(holds)` times."""
     _attestation(root, slug, "alice@x", "bob@x")
-    w = EventWriter(root / ".harness" / "attestations" / f"{slug}.jsonl")
     for reviewer, attempted in holds:
-        _budget_hold(w, slug, reviewer=reviewer, attempted=attempted)
+        _LIFECYCLES[slug].append(_event("review_budget_exceeded", slug, "review-protocol",
+                                        {"reviewer": reviewer, "attempted_round": attempted}))
 
 
 def test_verify_prints_round_budget_holds(tmp_path, monkeypatch):
@@ -404,8 +371,8 @@ def test_verify_attributes_each_hold_to_its_own_attestation(tmp_path, monkeypatc
     _attestation_with_holds(tmp_path, "feat-x", [("plan-reviewer", 7)])
     _attestation_with_holds(tmp_path, "feat-y", [("code-reviewer", 5), ("code-reviewer", 6)])
     diff = (
-        "A\t.harness/attestations/feat-x.jsonl\n"
-        "A\t.harness/attestations/feat-y.jsonl\n"
+        "A\t.harness/attestations/v4/feat-x.jsonl\n"
+        "A\t.harness/attestations/v4/feat-y.jsonl\n"
         "M\tsrc/x.py\n"
     )
     r = _verify(tmp_path, monkeypatch, diff)

@@ -59,6 +59,7 @@ from keepsail.core.check_conclusions import (
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import find_mixed_policy_ordering_violations
 from keepsail.core.events import Actor, Event
+from keepsail.core.git_diff import canonical_path
 from keepsail.core.git_objects import regular_blob_text
 from keepsail.core.paths import (
     change_events_path,
@@ -69,7 +70,6 @@ from keepsail.core.reducer import derive_state
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.scope_match import GitScopeError, resolve_commit
 from keepsail.core.shell_runner import run_command, scrubbed_environ
-from keepsail.engineering.attestation import canonical_path
 from keepsail.engineering.verification_config import (
     CheckSpec,
     Command,

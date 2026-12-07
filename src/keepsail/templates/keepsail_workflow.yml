@@ -86,8 +86,8 @@ jobs:
         run: keepsail verify "$HEAD_REF"
 
   # Layer-2 merge gate (HG-DF C): re-derive from the PR diff + committed
-  # attestations (.harness/attestations/<slug>.jsonl) whether every changed file
-  # went through a complete, correctly-ordered lifecycle whose scope covers it.
+  # attestation/v4 records (.harness/attestations/v4/<slug>.jsonl) whether every
+  # changed file went through a complete lifecycle whose coverage includes it.
   # Pure git + committed evidence — no daemon, no events.jsonl, agent-agnostic
   # (catches edits that bypassed any agent's edit-time hook). fetch-depth: 0 is
   # required so the base...head merge-base is reachable. BASE/HEAD SHAs are
@@ -149,7 +149,7 @@ jobs:
               assert mode in (b"100644", b"100755") and kind == b"blob", "nonregular attestation"
               assert path.parts[:2] == (".harness", "attestations")
               assert len(path.parts) == 3 or (
-                  len(path.parts) == 4 and path.parts[2] in ("v2", "v3")
+                  len(path.parts) == 4 and path.parts[2] in ("v2", "v3", "v4")
               ), "unsupported attestation location"
               assert path.suffix == ".jsonl" and ".." not in path.parts
               destination = root.joinpath(*path.parts)
