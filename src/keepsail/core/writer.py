@@ -86,7 +86,7 @@ def _sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-# @knowledge:d-events-append-only
+# @knowledge:d-events-per-change-append-only
 class EventWriter:
     """Append-only writer to events.jsonl.
 

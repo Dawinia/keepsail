@@ -1,8 +1,9 @@
 ---
 id: p-reuse-settled-results
-status: ratified
+status: superseded
 ratified_by: keepsail-product-owner
 ratified_at: '2026-12-04T09:30:27.277298Z'
+superseded_by: p-reuse-settled-results-v2
 ratified_text_hash: sha256:d4abcae73ac044998b464d5c568afae177c739403345dc01e9bdb91b46c9aabe
 authority: constraint
 applies_to:
@@ -14,22 +15,18 @@ source:
   re-verifies historical checkpoints)'
 - docs/plans/2026-12-04-first-knowledge-recognition.md (owner decisions of 2026-12-04)
 recognition:
-  decision: ratify
+  decision: supersede
   by: keepsail-product-owner
   process: keepsail-owner-knowledge
-  at: '2026-12-04T09:30:27.277298Z'
-  change_id: 2026-12-04-first-knowledge-recognition
-  fields_digest: sha256:575df2566360a4455c199b4925e814bcdc95559eb037e6e03e6d5f2a17642bfe
+  at: '2026-12-07T07:09:58.603321Z'
+  change_id: 2026-12-06-delivery-cost-from-axioms
+  fields_digest: sha256:f631e5c73464aeae3b51b1e4fede9f1d62ee896aa80044999c8e71d736f72023
   human_authorization:
     by: keepsail-product-owner
-    at: '2026-12-04T09:30:27.277298Z'
-    statement: interactive confirmation 'recognize 8' of ratify for d-dangling-check
-      (text_hash), d-events-append-only (text_hash), d-keepsail-core-is-base (no field
-      change), d-keepsail-pitfall-is-proposed-decision (text_hash), p-owner-env-not-adversary
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), p-design-for-open-source-users
+    at: '2026-12-07T07:09:58.603321Z'
+    statement: interactive confirmation 'recognize 2' of supersede for p-reuse-settled-results-v2
       (applies_to, authority, status, superseded_by, supersedes, text_hash), p-reuse-settled-results
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), p-delete-axiom-violations
-      (applies_to, authority, status, superseded_by, supersedes, text_hash)
+      (status, superseded_by)
 ---
 Remember a settled result; do not recompute it.
 
