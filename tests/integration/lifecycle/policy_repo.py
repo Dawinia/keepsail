@@ -7,11 +7,13 @@ base" is built into its own virtual environment.
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import venv
 from copy import deepcopy
 from hashlib import sha256
@@ -85,8 +87,47 @@ def policy_digest(raw: dict[str, Any]) -> str:
     return str(raw["policy_digest"])
 
 
+_TEMPLATES: dict[str, tuple[PolicyRepo, str]] = {}
+_TEMPLATE_AREA: list[Path] = []
+
+
+def _template_area() -> Path:
+    if not _TEMPLATE_AREA:
+        area = Path(tempfile.mkdtemp(prefix="keepsail-policy-templates-"))
+        atexit.register(shutil.rmtree, area, ignore_errors=True)
+        _TEMPLATE_AREA.append(area)
+    return _TEMPLATE_AREA[0]
+
+
 class PolicyRepo:
     """A committed trusted base on ``main`` and a ``candidate`` working branch."""
+
+    @classmethod
+    def approved(cls, root: Path, policy: dict[str, Any], change: str,
+                 process: dict[str, str], *, risk_boundary: str | None = None,
+                 start: bool = True,
+                 **options: Any) -> tuple[PolicyRepo, str]:
+        """``PolicyRepo(root, policy, **options)`` followed by ``approve(...)``.
+
+        The approved prefix is built once per test process through the real CLI and
+        then copied, so heavy lifecycle tests do not rebuild it (plan C6.4).  Returns
+        the repository and the approved plan subject id.
+        """
+        key = json.dumps([policy, change, process, risk_boundary, start, options],
+                         sort_keys=True, default=str)
+        if key not in _TEMPLATES:
+            area = _template_area() / f"template-{len(_TEMPLATES)}"
+            template = cls(area, policy, **options)
+            subject = template.approve(change, process, policy,
+                                       risk_boundary=risk_boundary, start=start)
+            _TEMPLATES[key] = (template, subject)
+        template, subject = _TEMPLATES[key]
+        shutil.copytree(template.root, root)
+        repo = deepcopy(template)
+        repo.root = root
+        repo.harness = root / ".harness"
+        repo.runner = CliRunner()
+        return repo, subject
 
     def __init__(self, root: Path, policy: dict[str, Any] | None, *,
                  verification: dict[str, Any] = VERIFICATION, copy_source: bool = False,

@@ -52,7 +52,8 @@ def resolve_local_review_basis(
     if state is None:
         raise ApprovalError("review evidence requires an existing Change")
     evidence = validate_evidence(evidence, change_id=state.change_id)
-    base = resolve_contract_base(root)
+    # With expected_base this is the re-check before the import is written.
+    base = resolve_contract_base(root, fresh=expected_base is not None)
     if expected_base is not None and expected_base != base:
         raise ApprovalError("trusted recognition baseline changed during review import")
     approval = state.effective_approval

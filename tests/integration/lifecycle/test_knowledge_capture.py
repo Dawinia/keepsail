@@ -32,8 +32,8 @@ NONE = ("--none", "no product knowledge to keep")
 
 
 @pytest.fixture
-def w(tmp_path: Path) -> Workspace:
-    return Workspace(tmp_path)
+def w(knowledge_workspace) -> Workspace:
+    return knowledge_workspace
 
 
 def status(w: Workspace) -> dict:

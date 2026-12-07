@@ -1,10 +1,14 @@
 """Operation-scoped reuse of Git facts (no keepsail imports: low layer).
 
 A ``git_fact_scope`` covers one CLI or hook operation.  Facts are cached only
-under a scope, only when keyed by full object ids (or, for refs, by the exact
-bytes of the ref storage they were read from), and only after a successful Git
-call; the scope's end discards them and closes scoped resources (the
+under a scope, only when keyed by full object ids, and only after a successful
+Git call; the scope's end discards them and closes scoped resources (the
 persistent ``git cat-file --batch`` reader).
+
+Pins: a value the operation must see exactly once (the trusted base refs) is
+pinned for the whole scope with ``GitFactCache.pinned``.  Pins are kept apart
+from the LRU so they are never evicted; a pin is not an immutable fact, so a
+ref that moves during the operation is seen by the next operation.
 
 Object interpretation: an object id names fixed content only while Git does
 not replace objects.  The first cached lookup for a repository in a scope
@@ -16,7 +20,6 @@ guarantee (docs/limitations.md).
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import threading
@@ -57,6 +60,7 @@ class GitFactCache:
         self._bytes = 0
         self._resource: tuple[str, _Closable] | None = None
         self._stable: dict[str, bool] = {}
+        self._pins: dict[tuple[Any, ...], object] = {}
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -97,6 +101,18 @@ class GitFactCache:
             with self._lock:
                 self._stable[key] = known
         return known
+
+    def pinned(self, key: tuple[Any, ...], compute: Callable[[], _T]) -> _T:
+        """The value first computed for ``key`` in this scope (never evicted).
+
+        A failed computation is not pinned, so the next call asks again.
+        """
+        with self._lock:
+            if key in self._pins:
+                return cast(_T, self._pins[key])
+        value = compute()
+        with self._lock:
+            return cast(_T, self._pins.setdefault(key, value))
 
     def resource(self, key: str, factory: Callable[[], _T]) -> _T | None:
         """At most one scoped resource (the batch reader), for the first key requested."""
@@ -216,106 +232,3 @@ def object_interpretation_stable(root: Path) -> bool:
     except OSError:
         return False
     return True
-
-
-# --- Ref storage ----------------------------------------------------------------
-
-_REF_NAME = re.compile(r"refs/[A-Za-z0-9._/-]+\Z")
-_MAX_SYMREF_DEPTH = 5
-
-
-class RefSnapshot:
-    """The bytes a set of refs was read from, and the values those bytes encode."""
-
-    def __init__(self, digest: str, values: dict[str, tuple[str, str]]) -> None:
-        self.digest = digest
-        #: ref -> (object id, immediate symbolic target or "")
-        self.values = values
-
-
-def _valid_ref_name(name: str) -> bool:
-    return (_REF_NAME.fullmatch(name) is not None and ".." not in name
-            and not name.endswith((".lock", "/", ".")) and "//" not in name)
-
-
-def _parse_packed(data: bytes) -> dict[str, str] | None:
-    packed: dict[str, str] = {}
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-    for line in text.splitlines():
-        if not line or line.startswith("#") or line.startswith("^"):
-            continue
-        parts = line.split(" ")
-        if len(parts) != 2 or not is_object_id(parts[0]) or not parts[1].startswith("refs/"):
-            return None
-        packed[parts[1]] = parts[0]
-    return packed
-
-
-def ref_snapshot(root: Path, refs: tuple[str, ...]) -> RefSnapshot | None:
-    """Read ``refs`` from the files-backend storage without running Git.
-
-    Returns None whenever the values cannot be determined with certainty: an
-    unrecognized layout, a reftable repository, unparseable files, a dangling,
-    cyclic or too deep symbolic ref.  The digest covers every file consulted
-    (each loose ref along the symbolic chains, and ``packed-refs``).
-    """
-    common = git_common_dir(root)
-    if common is None or (common / "reftable").exists():
-        return None
-    try:
-        packed_path = common / "packed-refs"
-        packed_bytes = packed_path.read_bytes() if packed_path.exists() else None
-        packed = _parse_packed(packed_bytes) if packed_bytes is not None else {}
-        if packed is None:
-            return None
-        consulted: dict[str, bytes | None] = {}
-
-        def loose(name: str) -> bytes | None:
-            if name not in consulted:
-                path = common.joinpath(*name.split("/"))
-                consulted[name] = path.read_bytes() if path.is_file() else None
-            return consulted[name]
-
-        def resolve(name: str, depth: int) -> tuple[str, str] | None | bool:
-            # (oid, immediate target), None for an absent ref, False when unsure.
-            if depth > _MAX_SYMREF_DEPTH or not _valid_ref_name(name):
-                return False
-            data = loose(name)
-            if data is None:
-                oid = packed.get(name)
-                return (oid, "") if oid is not None else None
-            try:
-                text = data.decode("ascii")
-            except UnicodeDecodeError:
-                return False
-            if not text.endswith("\n") or text.count("\n") != 1:
-                return False
-            text = text[:-1]
-            if text.startswith("ref: "):
-                target = text[len("ref: "):]
-                final = resolve(target, depth + 1)
-                if not isinstance(final, tuple):
-                    return False  # dangling or unsure: let Git decide
-                return (final[0], target)
-            return (text, "") if is_object_id(text) else False
-
-        values: dict[str, tuple[str, str]] = {}
-        for ref in refs:
-            value = resolve(ref, 0)
-            if value is False:
-                return None
-            if isinstance(value, tuple):
-                values[ref] = value
-    except OSError:
-        return None
-    hasher = hashlib.sha256()
-    for name in sorted(consulted):
-        data = consulted[name]
-        hasher.update(name.encode("utf-8") + b"\0")
-        hasher.update(b"-" if data is None else b"+" + data)
-        hasher.update(b"\0")
-    hasher.update(b"packed\0" + (b"-" if packed_bytes is None else b"+" + packed_bytes))
-    return RefSnapshot(hasher.hexdigest(), values)

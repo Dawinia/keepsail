@@ -61,9 +61,8 @@ def last_conclusions(repo: PolicyRepo, change: str) -> dict[str, Any]:
 def delivered(tmp_path: Any, *, policy: dict[str, Any] | None = None) -> tuple[PolicyRepo, str]:
     policy = policy or v2_policy(plan=OWNER_PROCESS, code_review="off",
                                  verification=CI_VERIFICATION)
-    repo = PolicyRepo(tmp_path / "repo", policy, verification=CI_VERIFICATION,
-                      extra={WORKFLOW: "on: push\n"})
-    repo.approve("feature", OWNER_PROCESS, policy)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "feature", OWNER_PROCESS,
+                                  verification=CI_VERIFICATION, extra={WORKFLOW: "on: push\n"})
     (repo.root / "feature.txt").write_text("feature\n", encoding="utf-8")
     head = repo.commit("implement the feature")
     repo.record("feature", ["feature.txt"])
@@ -145,9 +144,9 @@ def test_verify_refuses_a_dirty_worktree(tmp_path):
 @pytest.mark.parametrize("accepted", [False, True])
 def test_a_changed_workflow_needs_the_owners_explicit_acceptance(tmp_path, monkeypatch, accepted):
     policy = v2_policy(plan=OWNER_PROCESS, code_review="off", verification=CI_VERIFICATION)
-    repo = PolicyRepo(tmp_path / "repo", policy, verification=CI_VERIFICATION,
-                      extra={WORKFLOW: "on: push\n"})
-    repo.approve("workflow", OWNER_PROCESS, policy, risk_boundary="Run tests on pull requests")
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "workflow", OWNER_PROCESS,
+                                  risk_boundary="Run tests on pull requests",
+                                  verification=CI_VERIFICATION, extra={WORKFLOW: "on: push\n"})
     (repo.root / WORKFLOW).write_text("on: [push, pull_request]\n", encoding="utf-8")
     head = repo.commit("change the CI workflow")
     repo.record("workflow", [WORKFLOW])
@@ -174,9 +173,9 @@ def test_a_changed_workflow_needs_the_owners_explicit_acceptance(tmp_path, monke
 
 def test_accepting_candidate_workflows_without_a_workflow_change_is_refused(tmp_path):
     policy = v2_policy(plan=OWNER_PROCESS, code_review="off", verification=CI_VERIFICATION)
-    repo = PolicyRepo(tmp_path / "repo", policy, verification=CI_VERIFICATION,
-                      extra={WORKFLOW: "on: push\n"})
-    repo.approve("checks", OWNER_PROCESS, policy, risk_boundary="Require code review")
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "checks", OWNER_PROCESS,
+                                  risk_boundary="Require code review",
+                                  verification=CI_VERIFICATION, extra={WORKFLOW: "on: push\n"})
     repo.write_policy(v2_policy(plan=OWNER_PROCESS, code_review="full",
                                 verification=CI_VERIFICATION))
     repo.commit("require code review")
@@ -186,9 +185,8 @@ def test_accepting_candidate_workflows_without_a_workflow_change_is_refused(tmp_
 
 def test_done_after_a_rejection_freezes_the_corrected_candidate(tmp_path):
     policy = v2_policy(plan=OWNER_PROCESS, code_review="full", verification=CI_VERIFICATION)
-    repo = PolicyRepo(tmp_path / "repo", policy, verification=CI_VERIFICATION,
-                      extra={WORKFLOW: "on: push\n"})
-    repo.approve("fix", OWNER_PROCESS, policy)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "fix", OWNER_PROCESS,
+                                  verification=CI_VERIFICATION, extra={WORKFLOW: "on: push\n"})
     (repo.root / "feature.txt").write_text("first\n", encoding="utf-8")
     repo.commit("first attempt")
     repo.record("fix", ["feature.txt"])

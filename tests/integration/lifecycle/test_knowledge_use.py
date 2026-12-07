@@ -65,10 +65,8 @@ def reject_plan(w: Workspace, change: str, subject: str, eid: str) -> None:
     w.cli("review", "import", change, "--evidence", str(w.write(evidence)))
 
 
-@pytest.fixture
-def use_workspace(tmp_path: Path) -> Workspace:
-    """change-a is in flight; the trusted base carries a global and a path constraint."""
-    w = Workspace(tmp_path, verification_config=CONFIG)
+def build_use_workspace(root: Path) -> Workspace:
+    w = Workspace(root, verification_config=CONFIG)
 
     def records() -> None:
         write_record(w.root, version(), change=None)
@@ -78,6 +76,12 @@ def use_workspace(tmp_path: Path) -> Workspace:
     on_main(w, "recognize constraints", records)
     w.cli("change", "start", "change-b", "--framework", "plain")
     return w
+
+
+@pytest.fixture
+def use_workspace(from_template) -> Workspace:
+    """change-a is in flight; the trusted base carries a global and a path constraint."""
+    return from_template("knowledge-use", build_use_workspace)
 
 
 def test_plan_ready_requires_a_current_delivery_under_its_own_scope(use_workspace):
@@ -209,10 +213,8 @@ def test_export_refuses_when_the_delivery_went_stale_during_review(use_workspace
 
 # --- reconcile -------------------------------------------------------------------------
 
-@pytest.fixture
-def anchored_workspace(tmp_path: Path) -> Workspace:
-    """A ratified tier-2 record in the trusted base, anchored in src/store.py."""
-    w = Workspace(tmp_path, verification_config=CONFIG)
+def build_anchored_workspace(root: Path) -> Workspace:
+    w = Workspace(root, verification_config=CONFIG)
 
     def records() -> None:
         write_record(w.root, version(knowledge_id="d-store", body=TIER2_BODY), change=None)
@@ -222,6 +224,12 @@ def anchored_workspace(tmp_path: Path) -> Workspace:
 
     on_main(w, "anchored tier-2 record", records)
     return w
+
+
+@pytest.fixture
+def anchored_workspace(from_template) -> Workspace:
+    """A ratified tier-2 record in the trusted base, anchored in src/store.py."""
+    return from_template("knowledge-anchored", build_anchored_workspace)
 
 
 def implement_a(w: Workspace, path: str, text: str) -> None:

@@ -28,7 +28,7 @@ def test_local_rejection_is_not_detectable_if_candidate_omits_it(tmp_path, monke
     monkeypatch.setattr(reducer, "derive_state", lambda _: {"c1": state})
     monkeypatch.setattr(emit_validation, "validate_authority_context", lambda *a, **kw: None)
     monkeypatch.setattr(emit_validation, "recognition_contract_active", lambda _: False)
-    monkeypatch.setattr(emit_validation, "resolve_contract_base", lambda _: "base")
+    monkeypatch.setattr(emit_validation, "resolve_contract_base", lambda _, **__: "base")
     monkeypatch.setattr(no_review, "verify_no_review_binding", lambda *a: None)
     with pytest.raises(EmitPreconditionError, match="local history contains"):
         emit_validation._validate_authority(events, no_review_event)

@@ -37,8 +37,10 @@ from tests.integration.lifecycle.policy_repo import (
 
 
 def deliver(repo: PolicyRepo, change: str, process: dict[str, str], policy: dict[str, Any],
-            *, code_review: bool, product: str = "product.txt") -> dict[str, Any]:
-    repo.approve(change, process, policy)
+            *, code_review: bool, product: str = "product.txt",
+            approved: bool = False) -> dict[str, Any]:
+    if not approved:
+        repo.approve(change, process, policy)
     (repo.root / product).write_text(f"{change}\n", encoding="utf-8")
     repo.commit(f"implement {change}")
     repo.record(change, [product])
@@ -60,14 +62,15 @@ def messages(envelope: dict[str, Any]) -> str:
 
 def situation_b(tmp_path: Path) -> tuple[PolicyRepo, dict[str, Any]]:
     policy = v1_policy()
-    repo = PolicyRepo(tmp_path / "repo", policy)
-    return repo, deliver(repo, "delivery", OLD_PROCESS, policy, code_review=True)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "delivery", OLD_PROCESS)
+    return repo, deliver(repo, "delivery", OLD_PROCESS, policy, code_review=True, approved=True)
 
 
 def situation_c(tmp_path: Path, mode: str = "full") -> tuple[PolicyRepo, dict[str, Any]]:
     policy = v2_policy(plan=OWNER_PROCESS, code_review=mode)
-    repo = PolicyRepo(tmp_path / "repo", policy)
-    return repo, deliver(repo, "delivery", OWNER_PROCESS, policy, code_review=mode != "off")
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "delivery", OWNER_PROCESS)
+    return repo, deliver(repo, "delivery", OWNER_PROCESS, policy, code_review=mode != "off",
+                         approved=True)
 
 
 def retain_tampered(repo: PolicyRepo, mutate: Callable[[dict[str, Any]], None]) -> None:
@@ -94,8 +97,7 @@ def test_situation_a_no_policy_at_the_trusted_base(tmp_path):
     delivery whose trusted base lost its policy after the lifecycle completed.
     """
     policy = v1_policy()
-    repo = PolicyRepo(tmp_path / "repo", policy)
-    repo.approve("delivery", OLD_PROCESS, policy)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "delivery", OLD_PROCESS)
     (repo.root / "product.txt").write_text("delivery\n", encoding="utf-8")
     repo.commit("implement delivery")
     repo.record("delivery", ["product.txt"])
@@ -229,8 +231,7 @@ def test_file_outside_the_coverage_blocks(tmp_path):
 
 def test_undisclosed_gate_bypass_blocks_until_disclosed(tmp_path):
     policy = v1_policy()
-    repo = PolicyRepo(tmp_path / "repo", policy)
-    repo.approve("delivery", OLD_PROCESS, policy)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "delivery", OLD_PROCESS)
     EventWriter(change_events_path(repo.root, "delivery")).emit(Event(
         event_id=new_event_id(), type="gate_bypassed", change_id="delivery",
         timestamp=utc_now_iso(), actor=Actor(type="sensor", identifier="gate"),

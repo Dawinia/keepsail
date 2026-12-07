@@ -1233,7 +1233,7 @@ class VerificationRunner(Sensor):
         try:
             require_clean_worktree(root)
             unchanged = (resolve_commit(root) == checked_commit
-                         and resolve_contract_base(root) == trusted_base)
+                         and resolve_contract_base(root, fresh=True) == trusted_base)
         except (ApprovalError, GitScopeError) as exc:
             return SensorResult(status="fail", details=details,
                                 summary=f"{summary}; no conclusion recorded: {exc}")

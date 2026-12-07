@@ -89,9 +89,6 @@ def test_required_verifier_rejects_unsuccessful_candidate_acceptance(outcome):
 @pytest.mark.parametrize("case", ["valid", "v2", "v3", "v4", "unknown-directory",
                                   "deep-directory", "missing-object", "symlink", "wrong-base"])
 def test_workflow_projects_only_regular_target_evidence(tmp_path, case, workflow_path):
-    if case == "v4" and workflow_path.startswith(".github/"):
-        pytest.skip("the repository's own merge-gate projection learns v4 in a follow-up "
-                    "Change (plan C7); .github/workflows is not edited by this Change")
     source = tmp_path / "source"
     source.mkdir()
     (source / ".harness").mkdir()

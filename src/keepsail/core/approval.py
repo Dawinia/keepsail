@@ -672,7 +672,28 @@ def _git_metadata_present(root: Path) -> bool:
     return False
 
 
-def _contract_base_candidates(root: Path) -> tuple[tuple[str, str, str], ...]:
+def _contract_base_candidates(root: Path, *, fresh: bool = False
+                               ) -> tuple[tuple[str, str, str], ...]:
+    """The trusted refs and their object identities, resolved once per operation.
+
+    Within one CLI or hook operation (``git_fact_scope``) the first answer is
+    pinned and every later resolution in the same operation uses it, so one
+    command evaluates everything against one trusted base (plan C6.1).  A base
+    that moves during a command is seen by the next command
+    (docs/limitations.md).  ``fresh=True`` reads the refs again without
+    touching the pin: it is for the re-checks right before a write that refuse
+    a base that moved mid-operation.
+    """
+    from keepsail.core.git_facts import active_cache, root_key
+
+    cache = active_cache()
+    if cache is None or fresh:
+        return _read_contract_base_candidates(root)
+    return cache.pinned(("contract-base-candidates", root_key(root)),
+                        lambda: _read_contract_base_candidates(root))
+
+
+def _read_contract_base_candidates(root: Path) -> tuple[tuple[str, str, str], ...]:
     """Read current trusted refs and their object identities in one Git query."""
     try:
         if not _git_metadata_present(root):
@@ -682,19 +703,6 @@ def _contract_base_candidates(root: Path) -> tuple[tuple[str, str, str], ...]:
         # itself is inconclusive.
         pass
     refs = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/heads/main")
-    from keepsail.core.git_facts import active_cache, ref_snapshot, root_key
-
-    # Refs are mutable, so every call still reads the current ref storage.  The
-    # Git query is skipped only when that storage holds exactly the bytes a
-    # previous answer was proven to come from (see _cache_candidates).
-    cache = active_cache()
-    snapshot = ref_snapshot(root, refs) if cache is not None and cache.stable(root) else None
-    cache_key = (("contract-base-candidates", root_key(root), snapshot.digest)
-                 if snapshot is not None else None)
-    if cache is not None and cache_key is not None:
-        hit = cache.get(cache_key)
-        if isinstance(hit, tuple):
-            return hit
     try:
         output = _git(root, "for-each-ref",
                       "--format=%(refname)%09%(objectname)%09%(objecttype)%09%(symref)", *refs)
@@ -715,33 +723,7 @@ def _contract_base_candidates(root: Path) -> tuple[tuple[str, str, str], ...]:
         if fields[0] == refs[0] and (len(fields) < 4 or not fields[3]):
             continue
         records[fields[0]] = (fields[1], fields[2])
-    result = tuple((ref, records[ref][0], records[ref][1]) for ref in refs if ref in records)
-    if cache is not None and cache_key is not None and snapshot is not None:
-        _cache_candidates(cache, cache_key, snapshot.values, output, refs, result)
-    return result
-
-
-def _cache_candidates(cache: Any, key: tuple[str, ...], expected: dict[str, tuple[str, str]],
-                      output: str, refs: tuple[str, ...],
-                      result: tuple[tuple[str, str, str], ...]) -> None:
-    """Remember ``result`` only if Git answered from exactly the snapshotted storage.
-
-    Every ref Git reported must carry the object id and immediate symbolic target
-    read from the snapshot, and every snapshotted ref must be reported.  A ref
-    that moved while Git ran (including A -> B -> A) fails this and is not cached.
-    """
-    seen: dict[str, tuple[str, str]] = {}
-    for line in output.splitlines():
-        fields = line.split("\t")
-        if len(fields) != 4 or fields[0] not in refs or fields[0] in seen:
-            return
-        seen[fields[0]] = (fields[1], fields[3])
-    if seen == expected:
-        cache.put(key, result)
-
-
-def _contract_base_refs(root: Path) -> tuple[str, ...]:
-    return tuple(ref for ref, _, _ in _contract_base_candidates(root))
+    return tuple((ref, records[ref][0], records[ref][1]) for ref in refs if ref in records)
 
 
 def recognition_contract_active(root: Path) -> bool:
@@ -755,9 +737,9 @@ def recognition_contract_active(root: Path) -> bool:
     # An enabled trusted base remains active even if the candidate replaces,
     # damages, or removes its own copy.  Evaluate it before the working tree so
     # a policy proposal cannot choose the authority for its own delivery.
-    for ref in _contract_base_refs(root):
+    for ref, oid, _kind in _contract_base_candidates(root):
         try:
-            commit = resolve_commit(root, ref)
+            commit = resolve_commit(root, oid)
             base_text = file_text_at_commit(
                 root, commit, ".harness/review-recognition.yaml"
             )
@@ -964,22 +946,30 @@ def _git(root: Path, *args: str) -> str:
     return proc.stdout
 
 
-def resolve_contract_base(root: Path) -> str:
-    """Resolve the new contract's default base without old review policy."""
-    for ref, oid, kind in _contract_base_candidates(root):
+def resolve_contract_base(root: Path, *, fresh: bool = False) -> str:
+    """Resolve the new contract's default base without old review policy.
+
+    Pinned for the operation (see ``_contract_base_candidates``); ``fresh=True``
+    re-reads the refs for a re-check right before a write.
+    """
+    for _ref, oid, kind in _contract_base_candidates(root, fresh=fresh):
         if kind == "commit":
             return oid
         if kind == "tag":
             try:
-                return resolve_commit(root, ref)
+                return resolve_commit(root, oid)
             except GitScopeError:
                 continue
     raise ApprovalError("new-contract code subjects require a reachable trusted baseline")
 
 
 def load_trusted_recognition(root: Path, *, expected_base: str | None = None) -> Recognition:
-    """Use the same resolved target commit as the merge verifier, never a candidate."""
-    base = resolve_contract_base(root)
+    """Use the same resolved target commit as the merge verifier, never a candidate.
+
+    With ``expected_base`` this is the re-check before a write: the refs are read
+    again, so a base that moved since the command resolved it is refused.
+    """
+    base = resolve_contract_base(root, fresh=expected_base is not None)
     if expected_base is not None and expected_base != base:
         raise ApprovalError("trusted recognition baseline changed during review import")
     return load_recognition(root, ref=base)

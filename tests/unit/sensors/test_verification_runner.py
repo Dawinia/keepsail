@@ -1035,7 +1035,7 @@ def _approved_runner(
     state = SimpleNamespace(effective_approval={"approval_id": "approval:one"},
                             scope={"files": []}, framework="plain")
     monkeypatch.setattr(module, "derive_state", lambda path: {"ch": state})
-    monkeypatch.setattr(module, "resolve_contract_base", lambda path: "a" * 40)
+    monkeypatch.setattr(module, "resolve_contract_base", lambda path, **_: "a" * 40)
     monkeypatch.setattr(module, "regular_blob_text", lambda root, base, path: (
         trusted if path.endswith("verification.yaml")
         else "version: review-recognition/v1\nenabled: true\n"))

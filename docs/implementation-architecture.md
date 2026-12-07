@@ -128,13 +128,22 @@ Adapters keep the core framework- and agent-agnostic:
 
 ## 6. Verification
 
-`verify` / `done` run the **verification runner** over three layers, all configured
-in `.harness/verification.yaml`: **baseline** checks (lifecycle ordering,
-scope-vs-plan), **adapter-provided** checks (e.g. OpenSpec strict validate), and
-**user** checks. `done` runs `verify` internally and, on pass, advances the change to
-`AWAITING_CODE_REVIEW` when the active policy requires review; otherwise it records
-the policy-bound no-review decision and reaches `READY_TO_MERGE`. Checks are
-fail-closed and report per-check verdicts.
+Required checks are configured in `.harness/verification.yaml` in three layers:
+**baseline** checks (lifecycle ordering, scope-vs-plan), **adapter-provided** checks
+(e.g. OpenSpec strict validate), and **user** checks. Each check declares the source
+of its conclusion. A **local** check (a command) is run by `verify` through the
+**verification runner**; its conclusion is bound to the checked commit's product tree
+and the check's definition digest, and an existing passing conclusion for the same
+tree and definition is reused instead of run again. A **ci** check names a workflow
+file and exact check-run names; `checks import` reads the host's check runs for the
+candidate commit and records their conclusions in the same `check-conclusions/v1`
+shape, with the raw API response as retained evidence. `done` only freezes the
+candidate (keepsail's own baseline checks, then `implementation_complete`); it
+advances to `AWAITING_CODE_REVIEW` when the active policy requires review, otherwise
+it records the policy-bound no-review decision and reaches `READY_TO_MERGE`. The
+merge gate re-verifies the conclusions offline (source and definition against the
+trusted base, every check passed, product tree equal to the merged head, evidence
+digests and the facts parsed from them).
 
 ## 7. Decision conformance — the core "decisions bind code" subsystem
 

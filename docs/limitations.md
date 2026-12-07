@@ -144,9 +144,15 @@ full object ids, ancestry and merge bases, the diff between two commits). Nothin
 is cached in a repository that has replace refs, grafts or a shallow boundary when
 the operation starts, or whose layout keepsail does not recognize without running
 Git. The guarantee assumes no `fetch --unshallow`, `replace` or graft rewrites the
-repository *during* that one operation. Refs and `HEAD` are always re-read; the
-trusted-base ref query is skipped only when the ref files hold exactly the bytes
-an earlier answer in the same operation was proven to come from.
+repository *during* that one operation. `HEAD` and branch refs are re-read on
+every use.
+
+**One trusted base per command:** a command (or hook invocation) resolves the
+trusted base once and evaluates everything against that one commit. A base that
+moves while the command runs is seen by the next command. The re-checks right
+before a write (review import, a verification conclusion, a no-review decision,
+an imported check conclusion) read the base refs again and refuse when the base
+moved mid-command.
 
 **Gates not yet wired:**
 - Cold-path pre-commit / pre-push gates — need git-hook install infrastructure.

@@ -127,11 +127,16 @@ def verdict(w: Workspace):
     return verify_attestations(w.root, diff, base="main", head="HEAD")
 
 
-@pytest.fixture
-def gate_workspace(tmp_path: Path) -> Workspace:
-    w = Workspace(tmp_path, verification_config=CONFIG)
+def build_gate_workspace(root: Path) -> Workspace:
+    w = Workspace(root, verification_config=CONFIG)
     on_main(w, "recognize database-choice", lambda: write_record(w.root, version(), change=None))
     return w
+
+
+@pytest.fixture
+def gate_workspace(from_template) -> Workspace:
+    """change-a approved; the trusted base carries database-choice (built once per process)."""
+    return from_template("knowledge-gate", build_gate_workspace)
 
 
 def test_full_delivery_passes_and_the_gate_reads_only_base_and_head(gate_workspace, monkeypatch):

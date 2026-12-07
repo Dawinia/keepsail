@@ -334,7 +334,8 @@ class TrustedChecks:
     builtin_version: str
 
 
-def trusted_checks(root: Path) -> TrustedChecks:
+def trusted_checks(root: Path, *, fresh: bool = False) -> TrustedChecks:
+    """The trusted base's required checks; ``fresh`` re-reads the base refs (re-check)."""
     from keepsail.core.approval import resolve_contract_base
     from keepsail.core.git_objects import optional_regular_blob_text, regular_blob_text
     from keepsail.core.strict_yaml import parse_unique_yaml
@@ -343,7 +344,7 @@ def trusted_checks(root: Path) -> TrustedChecks:
         required_check_contract,
     )
 
-    base = resolve_contract_base(root)
+    base = resolve_contract_base(root, fresh=fresh)
     config = parse_verification_config(
         regular_blob_text(root, base, ".harness/verification.yaml"))
     builtin_version = "keepsail-baseline/v1"

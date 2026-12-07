@@ -293,7 +293,8 @@ def _validate_authority(events_file: Path, new_event: Event, *,
             from keepsail.core.review_verdict import read_change_events
 
             if (current is None
-                    or new_event.payload.get("trusted_base") != resolve_contract_base(root)):
+                    or new_event.payload.get("trusted_base")
+                    != resolve_contract_base(root, fresh=True)):
                 raise ApprovalError("no-review decision does not use the current trusted base")
             verify_no_review_binding(root, new_event, current.current_code_subject)
             subject_id = new_event.payload.get("subject_id")
@@ -575,7 +576,8 @@ def _validate_live_conclusions(root: Path, conclusions: dict[str, Any]) -> None:
     """A new conclusion names its checked commit's real product tree and the current trust."""
     from keepsail.core.check_conclusions import product_tree, trusted_checks
 
-    trusted = trusted_checks(root)
+    # Validation right before the write: the base refs are read again.
+    trusted = trusted_checks(root, fresh=True)
     if conclusions.get("trusted_base") != trusted.base:
         raise ApprovalError("check conclusions do not use the current trusted base")
     if (conclusions.get("required_checks_digest") != trusted.contract["digest"]

@@ -39,9 +39,9 @@ RISK = "Switch plan review to the owner's json conclusions and stop requiring co
 
 def test_risk_boundary_change_sequence_reaches_the_installed_verifier(tmp_path):
     old = v1_policy()
-    repo = PolicyRepo(tmp_path / "repo", old, copy_source=True)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", old, "switch", OLD_PROCESS,
+                                  risk_boundary=RISK, copy_source=True)
     target = v2_policy(plan=OWNER_PROCESS, code_review="off")
-    repo.approve("switch", OLD_PROCESS, old, risk_boundary=RISK)
     repo.write_policy(target)
     repo.commit("propose the owner-json policy")
     # The candidate is the committed HEAD: uncommitted policy edits are refused.
@@ -112,8 +112,7 @@ def test_risk_boundary_change_sequence_reaches_the_installed_verifier(tmp_path):
 
 def test_ordinary_delivery_under_an_adopted_policy_needs_no_acceptance(tmp_path):
     policy = v2_policy(plan=OWNER_PROCESS, code_review="off")
-    repo = PolicyRepo(tmp_path / "repo", policy)
-    repo.approve("ordinary", OWNER_PROCESS, policy)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "ordinary", OWNER_PROCESS)
     (repo.root / "ordinary.txt").write_text("ordinary\n", encoding="utf-8")
     repo.commit("ordinary change")
     repo.record("ordinary", ["ordinary.txt"])
@@ -132,9 +131,9 @@ def test_ordinary_delivery_under_an_adopted_policy_needs_no_acceptance(tmp_path)
 
 def test_next_change_from_v2_strengthens_review_and_keeps_the_old_obligations(tmp_path):
     policy = v2_policy(plan=OWNER_PROCESS, code_review="off")
-    repo = PolicyRepo(tmp_path / "repo", policy)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "strengthen", OWNER_PROCESS,
+                                  risk_boundary="Require code review")
     target = v2_policy(plan=OWNER_PROCESS, code_review="full")
-    repo.approve("strengthen", OWNER_PROCESS, policy, risk_boundary="Require code review")
     repo.write_policy(target)
     repo.commit("require code review")
     repo.record("strengthen", [".harness/review-recognition.yaml"])
@@ -154,8 +153,7 @@ def test_next_change_from_v2_strengthens_review_and_keeps_the_old_obligations(tm
 
 def test_in_flight_change_needs_a_new_approval_after_the_policy_changes(tmp_path):
     old = v1_policy()
-    repo = PolicyRepo(tmp_path / "repo", old)
-    subject = repo.approve("inflight", OLD_PROCESS, old)
+    repo, subject = PolicyRepo.approved(tmp_path / "repo", old, "inflight", OLD_PROCESS)
     (repo.root / "feature.txt").write_text("feature\n", encoding="utf-8")
     repo.commit("in-flight work")
     repo.record("inflight", ["feature.txt"])
@@ -187,8 +185,8 @@ def test_deactivation_is_a_recorded_change_delivered_under_the_old_obligations(t
     old = v1_policy() if case == "v1-disabled" else v2_policy(plan=OWNER_PROCESS,
                                                              code_review="full")
     process = OLD_PROCESS if case == "v1-disabled" else OWNER_PROCESS
-    repo = PolicyRepo(tmp_path / "repo", old)
-    repo.approve("deactivate", process, old, risk_boundary="Stop using keepsail recognition")
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", old, "deactivate", process,
+                                  risk_boundary="Stop using keepsail recognition")
     repo.write_policy(None if case == "v2-removed" else v1_policy(enabled=False))
     repo.commit("deactivate the policy")
     repo.record("deactivate", [".harness/review-recognition.yaml"])
@@ -217,8 +215,8 @@ def test_deactivation_is_a_recorded_change_delivered_under_the_old_obligations(t
 
 def test_checks_only_change_under_a_v1_base_is_accepted_and_delivered(tmp_path):
     old = v1_policy()
-    repo = PolicyRepo(tmp_path / "repo", old)
-    repo.approve("checks", OLD_PROCESS, old, risk_boundary="Add a required lint check")
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", old, "checks", OLD_PROCESS,
+                                  risk_boundary="Add a required lint check")
     added = deepcopy(VERIFICATION)
     added["checks"].append({"id": "lint", "command": VERIFICATION["checks"][0]["command"]})
     repo.write_verification(added)
@@ -240,9 +238,8 @@ def test_checks_only_change_under_a_v1_base_is_accepted_and_delivered(tmp_path):
 
 def test_acceptance_binds_the_effective_plan_and_the_recomputed_change(tmp_path):
     old = v2_policy(plan=OWNER_PROCESS, code_review="off")
-    repo = PolicyRepo(tmp_path / "repo", old)
     # Without the RISK-BOUNDARY commitment neither accept nor done proceeds.
-    repo.approve("bind", OWNER_PROCESS, old)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", old, "bind", OWNER_PROCESS)
     target = v2_policy(plan=OWNER_PROCESS, code_review="full")
     repo.write_policy(target)
     repo.commit("require review")

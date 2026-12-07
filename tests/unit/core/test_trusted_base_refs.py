@@ -1,8 +1,10 @@
-"""Trusted-base ref reads reuse an answer only while the ref storage is unchanged.
+"""One operation resolves the trusted base once (plan C6.1).
 
-Plan docs/plans/2026-12-06-delivery-cost-from-axioms.md, step A: every call still
-observes the current refs; the ``for-each-ref`` query is skipped only when the
-ref files hold exactly the bytes a previous answer was proven to come from.
+Plan docs/plans/2026-12-06-delivery-cost-from-axioms.md C6.1: within one
+``git_fact_scope`` the trusted refs are read once and every later resolution
+uses that answer; a base that moves during the operation is seen by the next
+operation.  The re-checks right before a write (``fresh=True``, review import's
+``expected_base``) still read the refs again.
 """
 
 import os
@@ -54,7 +56,7 @@ def fresh(root):
     return _contract_base_candidates(root)
 
 
-def test_ref_query_runs_once_while_storage_is_unchanged(repo, monkeypatch):
+def test_ref_query_runs_once_per_operation(repo, monkeypatch):
     root, a, _ = repo
     with count_git(monkeypatch) as calls, git_fact_scope():
         for _ in range(3):
@@ -72,61 +74,44 @@ def _move_packed(root, a, b):
     git(root, "pack-refs", "--all")
 
 
-def _delete_loose(root, a, b):
-    git(root, "update-ref", "-d", "refs/remotes/origin/main")
-
-
 def _repoint_origin_head(root, a, b):
     git(root, "update-ref", "refs/remotes/origin/develop", b)
     git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
 
 
-def _move_symref_target_only(root, a, b):
-    git(root, "update-ref", "refs/remotes/origin/develop", b)
-
-
-@pytest.mark.parametrize("pack_first", [False, True])
-@pytest.mark.parametrize("move", [_move_loose, _move_packed, _delete_loose,
-                                  _repoint_origin_head, _move_symref_target_only])
-def test_a_move_within_one_operation_is_seen_at_once(repo, move, pack_first):
+@pytest.mark.parametrize("move", [_move_loose, _move_packed, _repoint_origin_head])
+def test_a_move_during_an_operation_is_seen_by_the_next_operation(repo, move):
     root, a, b = repo
-    if move is _move_symref_target_only:
-        git(root, "update-ref", "refs/remotes/origin/develop", a)
-        git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
-    if pack_first:
-        git(root, "pack-refs", "--all")
     with git_fact_scope():
         before = _contract_base_candidates(root)
-        assert _contract_base_candidates(root) == before  # served from the cache
         move(root, a, b)
+        assert _contract_base_candidates(root) == before  # pinned for this operation
+        assert resolve_contract_base(root) == a
+        assert resolve_contract_base(root, fresh=True) == b  # a re-check sees the move
+        assert _contract_base_candidates(root) == before  # and does not move the pin
+    with git_fact_scope():
         after = _contract_base_candidates(root)
     assert after == fresh(root)
     assert after != before
+    assert resolve_contract_base(root) == b
 
 
-def test_a_ref_that_moves_while_git_runs_is_not_cached(repo, monkeypatch):
-    """A -> B -> A during the query: Git's answer (B) must not be filed under A."""
-    root, a, b = repo
+def test_a_failed_resolution_is_not_pinned(repo, monkeypatch):
+    root, a, _ = repo
     real = approval._git
-    moved = []
+    failures = []
 
-    def racing(root_arg, *args):
-        if args and args[0] == "for-each-ref" and not moved:
-            moved.append(True)
-            git(root, "update-ref", "refs/remotes/origin/main", b)
-            try:
-                return real(root_arg, *args)
-            finally:
-                git(root, "update-ref", "refs/remotes/origin/main", a)
+    def failing_once(root_arg, *args):
+        if args and args[0] == "for-each-ref" and not failures:
+            failures.append(True)
+            raise approval.GitScopeError("transient")
         return real(root_arg, *args)
 
-    monkeypatch.setattr(approval, "_git", racing)
+    monkeypatch.setattr(approval, "_git", failing_once)
     with git_fact_scope():
-        assert resolve_contract_base(root) == b  # what Git saw mid-race
-        with count_git(monkeypatch) as calls:
-            assert resolve_contract_base(root) == a
-            assert resolve_contract_base(root) == a
-    assert calls.named("for-each-ref") == 1  # re-queried once, then cached
+        with pytest.raises(ApprovalError, match="cannot inspect trusted baseline refs"):
+            resolve_contract_base(root)
+        assert resolve_contract_base(root) == a
 
 
 def _replace_ref(root, a, b):
@@ -146,48 +131,35 @@ def _replace_env(root, a, b):
     os.environ["GIT_REPLACE_REF_BASE"] = "refs/other-replace/"
 
 
-def _reftable_dir(root, a, b):
-    (root / ".git" / "reftable").mkdir()
-
-
-def _dangling_origin_head(root, a, b):
-    git(root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/missing")
-
-
-@pytest.mark.parametrize("unsure", [_replace_ref, _graft, _shallow, _replace_env,
-                                    _reftable_dir, _dangling_origin_head])
-def test_nothing_is_cached_when_the_meaning_of_ids_or_refs_is_not_fixed(repo, monkeypatch,
-                                                                         unsure):
+@pytest.mark.parametrize("unsure", [_replace_ref, _graft, _shallow, _replace_env])
+def test_no_object_fact_is_cached_when_the_meaning_of_ids_is_not_fixed(repo, monkeypatch,
+                                                                       unsure):
     root, a, b = repo
     monkeypatch.delenv("GIT_REPLACE_REF_BASE", raising=False)
     unsure(root, a, b)
     try:
+        assert object_interpretation_stable(root) is False
         with count_git(monkeypatch) as calls, git_fact_scope():
             for _ in range(2):
-                _contract_base_candidates(root)
-        assert calls.named("for-each-ref") == 2
-        if unsure in (_replace_ref, _graft, _shallow, _replace_env):
-            assert object_interpretation_stable(root) is False
-            with count_git(monkeypatch) as calls, git_fact_scope():
-                for _ in range(2):
-                    regular_blob_text(root, a, ".harness/review-recognition.yaml")
-                    tracked_files_at_commit(root, a)
-            assert calls.named("ls-tree") == 4
+                regular_blob_text(root, a, ".harness/review-recognition.yaml")
+                tracked_files_at_commit(root, a)
+        assert calls.named("ls-tree") == 4
     finally:
         os.environ.pop("GIT_REPLACE_REF_BASE", None)
 
 
-def test_a_linked_worktree_finds_the_common_ref_storage(repo, tmp_path, monkeypatch):
+def test_a_linked_worktree_pins_the_common_ref_storage(repo, tmp_path, monkeypatch):
     root, a, b = repo
     worktree = tmp_path / "wt"
     git(root, "worktree", "add", "-q", "--detach", str(worktree), b)
     assert object_interpretation_stable(worktree) is True
     with count_git(monkeypatch) as calls, git_fact_scope():
         assert resolve_contract_base(worktree) == a
-        assert resolve_contract_base(worktree) == a
         git(root, "update-ref", "refs/remotes/origin/main", b)
+        assert resolve_contract_base(worktree) == a
+    with git_fact_scope():
         assert resolve_contract_base(worktree) == b
-    assert calls.named("for-each-ref") == 2
+    assert calls.named("for-each-ref") == 1
 
 
 def test_tracked_files_are_listed_once_per_commit_and_never_shared(repo, monkeypatch):
@@ -217,4 +189,5 @@ def test_verification_style_before_after_comparison_sees_the_move(repo):
     with git_fact_scope():
         trusted = resolve_contract_base(root)
         git(root, "update-ref", "refs/remotes/origin/main", b)
-        assert resolve_contract_base(root) != trusted
+        assert resolve_contract_base(root) == trusted
+        assert resolve_contract_base(root, fresh=True) != trusted

@@ -72,7 +72,17 @@ def _observe_and_emit(adapter: FrameworkAdapter, workspace_root: Path) -> None:
 
     Never raises on a malformed change: the precondition error is contained so a
     single bad change cannot crash the watcher thread.
+
+    One pass is one operation: it reuses immutable Git facts and resolves the
+    trusted base once, exactly as a CLI command or hook invocation does.
     """
+    from keepsail.core.git_facts import git_fact_scope
+
+    with git_fact_scope():
+        _observe_and_emit_once(adapter, workspace_root)
+
+
+def _observe_and_emit_once(adapter: FrameworkAdapter, workspace_root: Path) -> None:
     for ev in adapter.observe(workspace_root):
         try:
             EventWriter(change_events_path(workspace_root, ev.change_id)).emit(ev)
