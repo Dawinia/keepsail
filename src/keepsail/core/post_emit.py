@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from keepsail.core.file_lock import exclusive_file_lock
+from keepsail.core.log_switch import ensure_switched
 from keepsail.core.paths import (
     change_dir,
     change_events_path,
@@ -171,6 +172,9 @@ def refresh_state_after_emit(workspace_root: Path, change_id: str | None = None,
     is read and a stale one re-folded (a listing command). `full=True` re-folds
     every Change log and rewrites state.yaml (`state rebuild`).
     """
+    # The one-time switch takes the state lock itself (to drop former index
+    # entries); decide it before holding that non-reentrant lock.
+    ensure_switched(workspace_root)
     with exclusive_file_lock(lock_path(workspace_root, "state")):
         if change_id is None or full:
             return _refresh_all(workspace_root, full=full)[1]
@@ -197,6 +201,9 @@ def refresh_state_after_emit(workspace_root: Path, change_id: str | None = None,
 def load_summaries(workspace_root: Path) -> dict[str, dict[str, Any]]:
     """Every Change's summary (a listing command): stale or missing ones are
     rebuilt from their own log once; no current summary's log is read."""
+    # The one-time switch takes the state lock itself (to drop former index
+    # entries); decide it before holding that non-reentrant lock.
+    ensure_switched(workspace_root)
     with exclusive_file_lock(lock_path(workspace_root, "state")):
         return _refresh_all(workspace_root, full=False)[0]
 

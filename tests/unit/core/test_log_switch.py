@@ -484,3 +484,21 @@ def test_emitting_for_one_change_does_not_fold_other_changes(
     # Appended without a refresh (an interrupted post-emit refresh).
     EventWriter(change_events_path(tmp_path, "other")).emit(_make_event("other"))
     assert _logs_opened_while_working_on(tmp_path, monkeypatch) <= {"x"}
+
+
+def test_first_listing_in_an_old_workspace_switches_without_deadlock(tmp_path: Path) -> None:
+    """A former state.yaml + finished former log: the first listing command switches,
+    drops the former index entries and returns (the state lock is not re-entered)."""
+    import threading
+
+    _legacy(tmp_path, ("old", "intent_declared"), ("old", "intent_abandoned"))
+    (tmp_path / ".harness" / "state.yaml").write_text(
+        "last_reduced_event_id: ''\nchanges: {}\n", encoding="utf-8")
+    done: list[int] = []
+    worker = threading.Thread(target=lambda: done.append(
+        CliRunner().invoke(main, ["--workspace", str(tmp_path), "change", "list"]).exit_code),
+        daemon=True)
+    worker.start()
+    worker.join(timeout=30)
+    assert done == [0]
+    assert switch_record_path(tmp_path).is_file()
