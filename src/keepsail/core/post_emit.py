@@ -33,6 +33,8 @@ from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from keepsail.core.file_lock import exclusive_file_lock
 from keepsail.core.log_switch import ensure_switched
 from keepsail.core.paths import (
@@ -132,7 +134,7 @@ def _current_summary(workspace_root: Path, log: Path, change_id: str, *,
 def _read_entries(path: Path) -> dict[str, Any]:
     try:
         existing = read_state_yaml(path) if path.exists() else {}
-    except (ValueError, OSError):
+    except (ValueError, OSError, yaml.YAMLError):
         existing = {}
     changes = existing.get("changes")
     return dict(changes) if isinstance(changes, dict) else {}
@@ -141,7 +143,7 @@ def _read_entries(path: Path) -> dict[str, Any]:
 def _index_readable(path: Path) -> bool:
     try:
         return isinstance(read_state_yaml(path).get("changes"), dict) if path.is_file() else False
-    except (ValueError, OSError):
+    except (ValueError, OSError, yaml.YAMLError):
         return False
 
 

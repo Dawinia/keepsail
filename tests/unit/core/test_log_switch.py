@@ -563,3 +563,15 @@ def test_single_change_refresh_repairs_a_missing_index_completely(tmp_path: Path
     refresh_state_after_emit(tmp_path, "a")
     text = state.read_text(encoding="utf-8")
     assert "\n  a:" in text and "\n  b:" in text
+
+
+def test_malformed_state_index_is_repaired_from_summaries(tmp_path: Path) -> None:
+    (tmp_path / ".harness").mkdir()
+    for cid in ("a", "b"):
+        EventWriter(change_events_path(tmp_path, cid)).emit(_make_event(cid))
+    refresh_state_after_emit(tmp_path)
+    state = tmp_path / ".harness" / "state.yaml"
+    state.write_text("changes: [unclosed\n", encoding="utf-8")
+    refresh_state_after_emit(tmp_path, "a")
+    text = state.read_text(encoding="utf-8")
+    assert "\n  a:" in text and "\n  b:" in text

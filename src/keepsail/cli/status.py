@@ -461,7 +461,10 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 entry["delivery_policy"] = delivery_details(root, cs)
                 entry["risk_boundary"] = _risk(cs)
                 entry["required_check_states"] = _required_check_states(root, cs, _summary(cs))
-                entry["approval_recognition"] = approval_recognition(root, cs)
+                # Recognition is checked against the Change's log; listing reads no log
+                # (plan C1.2), so only `status <change>` reports it.
+                if slug:
+                    entry["approval_recognition"] = approval_recognition(root, cs)
                 reviewer, governance = _reviewer_info(cs)
                 entry["next"] = _next_step(cs, reviewer)
                 if reviewer is not None:
@@ -527,7 +530,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 elif delivery is not None:
                     click.echo(f"  delivery policy unavailable: {delivery['reason']}")
                 _echo_required_checks(_required_check_states(root, cs, _summary(cs)))
-                recognition = approval_recognition(root, cs)
+                recognition = approval_recognition(root, cs) if slug else None
                 if recognition is not None and not recognition["recognized"]:
                     click.echo(f"  plan approval not recognized: {recognition['reason']}")
                 _echo_risk_boundary(_risk(cs))
