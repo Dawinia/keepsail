@@ -329,3 +329,49 @@ def test_a_moved_trusted_base_needs_a_new_record(tmp_path):
     git(repo.root, "switch", "-q", "candidate")
     code, envelope = verdict(repo, moved)
     assert code == 2 and "trusted base" in messages(envelope), envelope
+
+
+def test_situation_a_required_check_change_needs_the_owner_acceptance(tmp_path):
+    """Plan C2.1: without an enabled policy at the trusted base, a Change to the
+    required checks still needs its RISK-BOUNDARY declaration and the owner's
+    acceptance, recomputed against that base, in attest write and the gate."""
+    from copy import deepcopy
+
+    from tests.integration.lifecycle.policy_repo import VERIFICATION
+
+    policy = v1_policy()
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "delivery", OLD_PROCESS,
+                                  risk_boundary="Add a required lint check")
+    added = deepcopy(VERIFICATION)
+    added["checks"].append({"id": "lint", "command": VERIFICATION["checks"][0]["command"]})
+    repo.write_verification(added)
+    (repo.root / "product.txt").write_text("delivery\n", encoding="utf-8")
+    repo.commit("implement delivery and add a required check")
+    repo.ok("policy", "accept", "delivery")  # recorded against the enabled v1 base
+    repo.record("delivery", ["product.txt", ".harness/verification.yaml"])
+    repo.ok("done", "delivery")
+    repo.code_review("delivery", OLD_PROCESS, policy)
+    repo.ok("verify", "delivery")
+    git(repo.root, "switch", "-q", "main")
+    repo.write_policy(None)
+    removed = repo.commit("a separate Change removed the recognition policy and merged")
+    git(repo.root, "switch", "-q", "candidate")
+    # The acceptance recorded against the v1 base does not match the boundary
+    # recomputed against the trusted base, which has no policy.
+    stale = repo.cli("attest", "write", "delivery")
+    assert stale.exit_code != 0 and "policy accept" in stale.output, stale.output
+    accepted = json.loads(repo.ok("--json", "policy", "accept", "delivery").output)["data"]
+    assert accepted["acceptance"]["predecessor_policy_digest"] is None
+    assert "required check added: user/lint" in accepted["labels"]
+    repo.ok("attest", "write", "delivery")
+    path = repo.harness / "attestations/v4/delivery.jsonl"
+    record = parse_v4_line(path.read_bytes())
+    assert record["policy"] == {"version": None, "policy_digest": None}
+    assert record["authorization"]["acceptance"] == accepted["acceptance"]
+    repo.commit("retain the delivery record")
+    code, envelope = verdict(repo, removed)
+    assert code == 0, envelope
+    assert envelope["data"]["delivery_decisions"]["delivery"]["risk_boundary"] is not None
+    retain_tampered(repo, lambda r: r.update(authorization=None))
+    code, envelope = verdict(repo, removed)
+    assert code == 2 and "policy acceptance" in messages(envelope), envelope

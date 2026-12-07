@@ -103,7 +103,7 @@ def _observe_and_emit_once(adapter: FrameworkAdapter, workspace_root: Path) -> N
         # Keep state.yaml current after every emit so the decision plane's next
         # in-process state.yaml read serves an up-to-date gate decision (mirrors
         # scan-once).
-        refresh_state_after_emit(workspace_root)
+        refresh_state_after_emit(workspace_root, ev.change_id)
 
 
 class _ObserveHandler(FileSystemEventHandler):

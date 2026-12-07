@@ -251,7 +251,7 @@ def test_cli_operations_and_thread_pool_tasks_run_in_the_scope(tmp_path, monkeyp
         seen["report"] = original()
         raise SystemExit(0)
 
-    monkeypatch.setattr("keepsail.cli.report.build_value_report", report_cmd)
+    monkeypatch.setattr("keepsail.cli.report.build_value_report_from_summaries", report_cmd)
     (tmp_path / ".harness").mkdir()
     (tmp_path / ".harness/events.jsonl").touch()
     CliRunner().invoke(main, ["--workspace", str(tmp_path), "report"])

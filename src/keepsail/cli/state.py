@@ -234,8 +234,14 @@ def state_switch(ctx: click.Context, abandon_open: bool) -> None:
             click.echo(format_error(subcommand="state switch", message="not confirmed"),
                        err=True)
             sys.exit(EXIT_VALIDATION)
-        record = switch_abandoning(root, confirmation=f"interactive '{phrase}'")
+        confirmation = f"interactive '{phrase}'"
     else:
-        record = switch_abandoning(root, confirmation="")
+        confirmation = ""
+    try:
+        record = switch_abandoning(root, confirmed=open_changes, confirmation=confirmation)
+    except LogSwitchError as exc:
+        click.echo(format_error(subcommand="state switch", message=exc.message,
+                                hint=exc.hint), err=True)
+        sys.exit(EXIT_VALIDATION)
     click.echo(f"state switch: per-Change logs in use; abandoned {record['abandoned']}")
     sys.exit(EXIT_OK)

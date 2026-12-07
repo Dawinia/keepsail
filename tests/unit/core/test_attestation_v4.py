@@ -234,7 +234,7 @@ def test_bases_snapshot_and_conclusions_are_bound_to_the_envelope():
         validate_v4(tampered)
 
 
-def test_without_a_trusted_policy_there_are_no_bases_and_no_acceptance():
+def test_without_a_trusted_policy_there_are_no_bases():
     none = {"version": None, "policy_digest": None}
     assert validate_v4(v4(policy=none, bases={"plan": None, "code": None}))
     with pytest.raises(ApprovalError, match="need a trusted recognition policy"):
@@ -242,10 +242,16 @@ def test_without_a_trusted_policy_there_are_no_bases_and_no_acceptance():
     with pytest.raises(ApprovalError):
         v4(policy={"version": None, "policy_digest": "b" * 64},
            bases={"plan": None, "code": None})
+    # A required-check change carries the owner's acceptance also without a
+    # trusted policy (plan C2.1); its content is verified against the recomputed
+    # boundary by verify_v4_delivery (test_attestation_v4_gate.py).
     record = v4(policy=none, bases={"plan": None, "code": None})
     record["authorization"] = {"acceptance": {}}
     record["digest"] = digest_record({k: v for k, v in record.items() if k != "digest"})
-    with pytest.raises(ApprovalError, match="policy acceptance needs"):
+    assert validate_v4(record)["authorization"] == {"acceptance": {}}
+    record["authorization"] = "accepted"
+    record["digest"] = digest_record({k: v for k, v in record.items() if k != "digest"})
+    with pytest.raises(ApprovalError, match="authorization must be an object"):
         validate_v4(record)
 
 

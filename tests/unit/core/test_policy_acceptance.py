@@ -187,3 +187,32 @@ def test_first_enablement_without_a_trusted_enabled_policy_is_adoption(repo, mon
 
     monkeypatch.setattr(transition_guard, "resolve_contract_base", no_base)
     transition_guard.validate_legacy_risk_boundary(repo)
+
+
+def test_no_enabled_base_still_makes_a_required_check_change_a_risk_boundary(repo):
+    """Plan C2.1: the required-check contract is a risk boundary also when the
+    trusted base has no enabled policy; enabling a first policy stays adoption."""
+    from keepsail.core.risk_boundary import delivery_risk_boundary
+    from keepsail.core.transition_guard import risk_boundary_change_required
+
+    disabled = commit_policy(repo, v1(enabled=False))
+    adopted = commit_policy(repo, v1("adopted"))
+    assert not delivery_risk_boundary(repo, base=disabled, head=adopted).changed
+    (repo / ".harness/verification.yaml").write_text("checks: []\n", encoding="utf-8")
+    git(repo, "commit", "-qam", "drop the check")
+    head = git(repo, "rev-parse", "HEAD")
+    boundary = delivery_risk_boundary(repo, base=disabled, head=head)
+    assert boundary.changed and boundary.base.state == "disabled"
+    assert "required check removed: user/fixture" in boundary.labels
+    assert all(row["object"] == "checks" for row in boundary.differences)
+    assert risk_boundary_change_required(repo, base=disabled, head=head,
+                                         changed_paths={".harness/verification.yaml"})
+    payload = boundary.acceptance(change_id="delivery", plan_subject_id="plan:one")
+    assert payload["predecessor_policy_digest"] is None
+    assert payload["target_policy_state"] == "disabled"
+    assert validate_acceptance_payload(deepcopy(payload)) == payload
+    require_matching_acceptance(boundary, payload, change_id="delivery",
+                                plan_subject_id="plan:one")
+    with pytest.raises(ApprovalError, match="does not match the recomputed change"):
+        require_matching_acceptance(boundary, {**payload, "obligation_changes": []},
+                                    change_id="delivery", plan_subject_id="plan:one")

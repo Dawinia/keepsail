@@ -61,7 +61,7 @@ from keepsail.core.reducer import derive_state
 from keepsail.core.risk_boundary import (
     PolicySide,
     RiskBoundary,
-    compare_risk_boundary,
+    delivery_risk_boundary,
     read_checks,
     read_policy_side,
     require_matching_acceptance,
@@ -154,8 +154,6 @@ def validate_v4(value: object) -> dict[str, Any]:
     authorization = value["authorization"]
     if authorization is not None and not isinstance(authorization, dict):
         raise ApprovalError("attestation authorization must be an object or null")
-    if authorization is not None and policy["version"] is None:
-        raise ApprovalError("a policy acceptance needs an enabled trusted recognition policy")
     validate_conclusions(value["check_conclusions"])
     snapshot = value["lifecycle"]
     if (not isinstance(snapshot, dict) or snapshot.get("schema_version") != SNAPSHOT_SCHEMA
@@ -282,7 +280,9 @@ def verify_v4_delivery(root: Path, value: object, *, base: str, head: str,
     side = read_policy_side(root, base_sha)
     if record["policy"] != policy_identity(side):
         raise ApprovalError("the delivery does not use the trusted base's recognition policy")
-    boundary = compare_risk_boundary(root, base=base_sha, head=head_sha)
+    # Also without an enabled policy at the base: a required-check or workflow
+    # change still needs the declaration and the owner's acceptance (plan C2.1).
+    boundary: RiskBoundary | None = delivery_risk_boundary(root, base=base_sha, head=head_sha)
     snapshot = record["lifecycle"]
     approval = validate_approval(snapshot.get("approval"), change_id=change)
     code = validate_code_subject(snapshot.get("code_subject"), change_id=change)

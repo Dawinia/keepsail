@@ -21,7 +21,7 @@ from keepsail.core.approval import (
 from keepsail.core.risk_boundary import (
     CANDIDATE_WORKFLOWS_FIELD,
     RiskBoundary,
-    compare_risk_boundary,
+    delivery_risk_boundary,
     require_risk_boundary_declaration,
     validate_acceptance_payload,
 )
@@ -36,7 +36,7 @@ def expected_acceptance(root: Path, state: Any, *, accept_candidate_workflows: b
     head = resolve_commit(root)
     # The trusted policy is checked first: a signed-plan base is refused with its
     # migration guidance before any Change-specific condition.
-    boundary = compare_risk_boundary(root, base=base, head=head)
+    boundary = delivery_risk_boundary(root, base=base, head=head)
     if has_unresolved_candidate(state) or state.current_state in {
         "AWAITING_PLAN_REVIEW", "PLAN_REJECTED",
     }:
@@ -45,8 +45,9 @@ def expected_acceptance(root: Path, state: Any, *, accept_candidate_workflows: b
     if not isinstance(state.effective_approval, dict):
         raise ApprovalError("policy accept requires an effective plan approval")
     approval = validate_approval(state.effective_approval, change_id=state.change_id)
-    if boundary is None:
-        raise ApprovalError("the trusted base has no enabled policy; the first enabled policy is "
+    if not boundary.changed and boundary.base.state != "enabled":
+        raise ApprovalError("the trusted base has no enabled policy and the committed HEAD does "
+                            "not change the required checks; the first enabled policy is "
                             "adoption (`keepsail init` or `keepsail policy enable`), not a "
                             "policy accept")
     if not boundary.changed:

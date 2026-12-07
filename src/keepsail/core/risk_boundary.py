@@ -2,11 +2,13 @@
 
 A risk-boundary change alters the effective recognition policy of an *enabled*
 trusted baseline, the required-check contract, or a workflow file that a
-CI-sourced required check of the trusted base is concluded by.  The Change making it still
-delivers under the baseline's obligations; the change itself must be declared
-by the frozen plan (``RISK-BOUNDARY`` commitment) and accepted by the owner's
-recorded ``policy accept``.  Nothing here is a signature or replay: the record
-makes the change visible and owner-authorized, it is not cryptographic identity.
+CI-sourced required check of the trusted base is concluded by.  The last two
+hold also when the trusted base has no enabled policy (`delivery_risk_boundary`).
+The Change making it still delivers under the baseline's obligations; the change
+itself must be declared by the frozen plan (``RISK-BOUNDARY`` commitment) and
+accepted by the owner's recorded ``policy accept``.  Nothing here is a signature
+or replay: the record makes the change visible and owner-authorized, it is not
+cryptographic identity.
 """
 
 from __future__ import annotations
@@ -175,6 +177,35 @@ def compare_risk_boundary(root: Path, *, base: str, head: str) -> RiskBoundary |
     return result
 
 
+def delivery_risk_boundary(root: Path, *, base: str, head: str) -> RiskBoundary:
+    """The risk boundary a delivery from `base` to `head` crosses (plan C2.1).
+
+    With an enabled policy at the trusted base this is `compare_risk_boundary`.
+    Without one there is no policy to compare (a first enabled policy is the
+    owner's adoption), but the required-check contract and the workflow files
+    its CI-sourced checks are concluded by still are the risk boundary: a
+    change to them needs the plan's RISK-BOUNDARY declaration and the owner's
+    `policy accept` all the same.  Both sides then carry the base's inactive
+    policy state, so only check and workflow differences are recorded.
+    """
+    boundary = compare_risk_boundary(root, base=base, head=head)
+    if boundary is not None:
+        return boundary
+    base_side = read_policy_side(root, base)
+    base_checks = read_checks(root, base, strict=False)
+    target_checks = read_checks(root, head, strict=False)
+    differences = obligation_differences(base_side.obligations, base_side.obligations,
+                                         base_checks, target_checks)
+    workflows = ci_workflows(base_checks)
+    before = {path: optional_blob_id(root, base, path) for path in workflows}
+    after = {path: optional_blob_id(root, head, path) for path in workflows}
+    differences.extend(workflow_differences(before, after))
+    if (base_checks["digest"] != target_checks["digest"] or before != after) != bool(differences):
+        raise ApprovalError("internal error: check digests and their obligation difference "
+                            "disagree; refusing to record an incomplete change")
+    return RiskBoundary(base_side, base_side, base_checks, target_checks, differences)
+
+
 def require_risk_boundary_declaration(subject: object, *, change_id: str) -> None:
     """The frozen plan object itself must carry a non-empty RISK-BOUNDARY commitment."""
     plan = validate_plan_subject(subject, change_id=change_id)
@@ -200,10 +231,14 @@ def validate_acceptance_payload(value: object) -> dict[str, Any]:
     if (value["target_policy_state"] == "enabled") != isinstance(
             value["target_policy_digest"], str):
         raise ApprovalError("target policy digest must be null exactly when the policy is inactive")
-    for key in ("change_id", "plan_subject_id", "predecessor_policy_digest",
-                "predecessor_checks_digest", "target_checks_digest"):
+    for key in ("change_id", "plan_subject_id", "predecessor_checks_digest",
+                "target_checks_digest"):
         if not isinstance(value[key], str) or not value[key]:
             raise ApprovalError(f"policy acceptance needs {key}")
+    # Null when the trusted base has no enabled policy (a required-check change).
+    predecessor = value["predecessor_policy_digest"]
+    if predecessor is not None and (not isinstance(predecessor, str) or not predecessor):
+        raise ApprovalError("policy acceptance needs predecessor_policy_digest")
     validate_differences(value["obligation_changes"])
     return value
 

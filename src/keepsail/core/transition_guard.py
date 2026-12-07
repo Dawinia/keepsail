@@ -26,6 +26,7 @@ from keepsail.core.risk_boundary import (
     VERIFICATION_PATH,
     RiskBoundary,
     compare_risk_boundary,
+    delivery_risk_boundary,
     require_matching_acceptance,
     require_risk_boundary_declaration,
 )
@@ -64,8 +65,7 @@ def risk_boundary_change_required(
             listed = set()
         if not changed_paths.intersection(listed):
             return False
-    boundary = compare_risk_boundary(root, base=base, head=head)
-    return boundary is not None and boundary.changed
+    return delivery_risk_boundary(root, base=base, head=head).changed
 
 
 def delivery_boundary(root: Path, *, base: str, head: str) -> RiskBoundary:
@@ -103,6 +103,17 @@ def validate_delivery_obligations(
                        "code_review_required": required, "code_review_reason": reason})
     if not boundary.changed:
         return result
+    latest = require_owner_acceptance(boundary, state, events_file, lines=lines)
+    return {**result, "mode": "accepted", "acceptance_event_id": latest.event_id}
+
+
+def require_owner_acceptance(boundary: RiskBoundary, state: Any, events_file: Path, *,
+                             lines: Sequence[str] | None = None) -> Any:
+    """A changed boundary needs the plan's declaration and the owner's matching record.
+
+    Returns the latest `policy_change_accepted` event, which must match the
+    recomputed boundary and the effective plan approval.
+    """
     approval = validate_approval(state.effective_approval, change_id=state.change_id)
     require_risk_boundary_declaration(approval["subject"], change_id=state.change_id)
     accepted = [event for event in read_change_events(events_file, state.change_id, lines=lines)
@@ -114,4 +125,4 @@ def validate_delivery_obligations(
     latest = accepted[-1]
     require_matching_acceptance(boundary, latest.payload, change_id=state.change_id,
                                 plan_subject_id=approval["subject_id"])
-    return {**result, "mode": "accepted", "acceptance_event_id": latest.event_id}
+    return latest

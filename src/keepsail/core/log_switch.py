@@ -119,18 +119,34 @@ def _decide(root: Path) -> None:
                          "legacy_sha256": digest, "abandoned": [], "owner_confirmation": None})
 
 
-def switch_abandoning(root: Path, *, confirmation: str) -> dict[str, Any]:
-    """The owner leaves the former log's unfinished Changes behind (recorded)."""
+def switch_abandoning(root: Path, *, confirmed: list[str],
+                       confirmation: str) -> dict[str, Any]:
+    """The owner leaves the former log's unfinished Changes behind (recorded).
+
+    `confirmed` is the exact list of unfinished Changes the owner was shown and
+    confirmed. The former log is re-read under the switch lock; if its
+    unfinished set differs from `confirmed` (another process changed it in
+    between), nothing is recorded and LogSwitchError is raised. An empty
+    `confirmed` list is accepted only when nothing is unfinished.
+    """
     with exclusive_file_lock(_switch_lock(root)):
         if switch_record_path(root).is_file():
             existing: dict[str, Any] = json.loads(
                 switch_record_path(root).read_text(encoding="utf-8"))
             return existing
-        return _decide_abandoning(root, confirmation)
+        return _decide_abandoning(root, sorted(confirmed), confirmation)
 
 
-def _decide_abandoning(root: Path, confirmation: str) -> dict[str, Any]:
+def _decide_abandoning(root: Path, confirmed: list[str],
+                       confirmation: str) -> dict[str, Any]:
     digest, open_changes = open_legacy_changes(root)
+    if open_changes != confirmed:
+        raise LogSwitchError(
+            "the former event log's unfinished Changes changed since the owner confirmed "
+            f"(confirmed: {', '.join(confirmed) or 'none'}; now: "
+            f"{', '.join(open_changes) or 'none'})",
+            "Nothing was recorded; run `keepsail state switch --abandon-open` again.",
+            open_changes)
     record = {"version": SWITCH_VERSION, "decided_at": utc_now_iso(), "legacy_sha256": digest,
               "abandoned": open_changes, "owner_confirmation": confirmation if open_changes
               else None}

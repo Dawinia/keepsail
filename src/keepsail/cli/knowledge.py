@@ -139,7 +139,7 @@ def _submit(root: Path, event_type: str, request: dict[str, Any]) -> dict[str, A
                     "knowledge revision conflict", code="knowledge_conflict", exit_code=5
                 ) from exc
             raise
-        refresh_state_after_emit(root)
+        refresh_state_after_emit(root, event.change_id)
     return {
         **payload["result"],
         "idempotent_replay": replay,

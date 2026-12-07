@@ -29,7 +29,7 @@ import pytest
 import yaml
 
 from keepsail.core.approval import canonical_json
-from keepsail.core.log_switch import switch_abandoning
+from keepsail.core.log_switch import open_legacy_changes, switch_abandoning
 from keepsail.core.reducer import derive_state
 from tests.change_logs import derive_all
 from tests.integration.lifecycle.policy_repo import (
@@ -243,7 +243,8 @@ def test_signed_policy_migrates_with_the_old_release_then_upgrades_reader_first(
     #    the owner leaves them behind (history is not migrated) and the switch is recorded.
     refused = repo.cli("state", "switch")
     assert refused.exit_code != 0 and "inflight" in refused.output, refused.output
-    switched = switch_abandoning(root, confirmation="fixture owner")
+    _, shown = open_legacy_changes(root)
+    switched = switch_abandoning(root, confirmed=shown, confirmation="fixture owner")
     assert "inflight" in switched["abandoned"]
     assert (repo.harness / "policy-authority.yaml").exists()
     upgrade_subject = repo.plan("upgrade")

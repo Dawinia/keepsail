@@ -323,7 +323,7 @@ def adapter_scan_once(ctx: click.Context, name: str) -> None:
             )
             sys.exit(EXIT_VALIDATION)
         # B-3 wiring: keep state.yaml current after every emit (mirrors change.py).
-        refresh_state_after_emit(root)
+        refresh_state_after_emit(root, ev.change_id)
         emitted += 1
 
     if not ctx.obj.get("quiet"):

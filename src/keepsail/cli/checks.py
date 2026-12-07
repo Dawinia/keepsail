@@ -159,7 +159,7 @@ def import_checks(ctx: click.Context, change: str, commit: str | None) -> None:
             payload={"check_conclusions": conclusions,
                      "ci_import": {"host": "github", "commit": checked}})
         EventWriter(events_file).emit(event)
-        refresh_state_after_emit(root)
+        refresh_state_after_emit(root, change)
     except (ApprovalError, EmitPreconditionError, GitScopeError, OSError, ValueError) as exc:
         click.echo(format_error(subcommand=command, message=str(exc)), err=True)
         sys.exit(EXIT_VALIDATION)

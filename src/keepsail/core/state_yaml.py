@@ -75,6 +75,7 @@ def write_state_index(
     *,
     log_sizes: dict[str, int],
     last_reduced_event_id: str,
+    report_summaries: dict[str, Any] | None = None,
 ) -> None:
     """Atomically write the derived index of every Change (see core.post_emit)."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,6 +85,8 @@ def write_state_index(
         "changes": dict(sorted(records.items())),
         "log_sizes": dict(sorted(log_sizes.items())),
     }
+    if report_summaries is not None:
+        body["report_summaries"] = dict(sorted(report_summaries.items()))
     tmp = path.with_suffix(path.suffix + ".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(_HEADER)

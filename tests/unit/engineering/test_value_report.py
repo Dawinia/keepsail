@@ -665,3 +665,117 @@ def test_logs_of_different_changes_may_reuse_an_event_id(tmp_path):
     report = build_value_report([first, second], since=None, until=None,
                                 workspace_root=tmp_path)
     assert report.changes_touched == 2
+
+
+def _ev(eid, change, ts, type_, payload=None, actor=("human", "u")):
+    return json.dumps({
+        "event_id": eid, "type": type_, "change_id": change, "timestamp": ts,
+        "actor": {"type": actor[0], "identifier": actor[1]}, "framework": "plain",
+        "payload": payload or {},
+    })
+
+
+def test_bypass_window_membership_is_keyed_by_change_and_event_id(tmp_path):
+    """Event ids are unique within one Change's log only (plan C1.3): an
+    out-of-window bypass of one Change is not counted because another Change's
+    event with the same id is in the window."""
+    from tests.change_logs import write_lines
+
+    (tmp_path / ".harness").mkdir()
+    write_lines(tmp_path, [_bypass("e1", "a", "2026-07-01T00:00:00Z"),
+                           _bypass("e1", "b", "2026-07-10T00:00:00Z")])
+    from keepsail.core.paths import change_log_paths
+
+    report = build_value_report(change_log_paths(tmp_path), since="2026-07-05", until=None,
+                                workspace_root=tmp_path)
+    assert report.undisclosed_bypasses == 1
+
+
+def _rich_lines() -> list[str]:
+    usage = {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 3}
+    return [
+        _ev("i1", "a", "2026-07-01T00:00:00Z", "intent_declared", {"description": "a"}),
+        _import_full("r1", "a", "2026-07-02T00:00:00Z", reviewer="code-reviewer",
+                     source="codex", round_id="rd1", usage=usage, findings=("F1", "F2")),
+        _code_verdict_event("r2", "a", "2026-07-03T00:00:00Z", findings=("F3",),
+                            prior=(("F1", "resolved"), ("F2", "wontfix"))),
+        _round_closed("c1", "a", "2026-07-03T01:00:00Z", "rejected", round_id="rd1"),
+        _ev("s1", "a", "2026-07-04T00:00:00Z", "review_round_started",
+            {"round_id": "rd2", "reviewer": "plan-reviewer", "runs": [
+                {"run_id": "run-1", "source": "claude", "usage": {"total_tokens": 99},
+                 "receipt": {"reported_cost_usd": 0.25, "extra": "x" * 50}},
+                {"run_id": 7}, "junk"]}),
+        _ev("f1", "a", "2026-07-04T01:00:00Z", "review_run_failed",
+            {"round_id": "rd2", "reviewer": "plan-reviewer", "run_id": "run-1",
+             "receipt": {"usage": usage}}),
+        _ev("x1", "a", "2026-07-04T02:00:00Z", "code_review_failed",
+            {"verdict": {"findings": [{"id": "F9"}, "odd"], "prior_findings": "bad"}}),
+        _ev("x2", "a", "2026-07-04T03:00:00Z", "review_result_imported",
+            {"reviewer": "code-reviewer", "verdict": "not-a-dict", "receipt": "nope"}),
+        _bypass("g1", "a", "2026-07-05T00:00:00Z"),
+        _bypass("g2", "a", "2026-07-05T01:00:00Z", type_="gate_bypass_disclosed"),
+        _bypass("g3", "a", "2026-07-06T00:00:00Z"),
+        _ev("e1", "b", "2026-07-02T00:00:00Z", "intent_declared"),
+        _ev("v1", "b", "2026-07-03T00:00:00Z", "review_evidence_imported",
+            {"historical_only": True, "evidence": {
+                "evidence_id": "ev-1", "kind": "code", "decision": "approve",
+                "process": {"id": "codex-exec-review", "version": "3", "more": 1},
+                "usage": {"input_tokens": 4}, "reported_cost_usd": 1.5,
+                "subject_id": "code:s", "issuer": "owner", "supersedes": "ev-0",
+                "original_evidence": {"text": "y" * 200}}}),
+        _ev("v2", "b", "2026-07-03T00:00:00Z", "review_evidence_imported",
+            {"evidence": {"evidence_id": "ev-1", "decision": "reject"}}),  # replay
+        _budget_exceeded("b1", "b", "2026-07-04T00:00:00Z"),
+        _budget_exceeded("b2", "b", "2026-07-04T00:00:01Z"),
+        _ev("b3", "b", "2026-07-04T00:00:02Z", "review_budget_exceeded", {"reviewer": 5}),
+        _authorized("au1", "b", "2026-07-05T00:00:00Z", reason=""),
+        _ev("ro1", "b", "2026-07-05T01:00:00Z", "implementation_invalidated",
+            {"reason": "why"}, actor=("human", "owner")),
+        _ev("p1", "b", "2026-07-05T02:00:00Z", "plan_approved", {"skipped": True}),
+        _ev("p2", "b", "2026-07-05T03:00:00Z", "code_review_passed", {"skipped": False}),
+        _ev("t1", "c", "2026-08-01T00:00:00Z", "intent_declared"),
+        _ev("t2", "c", "not-a-time", "plan_ready"),
+    ]
+
+
+def test_report_summaries_reproduce_the_report_over_full_logs(tmp_path):
+    """Plan C1.2: report reads per-Change summaries kept in state.yaml; they carry
+    exactly the facts the report needs, so the result equals the full-log one."""
+    from dataclasses import asdict
+
+    from keepsail.core.completion_transaction import encode_completion
+    from keepsail.core.events import Actor, Event
+    from keepsail.core.paths import change_log_paths
+    from keepsail.core.post_emit import load_index
+    from keepsail.engineering.value_report import build_value_report_from_summaries
+    from tests.change_logs import log, write_lines
+
+    (tmp_path / ".harness").mkdir()
+    write_lines(tmp_path, _rich_lines())
+    common = dict(timestamp="2026-07-06T00:00:00Z", change_id="b",
+                  actor=Actor(type="human", identifier="u"), framework="plain")
+    with log(tmp_path, "b").open("ab") as handle:
+        handle.write(encode_completion([
+            Event(event_id="n0", type="implementation_complete",
+                  payload={"code_subject": {"subject_id": "code:s"}}, **common),
+            Event(event_id="n1", type="code_review_not_required",
+                  payload={"subject_id": "code:s", "trusted_base": "a" * 40,
+                           "policy_digest": "b" * 64, "reason": "outside review scope"},
+                  **common)]))
+    _, summaries = load_index(tmp_path)
+    assert set(summaries) == {"a", "b", "c"}
+    for since, until in [(None, None), ("2026-07-03", None), (None, "2026-07-04"),
+                         ("2026-07-04", "2026-07-05"), ("2026-07-07", "2026-07-31")]:
+        full = build_value_report(change_log_paths(tmp_path), since=since, until=until,
+                                  workspace_root=tmp_path)
+        compact = build_value_report_from_summaries(summaries, since=since, until=until,
+                                                    workspace_root=tmp_path)
+        assert asdict(compact) == asdict(full), (since, until)
+        if since is None and until is None:  # the fixture exercises every fact
+            assert full.no_review_decisions and full.authorizations and full.reopens
+            assert full.review_records_total >= 4 and full.review_budget_hits == 2
+            assert full.findings_resolved == 1 and full.undisclosed_bypasses == 1
+            assert full.review_skips == 1 and full.external_approvals == 1
+    assert full.changes_touched == 0
+    assert build_value_report_from_summaries(
+        summaries, since=None, until=None, workspace_root=tmp_path).changes_touched == 3

@@ -208,7 +208,7 @@ def on_merge_cli(ctx: click.Context, commit: str, change: str | None) -> None:
             err=True,
         )
         sys.exit(EXIT_GENERIC)
-    refresh_state_after_emit(root)
+    refresh_state_after_emit(root, change_id)
 
     # Frozen output `data` per cli-command-surface §on-merge data.
     # `events_emitted` is the on-merge-command's own emit (`merged`).

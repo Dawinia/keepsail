@@ -646,3 +646,38 @@ def test_report_json_carries_every_reopen_record(tmp_path):
     assert [r["reason"] for r in data["reopens"]] == [
         "fold in two minor findings", "and again",
     ]
+
+
+def test_report_reads_no_change_log_once_the_index_is_current(tmp_path, monkeypatch):
+    """Plan C1.2: report is a listing command; it uses the per-Change summaries
+    kept in state.yaml, so once the index is current it opens no Change log."""
+    import io
+    from pathlib import Path
+
+    _seed(tmp_path, [
+        _imp("e1", "c1", "2026-07-01T00:00:00Z", reviewer="code-reviewer", source="codex",
+             round_id="r1", total=100, findings=("F1",)),
+        _imp("e2", "c2", "2026-07-02T00:00:00Z", reviewer="plan-reviewer", source="claude",
+             round_id="r1", total=50),
+    ])
+    first = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "report"],
+                               catch_exceptions=False)
+    assert first.exit_code == 0, first.output
+    opened: list[str] = []
+    real_open = io.open
+
+    def tracking_open(file, *args, **kwargs):
+        if Path(str(file)).name == "events.jsonl":
+            opened.append(str(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", tracking_open)
+    try:
+        again = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "report"],
+                                   catch_exceptions=False)
+    finally:
+        monkeypatch.setattr(io, "open", real_open)
+    assert again.exit_code == 0, again.output
+    assert opened == []
+    assert _json.loads(again.output)["data"]["review_tokens"] == 150
+    assert again.output == first.output

@@ -314,7 +314,7 @@ def pr_emit_opened(ctx: click.Context, pr_number: int, change: str) -> None:
             err=True,
         )
         sys.exit(EXIT_GENERIC)
-    refresh_state_after_emit(root)
+    refresh_state_after_emit(root, change)
 
     ctx_ws = WorkspaceContext(
         workspace_root=root, git_branch=None, active_change_id=change

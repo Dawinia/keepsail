@@ -534,7 +534,7 @@ def _emit_implementation_complete(
                                 hint=f"If an append was interrupted, run `keepsail change "
                                      f"recover-completion {slug}`."), err=True)
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root)
+    refresh_state_after_emit(root, slug)
     return True
 
 

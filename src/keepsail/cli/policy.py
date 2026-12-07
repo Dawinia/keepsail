@@ -82,7 +82,7 @@ def accept_policy_change(ctx: click.Context, change: str,
         idempotent = bool(prior) and prior[-1].payload == payload
         if not ctx.obj.get("json") and not ctx.obj.get("quiet"):
             click.echo(f"keepsail: risk-boundary change in {change} "
-                       f"(policy {boundary.base.digest} -> "
+                       f"(policy {boundary.base.digest or boundary.base.state} -> "
                        f"{boundary.target.digest or boundary.target.state}):")
             for line in _describe(boundary.differences, boundary.labels):
                 click.echo(line)
@@ -100,7 +100,7 @@ def accept_policy_change(ctx: click.Context, change: str,
                           actor=Actor(type="human", identifier=resolve_identity(root, None)),
                           framework=state.framework, payload=payload)
             EventWriter(change_events_path(root, event.change_id)).emit(event)
-            refresh_state_after_emit(root)
+            refresh_state_after_emit(root, event.change_id)
     except HarnessNotInitialized as exc:
         click.echo(format_error(subcommand=command, message=exc.message, hint=exc.hint), err=True)
         sys.exit(EXIT_NO_CONFIG)

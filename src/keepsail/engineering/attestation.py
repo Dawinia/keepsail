@@ -105,7 +105,10 @@ def build_attestation(root: Path, change: str) -> dict[str, Any]:
     from keepsail.core.review_verdict import read_change_events
     from keepsail.core.risk_boundary import read_checks, read_policy_side
     from keepsail.core.scope_match import resolve_commit
-    from keepsail.core.transition_guard import validate_delivery_obligations
+    from keepsail.core.transition_guard import (
+        require_owner_acceptance,
+        validate_delivery_obligations,
+    )
 
     events_file = change_events_path(root, change)
     if not events_file.exists():
@@ -156,16 +159,27 @@ def build_attestation(root: Path, change: str) -> dict[str, Any]:
             if no_review is None or no_review.payload.get("trusted_base") != base:
                 raise ApprovalError("the attestation lacks the current no-review decision")
             verify_no_review_binding(root, no_review, code)
+        accepted = None
         if basis["mode"] == "accepted":
             accepted = next((event for event in reversed(events)
                              if event.event_id == basis.get("acceptance_event_id")), None)
             if accepted is None:
                 raise ApprovalError("the policy acceptance used by this delivery is not retained")
-            # Actor and time live on the event envelope, not in the payload.
-            authorization = {"acceptance": accepted.payload, "event_id": accepted.event_id,
-                             "actor": {"type": accepted.actor.type,
-                                       "identifier": accepted.actor.identifier},
-                             "ts": accepted.timestamp}
+    else:
+        # No enabled policy at the trusted base: a change to the required checks or
+        # a listed workflow file still needs the declaration and the owner's
+        # acceptance (plan C2.1).
+        from keepsail.core.risk_boundary import delivery_risk_boundary
+
+        boundary = delivery_risk_boundary(root, base=base, head=resolve_commit(root))
+        accepted = (require_owner_acceptance(boundary, state, events_file)
+                    if boundary.changed else None)
+    if accepted is not None:
+        # Actor and time live on the event envelope, not in the payload.
+        authorization = {"acceptance": accepted.payload, "event_id": accepted.event_id,
+                         "actor": {"type": accepted.actor.type,
+                                   "identifier": accepted.actor.identifier},
+                         "ts": accepted.timestamp}
     contract = read_checks(root, base, strict=side.v2 is not None)
     found = latest_conclusions(events, product_tree(root, code["head"]))
     conclusions = found[1] if found is not None else None

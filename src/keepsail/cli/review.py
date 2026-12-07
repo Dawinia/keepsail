@@ -402,7 +402,7 @@ def import_evidence(ctx: click.Context, change: str, evidence_path: str) -> None
     except (ApprovalError, EmitPreconditionError, GitScopeError) as exc:
         click.echo(format_error(subcommand=subcommand, message=str(exc)), err=True)
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root)
+    refresh_state_after_emit(root, change)
     data = {
         "change": change,
         "evidence_id": evidence["evidence_id"],

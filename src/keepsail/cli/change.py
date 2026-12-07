@@ -90,7 +90,7 @@ def recover_completion(ctx: click.Context, slug: str) -> None:
         root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
         recovered = EventWriter(change_events_path(root, slug)).recover_completion(change=slug)
         if recovered:
-            refresh_state_after_emit(root)
+            refresh_state_after_emit(root, slug)
         data = {"change_id": slug, "recovered": recovered}
         if ctx.obj.get("json"):
             click.echo(json_envelope(command="change recover-completion", status="pass",
@@ -167,7 +167,7 @@ def start(
         sys.exit(EXIT_VALIDATION)
     # B-3 wiring (Task 1.9): keep state.yaml current after every emit so
     # downstream gate decisions don't read a lagged cache.
-    refresh_state_after_emit(root)
+    refresh_state_after_emit(root, slug)
     click.echo(f"started change {slug}")
     sys.exit(EXIT_OK)
 
@@ -219,7 +219,7 @@ def abandon(ctx: click.Context, slug: str, reason: str) -> None:
         )
         sys.exit(EXIT_VALIDATION)
     # B-3 wiring (Task 1.9): same rationale as `change start`.
-    refresh_state_after_emit(root)
+    refresh_state_after_emit(root, slug)
     click.echo(f"abandoned {slug}")
     sys.exit(EXIT_OK)
 

@@ -316,7 +316,7 @@ def ready(
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root)
+    refresh_state_after_emit(root, ev.change_id)
     _warn_revoked_plan_artifacts(recorded_artifacts, cs)
 
     new_cs = derive_state(change_events_path(root, slug)).get(slug)
@@ -468,7 +468,7 @@ def redeclare(
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root)
+    refresh_state_after_emit(root, ev.change_id)
 
     new_cs = derive_state(change_events_path(root, slug)).get(slug)
     new_state = new_cs.current_state if new_cs is not None else None
@@ -571,7 +571,7 @@ def withdraw(ctx: click.Context, slug: str, candidate: str, reason: str) -> None
     except EmitPreconditionError as exc:
         click.echo(format_error(subcommand="plan withdraw", message=str(exc)), err=True)
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root)
+    refresh_state_after_emit(root, ev.change_id)
     new_state = derive_state(change_events_path(root, slug)).get(slug)
     state_name = new_state.current_state if new_state is not None else None
     if ctx.obj.get("json"):

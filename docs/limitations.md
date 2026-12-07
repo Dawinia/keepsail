@@ -124,11 +124,6 @@ trusted verifier.
   (`init` or `policy enable`), committed to the target branch before branch
   protection and CI are enabled. That adoption step does not pass through
   keepsail's gate.
-- Without an enabled recognition policy on the trusted base, a change to the
-  required checks (`.harness/verification.yaml` or a workflow file a CI-sourced
-  check is concluded by) is not gated as a risk-boundary change: there is no
-  baseline to compare against, and the first enabled policy is the owner's
-  adoption.
 - A `policy accept` record (and the v3 `authorization` that carries it) is
   visible owner evidence in the ledger, the attestation and the PR, not a
   cryptographic identity. In a single-person setup the agent shares the

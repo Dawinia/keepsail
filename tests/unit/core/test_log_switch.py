@@ -110,10 +110,52 @@ def test_abandon_open_after_the_switch_does_not_read_the_former_log(
 
 def test_owner_abandoning_open_changes_is_recorded(tmp_path: Path) -> None:
     _legacy(tmp_path, ("open-one", "intent_declared"))
-    record = switch_abandoning(tmp_path, confirmation="interactive 'abandon 1'")
+    record = switch_abandoning(tmp_path, confirmed=["open-one"],
+                               confirmation="interactive 'abandon 1'")
     assert record["abandoned"] == ["open-one"]
     assert record["owner_confirmation"] == "interactive 'abandon 1'"
     ensure_switched(tmp_path)  # switched from now on
+
+
+def test_abandoning_refuses_when_open_changes_differ_from_the_confirmed_list(
+        tmp_path: Path) -> None:
+    legacy = _legacy(tmp_path, ("open-one", "intent_declared"))
+    # Another (older-release) process opens a Change after the owner confirmed.
+    EventWriter(legacy).emit(_make_event("open-two", "intent_declared"))
+    with pytest.raises(LogSwitchError, match="changed since the owner confirmed"):
+        switch_abandoning(tmp_path, confirmed=["open-one"],
+                          confirmation="interactive 'abandon 1'")
+    assert not switch_record_path(tmp_path).exists()
+
+
+def test_abandoning_with_an_empty_confirmation_refuses_when_something_is_open(
+        tmp_path: Path) -> None:
+    _legacy(tmp_path, ("open-one", "intent_declared"))
+    with pytest.raises(LogSwitchError, match="changed since the owner confirmed"):
+        switch_abandoning(tmp_path, confirmed=[], confirmation="")
+    assert not switch_record_path(tmp_path).exists()
+
+
+def test_abandon_open_cli_refuses_when_the_former_log_changes_after_confirmation(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import keepsail.core.log_switch as log_switch
+
+    legacy = _legacy(tmp_path, ("done", "intent_declared"), ("done", "intent_abandoned"))
+    real = log_switch.open_legacy_changes
+    calls = {"n": 0}
+
+    def racing(root: Path):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if calls["n"] == 2:  # between the owner's snapshot and the record
+            EventWriter(legacy).emit(_make_event("late", "intent_declared"))
+        return real(root)
+
+    monkeypatch.setattr(log_switch, "open_legacy_changes", racing)
+    result = CliRunner().invoke(
+        main, ["--workspace", str(tmp_path), "state", "switch", "--abandon-open"])
+    assert result.exit_code == 2, result.output
+    assert "changed since the owner confirmed" in result.output
+    assert not switch_record_path(tmp_path).exists()
 
 
 def test_abandoning_needs_the_owner_at_a_terminal(tmp_path: Path) -> None:
@@ -146,10 +188,14 @@ def _logs_opened_while_working_on(root: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(io, "open", tracking_open)
     try:
         EventWriter(change_events_path(root, "x")).emit(_make_event("x", "plan_ready"))
-        refresh_state_after_emit(root)
-        assert load_change_index(root)["x"].current_state == "AWAITING_PLAN_REVIEW"
+        refresh_state_after_emit(root, "x")
     finally:
         monkeypatch.setattr(io, "open", real_open)
+    from keepsail.core.paths import state_path
+    from keepsail.core.state_yaml import read_state_yaml
+
+    assert (read_state_yaml(state_path(root))["changes"]["x"]["current_state"]
+            == "AWAITING_PLAN_REVIEW")
     return opened
 
 
@@ -238,7 +284,8 @@ def test_former_log_with_an_open_v2_change_is_refused_and_can_be_abandoned(
         ensure_switched(tmp_path)
     assert excinfo.value.open_changes == [attested]
     assert not switch_record_path(tmp_path).exists()
-    record = switch_abandoning(tmp_path, confirmation="interactive 'abandon 1'")
+    record = switch_abandoning(tmp_path, confirmed=[attested],
+                               confirmation="interactive 'abandon 1'")
     assert record["abandoned"] == [attested]
 
 
@@ -327,3 +374,48 @@ def test_refresh_drops_index_entries_without_a_change_log(tmp_path: Path) -> Non
     result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "status"])
     assert result.exit_code == 0, result.output
     assert [c["change_id"] for c in json.loads(result.output)["data"]["changes"]] == ["x"]
+
+
+def test_status_of_one_change_reads_only_its_own_log(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plan C1.2: a command about one Change refreshes only that Change's index
+    entry, even when state.yaml is missing and other logs are unindexed."""
+    from keepsail.core.paths import state_path
+
+    (tmp_path / ".harness").mkdir()
+    for n in range(5):
+        EventWriter(change_events_path(tmp_path, f"old-{n}")).emit(_make_event(f"old-{n}"))
+    EventWriter(change_events_path(tmp_path, "x")).emit(_make_event("x"))
+    refresh_state_after_emit(tmp_path)
+    state_path(tmp_path).unlink()
+    opened: set[str] = set()
+    real_open = io.open
+
+    def tracking_open(file, *args, **kwargs):  # type: ignore[no-untyped-def]
+        path = Path(str(file))
+        if path.name == "events.jsonl":
+            opened.add(path.parent.name)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", tracking_open)
+    try:
+        result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "status", "x"])
+        unknown = CliRunner().invoke(main, ["--workspace", str(tmp_path), "status", "nope"])
+    finally:
+        monkeypatch.setattr(io, "open", real_open)
+    assert result.exit_code == 0, result.output
+    assert unknown.exit_code == 2 and "unknown change slug" in unknown.output
+    assert opened == {"x"}
+    assert set(load_change_index(tmp_path)) == {"x", *(f"old-{n}" for n in range(5))}
+
+
+def test_emitting_for_one_change_does_not_fold_other_changes(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An interrupted refresh left another Change's log unindexed: the next emit
+    path for Change x still reads only x's log."""
+    (tmp_path / ".harness").mkdir()
+    EventWriter(change_events_path(tmp_path, "x")).emit(_make_event("x"))
+    refresh_state_after_emit(tmp_path)
+    # Appended without a refresh (an interrupted post-emit refresh).
+    EventWriter(change_events_path(tmp_path, "other")).emit(_make_event("other"))
+    assert _logs_opened_while_working_on(tmp_path, monkeypatch) <= {"x"}

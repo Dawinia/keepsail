@@ -197,19 +197,28 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    from keepsail.core.post_emit import load_change_index
+    from keepsail.core.post_emit import load_change_index, refresh_state_after_emit
 
-    derived = load_change_index(root)
     if all_changes:
-        target = list(derived.values())
+        target = list(load_change_index(root).values())
     elif slug:
+        # A command about one Change reads only that Change's log and refreshes
+        # only its index entry (plan C1.2).
+        try:
+            log = change_events_path(root, slug)
+        except ValueError:
+            log = None
+        known = None
+        if log is not None and log.is_file():
+            refresh_state_after_emit(root, slug)
+            known = derive_state(log).get(slug)
         # Identifier semantics: a specific slug is an object identifier, NOT a
         # filter. When the user names a specific object that doesn't exist, exit
         # with EXIT_VALIDATION + actionable error — matches `change resume
         # <unknown>` (this CLI), `git show <bad-sha>`, `docker inspect <missing>`,
         # `kubectl get pod <missing>`, `gh pr view <missing>`. Filter commands
         # (`change list`) returning empty stays exit 0.
-        if slug not in derived:
+        if known is None:
             click.echo(
                 format_error(
                     subcommand="status",
@@ -219,8 +228,9 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 err=True,
             )
             sys.exit(EXIT_VALIDATION)
-        target = [derive_state(change_events_path(root, slug))[slug]]
+        target = [known]
     else:
+        derived = load_change_index(root)
         # No args → the most recently active non-terminal change, via the shared
         # resolver (same definition gate/resume/done use — never drifts).
         active_id = pick_active_change(
