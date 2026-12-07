@@ -67,7 +67,7 @@ jobs:
               assert mode in (b"100644", b"100755") and kind == b"blob", "nonregular attestation"
               assert path.parts[:2] == (".harness", "attestations")
               assert len(path.parts) == 3 or (
-                  len(path.parts) == 4 and path.parts[2] in ("v2", "v3")
+                  len(path.parts) == 4 and path.parts[2] in ("v2", "v3", "v4")
               ), "unsupported attestation location"
               assert path.suffix == ".jsonl" and ".." not in path.parts
               destination = root.joinpath(*path.parts)
