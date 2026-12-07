@@ -138,6 +138,13 @@ def _read_entries(path: Path) -> dict[str, Any]:
     return dict(changes) if isinstance(changes, dict) else {}
 
 
+def _index_readable(path: Path) -> bool:
+    try:
+        return isinstance(read_state_yaml(path).get("changes"), dict) if path.is_file() else False
+    except (ValueError, OSError):
+        return False
+
+
 def _write_entries(path: Path, entries: dict[str, Any]) -> None:
     entries = {cid: r for cid, r in entries.items() if _unfinished(r)}
     latest = max(entries.values(), key=lambda r: str(r.get("last_event_at", "")), default=None)
@@ -180,6 +187,11 @@ def refresh_state_after_emit(workspace_root: Path, change_id: str | None = None,
             return _refresh_all(workspace_root, full=full)[1]
         log = change_events_path(workspace_root, change_id)
         path = state_path(workspace_root)
+        if not _index_readable(path):
+            # A missing or unreadable index is repaired from every Change's summary
+            # (the disclosed cache repair); writing back only this Change would
+            # hide the other unfinished Changes from the hook.
+            return _refresh_all(workspace_root, full=False)[1]
         entries = _read_entries(path)
         if not log.is_file():
             if change_id in entries:

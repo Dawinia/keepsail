@@ -52,8 +52,14 @@ def _legacy(root: Path) -> Path:
 def open_legacy_changes(root: Path) -> tuple[str | None, list[str]]:
     """(sha256 of the former log or None, unfinished Changes in it)."""
     legacy = _legacy(root)
-    if not legacy.is_file():
+    if not os.path.lexists(legacy):
         return None, []
+    if legacy.is_symlink() or not legacy.is_file():
+        # A directory, a dangling or any symlink is not an absent former log:
+        # it may stand for history that cannot be read here.
+        raise LogSwitchError(
+            "the former event log .harness/events.jsonl cannot be read (not a regular file)",
+            "Make it a readable regular file or remove it deliberately; nothing was changed.")
     try:
         content = legacy.read_bytes()
     except OSError as exc:

@@ -543,3 +543,23 @@ def test_event_log_keeps_each_changes_append_order(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     ids = [row["event_id"] for row in json.loads(result.output)["data"]["events"]]
     assert ids.index(first.event_id) < ids.index(second.event_id)
+
+
+def test_former_log_that_is_not_a_regular_file_refuses(tmp_path: Path) -> None:
+    (tmp_path / ".harness" / "events.jsonl").mkdir(parents=True)
+    with pytest.raises(LogSwitchError, match="not a regular file"):
+        ensure_switched(tmp_path)
+    assert not switch_record_path(tmp_path).exists()
+
+
+def test_single_change_refresh_repairs_a_missing_index_completely(tmp_path: Path) -> None:
+    (tmp_path / ".harness").mkdir()
+    for cid in ("a", "b"):
+        EventWriter(change_events_path(tmp_path, cid)).emit(_make_event(cid))
+    refresh_state_after_emit(tmp_path)
+    state = tmp_path / ".harness" / "state.yaml"
+    state.unlink()
+    EventWriter(change_events_path(tmp_path, "a")).emit(_make_event("a", "plan_ready"))
+    refresh_state_after_emit(tmp_path, "a")
+    text = state.read_text(encoding="utf-8")
+    assert "\n  a:" in text and "\n  b:" in text
