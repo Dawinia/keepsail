@@ -4,7 +4,8 @@ import pytest
 
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
+    change_events_path,
+    change_log_paths,
     find_harness_root,
     gate_blocks_path,
     gates_yaml_path,
@@ -39,7 +40,10 @@ def test_find_harness_root_raises_when_missing(tmp_path: Path):
 
 
 def test_path_helpers(tmp_path: Path):
-    assert events_path(tmp_path) == tmp_path / ".harness" / "events.jsonl"
+    assert change_events_path(tmp_path, "c1") == (
+        tmp_path / ".harness" / "changes" / "c1" / "events.jsonl"
+    )
+    assert change_log_paths(tmp_path) == []  # computing a path creates nothing
     assert state_path(tmp_path) == tmp_path / ".harness" / "state.yaml"
     assert lock_path(tmp_path, "state") == tmp_path / ".harness" / ".state.lock"
 

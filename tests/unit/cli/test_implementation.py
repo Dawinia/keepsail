@@ -15,12 +15,13 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path
 from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.ulid import new_event_id
 from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from tests.change_logs import all_bytes, all_lines
 
 
 def test_automatic_coverage_rechecks_inputs_before_native_append(context_workspace, monkeypatch):
@@ -35,20 +36,19 @@ def test_automatic_coverage_rechecks_inputs_before_native_append(context_workspa
         return result
 
     monkeypatch.setattr(implementation, "implementation_coverage", changed_after_snapshot)
-    path = w.root / ".harness/events.jsonl"
-    before = path.read_bytes()
+    before = all_bytes(w.root)
     value = {"affected_commitments": ["db"], "conclusion": "within_approval",
              "reasons": ["Same approved persistence"], "references": ["plan.md"]}
     result = w.runner.invoke(main, ["--workspace", str(w.root), "implementation", "record",
                                     "change-a", "--assessment", "-"], input=json.dumps(value))
     assert result.exit_code == EXIT_VALIDATION, (result.output, result.exception)
     assert "inputs changed before append" in result.output
-    assert path.read_bytes() == before
+    assert all_bytes(w.root) == before
 
 
 def _seed(ws: Path, slug: str, *types: str) -> None:
     (ws / ".harness").mkdir(parents=True, exist_ok=True)
-    w = EventWriter(events_path(ws))
+    w = EventWriter(change_events_path(ws, slug))
     for t in types:
         w.emit(
             Event(
@@ -65,12 +65,12 @@ def _seed(ws: Path, slug: str, *types: str) -> None:
 
 
 def _state(ws: Path, slug: str) -> str | None:
-    cs = derive_state(events_path(ws)).get(slug)
+    cs = derive_state(change_events_path(ws, slug)).get(slug)
     return cs.current_state if cs else None
 
 
 def _events(ws: Path) -> list[dict]:
-    return [json.loads(ln) for ln in events_path(ws).read_text().splitlines() if ln.strip()]
+    return [json.loads(ln) for ln in all_lines(ws)]
 
 
 def _to_plan_approved(ws: Path, slug: str) -> None:
@@ -165,11 +165,11 @@ def test_reopen_returns_awaiting_code_review_to_editing(tmp_path: Path) -> None:
 
 def test_reopen_returns_rejected_code_to_editing(tmp_path: Path) -> None:
     _seed(tmp_path, "c", *_FROZEN, "code_review_failed")
-    before = events_path(tmp_path).read_bytes()
+    before = change_events_path(tmp_path, "c").read_bytes()
     result = _reopen(tmp_path, "c", reason="freeze corrected code after rejection")
     assert result.exit_code == EXIT_OK, result.output
     assert _state(tmp_path, "c") == "IMPLEMENTATION_IN_PROGRESS"
-    assert events_path(tmp_path).read_bytes().startswith(before)
+    assert change_events_path(tmp_path, "c").read_bytes().startswith(before)
     assert _events(tmp_path)[-1]["type"] == "implementation_invalidated"
 
 

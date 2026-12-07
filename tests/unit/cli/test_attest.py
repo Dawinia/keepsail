@@ -9,6 +9,7 @@ from click.testing import CliRunner
 
 import keepsail.cli.attest as attest_mod
 from keepsail.cli import main
+from tests.change_logs import all_bytes, write_lines
 
 
 def _inactive_git_base(root: Path) -> None:
@@ -26,11 +27,11 @@ def _inactive_git_base(root: Path) -> None:
 def _init(root: Path) -> None:
     _inactive_git_base(root)
     (root / ".harness").mkdir(parents=True, exist_ok=True)
-    (root / ".harness" / "events.jsonl").write_text(
+    write_lines(root, [
         '{"change_id":"s","type":"intent_declared","event_id":"e1",'
         '"timestamp":"2026-06-04T00:00:00Z","actor":{"type":"human","identifier":"t"},'
         '"framework":"plain","payload":{}}\n'
-    )
+    ])
 
 
 def test_external_disclosure_names_provenance_without_claiming_independence():
@@ -68,13 +69,12 @@ def test_attest_write_creates_file(tmp_path):
 @pytest.mark.parametrize("output_format", ["v2"])
 def test_explicit_format_without_policy_fails_before_writing(tmp_path, output_format):
     _init(tmp_path)
-    events = tmp_path / ".harness/events.jsonl"
-    before = events.read_bytes()
+    before = all_bytes(tmp_path)
     result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "attest", "write",
                                       "s", "--format", output_format])
     assert result.exit_code == 1
     assert "requires an activated knowledge policy" in result.output
-    assert events.read_bytes() == before
+    assert all_bytes(tmp_path) == before
     assert not (tmp_path / ".harness/attestations").exists()
 
 
@@ -257,14 +257,14 @@ def test_verify_quiet_suppresses_disclosure(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # Part C.3: gate-bypass disclosure (merge blocker + write-side clear)
 # --------------------------------------------------------------------------- #
-from keepsail.core.paths import events_path  # noqa: E402
+from keepsail.core.paths import change_events_path  # noqa: E402
 
 
 def _seed_lifecycle(root: Path, slug: str, author: str, reviewer: str) -> EventWriter:
-    """Emit a full READY_TO_MERGE lifecycle for *slug* into the workspace events.jsonl."""
+    """Emit a full READY_TO_MERGE lifecycle for *slug* into the Change's own log."""
     _inactive_git_base(root)
     (root / ".harness").mkdir(parents=True, exist_ok=True)
-    w = EventWriter(events_path(root))
+    w = EventWriter(change_events_path(root, slug))
     _emit_id(w, "intent_declared", slug, author)
     _emit_id(w, "plan_ready", slug, "cli", {"scope": {"files": ["src/x.py"]}})
     _emit_id(w, "plan_approved", slug, "cli")

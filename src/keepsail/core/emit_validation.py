@@ -47,6 +47,7 @@ from keepsail.core.approval import (
     validate_plan_subject,
 )
 from keepsail.core.events import Event, EventSchemaError, effective_event_lines, parse_event_line
+from keepsail.core.paths import workspace_of_log
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.state import ChangeState
 from keepsail.core.transitions import INVALID, compute_target_state
@@ -194,7 +195,7 @@ def validate_preconditions(
         if not held:
             from keepsail.core.knowledge import read_inputs
 
-            held.append(read_inputs(events_file.parent.parent, events_file=events_file,
+            held.append(read_inputs(workspace_of_log(events_file), events_file=events_file,
                                     snapshot=(content, lines)))
         return held[0]
 
@@ -243,7 +244,7 @@ def _validate_authority(events_file: Path, new_event: Event, *,
     if lines is None:
         lines = ledger_snapshot(events_file)[1]
     try:
-        root = events_file.parent.parent
+        root = workspace_of_log(events_file)
         current = derive_state_from_lines(list(lines), _effective=True).get(new_event.change_id)
 
         def verify_local_evidence(evidence: dict[str, Any]) -> None:
@@ -641,7 +642,7 @@ def _validate_git_subject(events_file: Path, subject: dict[str, object], *,
                           knowledge_inputs: Any = None) -> None:
     """Recompute a code subject before accepting a new-contract milestone."""
     expected = make_code_subject(
-        events_file.parent.parent,
+        workspace_of_log(events_file),
         change_id=str(subject["change_id"]),
         approval_id=str(subject["approval_id"]),
         base=str(subject["base"]),
@@ -781,7 +782,7 @@ def _find_ordering_violations(
                 from keepsail.core.no_review import verify_no_review_binding
 
                 try:
-                    verify_no_review_binding(repository_root or events_file.parent.parent,
+                    verify_no_review_binding(repository_root or workspace_of_log(events_file),
                                              ev, completed_subject)
                 except (ApprovalError, GitScopeError, TypeError, KeyError, ValueError) as exc:
                     error = str(exc)

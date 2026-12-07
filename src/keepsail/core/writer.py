@@ -163,6 +163,12 @@ class EventWriter:
         """
         if not events:
             return
+        if self.path.parent.parent.name == "changes":
+            owner = self.path.parent.name
+            stray = [e.change_id for e in events if e.change_id != owner]
+            if stray:
+                raise EmitPreconditionError(
+                    f"event for Change {stray[0]!r} cannot be written to the log of {owner!r}")
         completion = any(event.type == "code_review_not_required" for event in events)
         if completion and (skip_validation or historical_replay):
             raise EmitPreconditionError("no-review completion requires strict validation")

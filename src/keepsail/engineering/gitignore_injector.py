@@ -87,6 +87,7 @@ GITIGNORE_END_MARKER = "# <<< keepsail gitignore"
 _CANONICAL_PATHS: tuple[str, ...] = (
     ".harness/state.yaml",
     ".harness/events.jsonl",
+    ".harness/changes/",
     ".harness/gate-blocks.jsonl",
     ".harness/sensor-results/",
     ".harness/verification-results/",

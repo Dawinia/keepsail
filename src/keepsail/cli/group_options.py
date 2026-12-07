@@ -27,6 +27,8 @@ Refs: private/OPEN-ITEMS.md #6 S8-misleading.
 """
 from __future__ import annotations
 
+from typing import Any
+
 import click
 from click.exceptions import NoSuchOption, UsageError
 
@@ -80,6 +82,23 @@ class GroupAwareCommand(click.Command):
     propagate unchanged so Click's built-in "Did you mean" suggestions
     for typos still work.
     """
+
+    def invoke(self, ctx: click.Context) -> Any:
+        """A workspace that has not switched to per-Change logs refuses every command
+        that reads or writes a Change, with the same message (plan C1.4)."""
+        from keepsail.core.log_switch import LogSwitchError
+
+        try:
+            return super().invoke(ctx)
+        except LogSwitchError as exc:
+            import sys
+
+            from keepsail.cli.errors import format_error
+            from keepsail.exit_codes import EXIT_VALIDATION
+
+            click.echo(format_error(subcommand=ctx.command_path.partition(" ")[2] or "keepsail",
+                                    message=exc.message, hint=exc.hint), err=True)
+            sys.exit(EXIT_VALIDATION)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         try:

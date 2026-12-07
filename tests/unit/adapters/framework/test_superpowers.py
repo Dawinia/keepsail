@@ -15,11 +15,11 @@ from keepsail.adapters.framework.superpowers import (
     _parse_frontmatter,
 )
 from keepsail.core.events import Actor, Event, serialize_event
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path
 
 
 def _seed_event(workspace: Path, change: str, event_type: str) -> None:
-    """Append one event line to events.jsonl so observe()'s `seen` dedup sees it."""
+    """Append one event line to the Change's log so observe()'s `seen` dedup sees it."""
     (workspace / ".harness").mkdir(parents=True, exist_ok=True)
     ev = Event(
         event_id="ev_seed",
@@ -30,7 +30,8 @@ def _seed_event(workspace: Path, change: str, event_type: str) -> None:
         framework="superpowers",
         payload={},
     )
-    p = events_path(workspace)
+    p = change_events_path(workspace, change)
+    p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("a", encoding="utf-8") as fh:
         fh.write(serialize_event(ev) + "\n")
 

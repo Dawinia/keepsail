@@ -38,6 +38,7 @@ from keepsail.core.events import (
     parse_event_line,
     serialize_event,
 )
+from keepsail.core.paths import change_events_path, workspace_of_log
 from keepsail.core.scope_match import file_text_at_commit, resolve_commit
 
 RECOVERY_EVENT = "historical_change_recovered"
@@ -306,7 +307,7 @@ def prepare_recovery(
         if retained is not None:
             checked = validate_code_subject(retained, change_id=change)
             check_git_subject(checked, checked["head"])
-    target_path = events_file or root / ".harness/events.jsonl"
+    target_path = events_file or change_events_path(root, change)
     physical = prefix if prefix is not None else (
         target_path.read_bytes() if target_path.exists() else b""
     )
@@ -388,7 +389,7 @@ def validate_recovery(events_file: Path, event: Event, *, prefix: bytes | None =
     payload = event.payload
     retained_history(payload, event.change_id)
     physical = prefix if prefix is not None else events_file.read_bytes()
-    expected = prepare_recovery(events_file.parent.parent, event.change_id,
+    expected = prepare_recovery(workspace_of_log(events_file), event.change_id,
                                 payload["source_commit"], payload["pr"], prefix=physical)
     _need(not expected["idempotent_replay"], "recovery was already recorded")
     text = physical.decode("utf-8")

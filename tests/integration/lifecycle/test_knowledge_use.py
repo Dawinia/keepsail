@@ -12,6 +12,7 @@ import pytest
 
 from keepsail.core.approval import make_code_subject
 from keepsail.core.knowledge import KnowledgeError, prepare
+from keepsail.core.paths import change_events_path
 from keepsail.core.reducer import derive_state
 from tests.integration.lifecycle.test_knowledge_gate import (
     CONFIG,
@@ -26,7 +27,7 @@ TIER2_BODY = ("Records live in one place.\n\n```review\n"
 
 
 def state(w: Workspace, change: str):
-    return derive_state(w.root / ".harness/events.jsonl")[change]
+    return derive_state(change_events_path(w.root, change))[change]
 
 
 def deliver(w: Workspace, change: str, scope: str | None = None, *, code: int = 0) -> dict:
@@ -298,7 +299,8 @@ def test_commit_problems_read_only_commits(anchored_workspace):
     w.deliver()
     w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "still one file each")
     notes = [r for r in json.loads(json.dumps(
-        __import__("keepsail.core.knowledge", fromlist=["read_inputs"]).read_inputs(w.root)
+        __import__("keepsail.core.knowledge", fromlist=["read_inputs"])
+        .read_inputs(w.root, "change-a")
         .ledger["reconciles"]))]
     head = git(w.root, "rev-parse", "HEAD")
     records = records_at_commit(w.root, head).records.values()
@@ -345,7 +347,7 @@ def test_a_new_anchor_counts_locally_once_added_as_it_will_at_the_gate(anchored_
     out = w.cli("knowledge", "check", "--change", "change-a", code=2)
     assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
     w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "a second home")
-    notes = list(read_inputs(w.root).ledger["reconciles"])
+    notes = list(read_inputs(w.root, "change-a").ledger["reconciles"])
     assert set(notes[-1]["anchors"]) == {"src/store.py", "src/extra.py"}
     git(w.root, "commit", "-qm", "add extra")
     head = git(w.root, "rev-parse", "HEAD")
@@ -368,7 +370,7 @@ def test_a_non_ascii_path_counts_locally_as_at_the_gate(anchored_workspace):
     out = w.cli("knowledge", "check", "--change", "change-a", code=2)
     assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
     w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "a second home")
-    notes = list(read_inputs(w.root).ledger["reconciles"])
+    notes = list(read_inputs(w.root, "change-a").ledger["reconciles"])
     assert set(notes[-1]["anchors"]) == {"src/store.py", name}
     git(w.root, "commit", "-qm", "add non-ascii")
     head = git(w.root, "rev-parse", "HEAD")
@@ -414,7 +416,7 @@ def test_an_anchor_in_a_file_with_a_nul_byte_counts_everywhere(anchored_workspac
     missing = commit_problems(w.root, base="main", head=head, head_records=records, notes=[])
     assert [(p.record_id, p.reason) for p in missing] == [("d-store", "missing")]
     w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "binary-ish home")
-    notes = list(read_inputs(w.root).ledger["reconciles"])
+    notes = list(read_inputs(w.root, "change-a").ledger["reconciles"])
     assert "src/zero_byte.py" in notes[-1]["anchors"]
     assert commit_problems(w.root, base="main", head=head, head_records=records,
                            notes=notes) == []

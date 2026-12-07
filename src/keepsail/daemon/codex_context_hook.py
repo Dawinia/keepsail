@@ -30,6 +30,7 @@ from keepsail.core.knowledge import (
     load_ledger,
     load_policy,
 )
+from keepsail.core.paths import change_events_path
 
 
 def start_session(root: Path, payload: dict[str, Any], *, cli_executable: str) -> dict[str, Any]:
@@ -109,7 +110,7 @@ def _hint(root: Path, session: str) -> dict[str, Any] | None:
     projection = project_context(root, entry["change_id"])
     try:
         manifest = read_manifest(root, entry)
-        ledger, _ = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+        ledger, _ = load_ledger(change_events_path(root, entry["change_id"]), load_policy(root))
         compact = compact_context_observation(ledger, entry, manifest)
         complete = compact is not None or len({
             validate_return(root, entry, manifest, r)

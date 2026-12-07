@@ -9,8 +9,7 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.approval import recognition_policy_digest
-from keepsail.core.paths import events_path
-from keepsail.core.reducer import derive_state
+from tests.change_logs import derive_all
 
 
 def git(root, *args):
@@ -51,7 +50,7 @@ def test_import_uses_committed_base_despite_candidate_policy_replacement(tmp_pat
     ready = cli("plan", "ready", "test", "--plan", "plan.md", "--scope", "[plan.md]",
                 "--commitment", "goal=Approved objective")
     assert ready.exit_code == 0, ready.output
-    subject = derive_state(events_path(root))["test"].pending_revision["subject"]["subject_id"]
+    subject = derive_all(root)["test"].pending_revision["subject"]["subject_id"]
 
     def evidence(policy, evidence_id):
         process = policy["process"]
@@ -70,4 +69,4 @@ def test_import_uses_committed_base_despite_candidate_policy_replacement(tmp_pat
                                    "test", "--evidence", "-"], input=evidence(baseline, "old"))
     assert accepted.exit_code == 0, accepted.output
     assert json.loads(accepted.output)["data"]["trusted_base"] == base
-    assert derive_state(events_path(root))["test"].current_state == "PLAN_APPROVED"
+    assert derive_all(root)["test"].current_state == "PLAN_APPROVED"

@@ -14,12 +14,14 @@ from click.testing import CliRunner
 from keepsail.cli import main
 from keepsail.core.approval import ApprovalError, make_code_subject, recognition_policy_digest
 from keepsail.core.knowledge import KnowledgeError, load_policy, policy_digest
+from keepsail.core.paths import change_events_path, change_log_paths
 from keepsail.core.reducer import derive_state
 from keepsail.engineering.attestation import (
     _knowledge_attestation,
     parse_name_status,
     verify_attestations,
 )
+from tests.change_logs import all_bytes
 from tests.unit.core.test_knowledge import Workspace, git, policy
 
 
@@ -39,7 +41,7 @@ class BootstrapWorkspace(Workspace):
         )
         (root / "plan.md").write_text("# Deliver a first policy candidate\n", encoding="utf-8")
         (root / ".gitignore").write_text(
-            ".harness/events.jsonl\n.harness/state.yaml\n.harness/.*.lock\ninput*.json\n",
+            ".harness/events.jsonl\n.harness/changes/\n.harness/state.yaml\n.harness/.*.lock\ninput*.json\n",
             encoding="utf-8",
         )
         self.marker = root.parent / (root.name + "-check-ran")
@@ -87,7 +89,7 @@ class BootstrapWorkspace(Workspace):
         self.cli("plan", "ready", slug, "--plan", "plan.md", "--scope",
                  "[plan.md, .harness/knowledge-recognition.yaml]", "--commitment",
                  "P1=Deliver an owner-controlled first policy candidate")
-        state = derive_state(self.root / ".harness/events.jsonl")[slug]
+        state = derive_state(change_events_path(self.root, slug))[slug]
         self.approve(slug, "plan", state.pending_revision["subject"]["subject_id"])
 
 
@@ -102,7 +104,7 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
         w.candidate()
     git(tmp_path, "add", ".harness/knowledge-recognition.yaml")
     git(tmp_path, "commit", "-qm", "deliver candidate without activating it")
-    log = tmp_path / ".harness/events.jsonl"
+    log = change_events_path(tmp_path, "change-a")
     state = derive_state(log)["change-a"]
     original_plan = state.effective_approval.copy()
     assert "knowledge_basis" not in state.effective_approval["subject"]
@@ -185,7 +187,8 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
     w.cli("implementation", "start", "change-b")
     candidate.unlink()
     w.cli("knowledge", "show", code=3)
-    log.unlink()
+    for path in change_log_paths(tmp_path):
+        path.unlink()
     (tmp_path / ".harness/state.yaml").unlink(missing_ok=True)
     verdict = verify_attestations(tmp_path, diff, base=inactive_base, head="HEAD")
     assert verdict.ok, verdict.blockers
@@ -208,15 +211,14 @@ def test_invalid_first_candidate_fails_without_lifecycle_append(tmp_path, mutati
     elif mutation == "unreadable":
         path.unlink()
         path.mkdir()
-    log = tmp_path / ".harness/events.jsonl"
-    before = log.read_bytes()
+    before = all_bytes(tmp_path)
     w.cli("knowledge", "show", code=3)
     result = w.runner.invoke(main, [
         "--workspace", str(tmp_path), "plan", "ready", "change-a", "--plan", "plan.md",
         "--scope", "[plan.md]", "--commitment", "P1=test",
     ])
     assert result.exit_code != 0
-    assert log.read_bytes() == before
+    assert all_bytes(tmp_path) == before
 
 
 def test_missing_trusted_base_is_not_inactive_configuration(tmp_path):
@@ -233,11 +235,11 @@ def test_missing_trusted_base_is_not_inactive_configuration(tmp_path):
 def test_first_candidate_cannot_hide_corrupt_knowledge_ledger(tmp_path):
     w = BootstrapWorkspace(tmp_path)
     w.candidate()
-    log = tmp_path / ".harness/events.jsonl"
+    log = change_events_path(tmp_path, "change-a")
     with log.open("a", encoding="utf-8") as stream:
         stream.write('{"type":"knowledge_supplied"')
     before = log.read_bytes()
-    w.cli("knowledge", "show", code=2)
+    w.cli("knowledge", "show", "--change", "change-a", code=2)
     assert log.read_bytes() == before
 
 
@@ -248,7 +250,6 @@ def test_malformed_trusted_policy_is_not_inactive_configuration(tmp_path):
     git(tmp_path, "commit", "-qm", "corrupt trusted policy negative fixture")
     git(tmp_path, "branch", "-f", "main", "HEAD")
     w.candidate()
-    log = tmp_path / ".harness/events.jsonl"
-    before = log.read_bytes()
+    before = all_bytes(tmp_path)
     w.cli("knowledge", "show", code=3)
-    assert log.read_bytes() == before
+    assert all_bytes(tmp_path) == before

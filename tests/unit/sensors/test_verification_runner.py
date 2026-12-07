@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path
 from keepsail.core.scope_match import covered_by_scope as _covered_by_scope
 from keepsail.core.ulid import new_event_id
 from keepsail.core.writer import EventWriter
@@ -480,7 +480,7 @@ def test_collect_checks_baseline_layer_yields_two_baselines(tmp_path: Path) -> N
         "lifecycle-ordering",
         "scope-vs-plan-final",
     ]
-    # No events.jsonl → clean stream / no scope → all pass.
+    # No Change log → clean stream / no scope → all pass.
     by_id = {t.id: t for t in tasks}
     assert by_id["lifecycle-ordering"].must_pass is True
     assert by_id["scope-vs-plan-final"].must_pass is False
@@ -832,9 +832,25 @@ def test_make_verification_event_failed_payload(tmp_path: Path) -> None:
             "command": "echo bad",
             "exit_code": 2,
             "output_path": "/tmp/bad.stdout",
+            "status": "fail",
         }
     ]
     assert isinstance(ev.payload["suggested_fix"], str)
+
+
+def test_make_verification_event_keeps_the_runner_status_of_each_failure(
+    tmp_path: Path,
+) -> None:
+    """A timeout and a launch failure stay distinguishable from a failing check."""
+    results = [
+        CheckResult("slow", "timeout", -1, 2_700_000, True, "pytest", None),
+        CheckResult("gone", "spawn_error", -1, 5, True, "nope", "/tmp/gone"),
+        CheckResult("bad", "fail", 1, 3, True, "echo bad", None),
+    ]
+    ev = make_verification_event("verification_failed", "ch", results, tmp_path)
+    assert [(row["id"], row["status"]) for row in ev.payload["failed_checks"]] == [
+        ("slow", "timeout"), ("gone", "spawn_error"), ("bad", "fail"),
+    ]
 
 
 # --- write_summary_json -----------------------------------------------------
@@ -1131,8 +1147,8 @@ def _evt(change_id: str, evt_type: str, payload: dict[str, Any] | None = None) -
 
 
 def _seed_events(root: Path, change_id: str, items: list[tuple[str, dict[str, Any]]]) -> None:
-    """Append events (bypassing emit-time validation) to root/.harness/events.jsonl."""
-    w = EventWriter(events_path(root))
+    """Append events (bypassing emit-time validation) to the Change's own log."""
+    w = EventWriter(change_events_path(root, change_id))
     for evt_type, payload in items:
         w.emit(
             _evt(change_id, evt_type, payload),

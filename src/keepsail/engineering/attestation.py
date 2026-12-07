@@ -40,6 +40,7 @@ from keepsail.core.attestation_replay import (
 from keepsail.core.emit_validation import find_ordering_violations
 from keepsail.core.events import Event, EventSchemaError, effective_event_lines, parse_event_line
 from keepsail.core.git_diff import DiffEntry, parse_name_status_z
+from keepsail.core.paths import workspace_of_log
 from keepsail.core.reducer import derive_state
 from keepsail.core.scope_match import GitScopeError, resolve_commit, tracked_files_at_commit
 
@@ -132,7 +133,7 @@ def write_attestation(events_file: Path, attestations_dir: Path, slug: str, *,
     selected = format_version or ATTESTATION_FORMAT
     if selected not in {"v1", "v2", "v3"}:
         raise ValueError("unsupported attestation output format")
-    root = events_file.parent.parent
+    root = workspace_of_log(events_file)
     if format_version != "v3":
         from keepsail.core.approval import (
             ApprovalError,

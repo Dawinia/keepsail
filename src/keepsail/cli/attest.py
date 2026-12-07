@@ -25,7 +25,7 @@ from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
+    change_events_path,
     find_harness_root,
 )
 from keepsail.engineering.attestation import (
@@ -139,9 +139,9 @@ def attest_write(ctx: click.Context, slug: str, disclose_reason: str | None,
             framework="plain",
             payload={"reason": disclose_reason},
         )
-        EventWriter(events_path(root)).emit(ev, skip_validation=True)
+        EventWriter(change_events_path(root, ev.change_id)).emit(ev, skip_validation=True)
     try:
-        out = write_attestation(events_path(root), root / ATTESTATIONS_DIRNAME, slug,
+        out = write_attestation(change_events_path(root, slug), root / ATTESTATIONS_DIRNAME, slug,
                                 format_version=output_format)
     except ValueError as e:
         click.echo(

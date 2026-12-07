@@ -11,6 +11,7 @@ from keepsail.core.approval import (
 )
 from keepsail.core.effective_policy import load_effective_v2
 from keepsail.core.git_objects import optional_regular_blob_text
+from keepsail.core.paths import change_events_path
 from keepsail.core.policy_snapshot import PolicySnapshot as PolicySnapshot
 from keepsail.core.policy_snapshot import read_policy_snapshot as read_policy_snapshot
 from keepsail.core.scope_match import GitScopeError
@@ -91,8 +92,8 @@ def risk_boundary_details(root: Path, state: Any) -> dict[str, Any] | None:
                     if declared else None)
         expected = boundary.acceptance(change_id=state.change_id,
                                        plan_subject_id=approval["subject_id"])
-        accepted = [event for event in read_change_events(root / ".harness/events.jsonl",
-                                                          state.change_id)
+        log = change_events_path(root, state.change_id)
+        accepted = [event for event in read_change_events(log, state.change_id)
                     if event.type == ACCEPTANCE_EVENT]
         acceptance = None
         if accepted:
@@ -118,7 +119,8 @@ def approval_recognition(root: Path, state: Any) -> dict[str, Any] | None:
     if not isinstance(state.effective_approval, dict):
         return None
     try:
-        basis = validate_effective_plan_basis(root, root / ".harness/events.jsonl", state)
+        basis = validate_effective_plan_basis(root, change_events_path(root, state.change_id),
+                                              state)
     except (ApprovalError, GitScopeError, OSError, ValueError, KeyError, TypeError) as exc:
         return {"recognized": False, "reason": str(exc)}
     return {"recognized": True, "policy_digest": basis["policy_digest"]}

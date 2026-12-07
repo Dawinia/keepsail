@@ -48,7 +48,7 @@ from keepsail.core.events import Actor, Event
 from keepsail.core.git_objects import regular_blob_text
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
+    change_events_path,
     find_harness_root,
 )
 from keepsail.core.post_emit import refresh_state_after_emit
@@ -142,7 +142,7 @@ def pr_validate(ctx: click.Context, pr_number: int) -> None:
     valid_sequence = False
     merge_ready = False
     if change_id:
-        cs = derive_state(events_path(root)).get(change_id)
+        cs = derive_state(change_events_path(root, change_id)).get(change_id)
         builtin_version = "keepsail-baseline/v1"
         try:
             if cs is not None and cs.effective_approval is not None:
@@ -157,7 +157,8 @@ def pr_validate(ctx: click.Context, pr_number: int) -> None:
             # The v2 ordering check replays each no-review decision against its
             # historical trusted policy and frozen subject.
             valid_sequence = not find_mixed_policy_ordering_violations(
-                events_path(root), change_id, builtin_version=builtin_version, repository_root=root,
+                change_events_path(root, change_id), change_id,
+                builtin_version=builtin_version, repository_root=root,
             )
         except (ApprovalError, GitScopeError, OSError, ValueError) as exc:
             blockers.append(f"trusted delivery policy unavailable for {change_id}: {exc}")
@@ -283,7 +284,7 @@ def pr_emit_opened(ctx: click.Context, pr_number: int, change: str) -> None:
         )
         sys.exit(EXIT_GENERIC)
 
-    writer = EventWriter(events_path(root))
+    writer = EventWriter(change_events_path(root, change))
     pr_opened_event = Event(
         event_id=new_event_id(),
         type="pr_opened",

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from keepsail.core.paths import change_events_path
 from keepsail.engineering.attestation import write_attestation
 from tests.unit.core.test_knowledge import git
 
@@ -162,7 +163,8 @@ def test_v2_reader_round_trip_and_malformed_structures(knowledge_workspace, monk
     # Exercise the future producer seam even in the reader-only release.
     monkeypatch.setattr(attestation, "ATTESTATION_FORMAT", "v2")
     w = knowledge_workspace
-    out = write_attestation(w.root / ".harness/events.jsonl", w.root / ".harness/attestations",
+    out = write_attestation(change_events_path(w.root, "change-a"),
+                            w.root / ".harness/attestations",
                             "change-a", format_version="v2")
     original = json.loads(out.read_text(encoding="utf-8"))
     assert out.parent.name == "v2"

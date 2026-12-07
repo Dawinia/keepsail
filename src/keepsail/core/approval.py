@@ -682,6 +682,19 @@ def _contract_base_candidates(root: Path) -> tuple[tuple[str, str, str], ...]:
         # itself is inconclusive.
         pass
     refs = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/heads/main")
+    from keepsail.core.git_facts import active_cache, ref_snapshot, root_key
+
+    # Refs are mutable, so every call still reads the current ref storage.  The
+    # Git query is skipped only when that storage holds exactly the bytes a
+    # previous answer was proven to come from (see _cache_candidates).
+    cache = active_cache()
+    snapshot = ref_snapshot(root, refs) if cache is not None and cache.stable(root) else None
+    cache_key = (("contract-base-candidates", root_key(root), snapshot.digest)
+                 if snapshot is not None else None)
+    if cache is not None and cache_key is not None:
+        hit = cache.get(cache_key)
+        if isinstance(hit, tuple):
+            return hit
     try:
         output = _git(root, "for-each-ref",
                       "--format=%(refname)%09%(objectname)%09%(objecttype)%09%(symref)", *refs)
@@ -702,7 +715,29 @@ def _contract_base_candidates(root: Path) -> tuple[tuple[str, str, str], ...]:
         if fields[0] == refs[0] and (len(fields) < 4 or not fields[3]):
             continue
         records[fields[0]] = (fields[1], fields[2])
-    return tuple((ref, records[ref][0], records[ref][1]) for ref in refs if ref in records)
+    result = tuple((ref, records[ref][0], records[ref][1]) for ref in refs if ref in records)
+    if cache is not None and cache_key is not None and snapshot is not None:
+        _cache_candidates(cache, cache_key, snapshot.values, output, refs, result)
+    return result
+
+
+def _cache_candidates(cache: Any, key: tuple[str, ...], expected: dict[str, tuple[str, str]],
+                      output: str, refs: tuple[str, ...],
+                      result: tuple[tuple[str, str, str], ...]) -> None:
+    """Remember ``result`` only if Git answered from exactly the snapshotted storage.
+
+    Every ref Git reported must carry the object id and immediate symbolic target
+    read from the snapshot, and every snapshotted ref must be reported.  A ref
+    that moved while Git ran (including A -> B -> A) fails this and is not cached.
+    """
+    seen: dict[str, tuple[str, str]] = {}
+    for line in output.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 4 or fields[0] not in refs or fields[0] in seen:
+            return
+        seen[fields[0]] = (fields[1], fields[3])
+    if seen == expected:
+        cache.put(key, result)
 
 
 def _contract_base_refs(root: Path) -> tuple[str, ...]:
@@ -956,7 +991,8 @@ def _tree_entries(root: Path, ref: str) -> dict[str, tuple[str, str]]:
     # The raw listing of a full commit id is an immutable fact reused within one
     # operation; parsing is redone on every call.
     raw = memoized(("ls-tree-r", root_key(root), ref),
-                   lambda: _git(root, "ls-tree", "-rz", ref), cacheable=is_object_id(ref))
+                   lambda: _git(root, "ls-tree", "-rz", ref), cacheable=is_object_id(ref),
+                   root=root)
     entries: dict[str, tuple[str, str]] = {}
     for line in raw.split("\0"):
         if "\t" not in line:
@@ -1011,7 +1047,7 @@ def git_change_manifest(root: Path, *, base: str, head: str,
         ("diff-name-status", root_key(root), base_sha, head_sha),
         lambda: _git(root, "diff", "--name-status", "-z", "--find-renames",
                      f"{base_sha}..{head_sha}"),
-        cacheable=True,  # both sides are resolved full object ids
+        cacheable=True, root=root,  # both sides are resolved full object ids
     )
     base_tree = _tree_entries(root, base_sha)
     head_tree = _tree_entries(root, head_sha)

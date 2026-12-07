@@ -1392,6 +1392,23 @@ keepsail state rebuild [OPTIONS]
 - `1` generic error
 - `3` no `.harness/`
 
+## keepsail state switch
+
+Switch this workspace to per-Change logs (plan C1.4).
+
+```
+keepsail state switch [OPTIONS]
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `--abandon-open` | flag | `False` | Owner only: leave the former log's unfinished Changes behind (recorded). |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
 ## keepsail state verify
 
 Validate events.jsonl invariants and reducer determinism.

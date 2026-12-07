@@ -11,6 +11,7 @@ import pytest
 
 from keepsail.adapters.agent.codex import CodexAdapter
 from keepsail.core.context import entry_command, read_entry
+from keepsail.core.paths import change_events_path
 
 
 @pytest.mark.skipif(os.name != "nt", reason="selected Windows Codex desktop transport")
@@ -81,7 +82,7 @@ def test_native_powershell_hook_and_cli_roundtrip_from_space_paths(
     assert json.loads(finalization.stdout)["data"]["native_acquisition"] == "not_applicable"
     from keepsail.core.knowledge import load_ledger, load_policy
 
-    ledger, _ = load_ledger(tmp_path / ".harness/events.jsonl", load_policy(tmp_path))
+    ledger, _ = load_ledger(change_events_path(tmp_path, "change-a"), load_policy(tmp_path))
     assert ledger["observations"] == []
     assert len(ledger["context_observations"]) == 1
     assert next(iter(ledger["context_observations"].values()))["versions"] == []

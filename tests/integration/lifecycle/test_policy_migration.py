@@ -26,8 +26,9 @@ import pytest
 import yaml
 
 from keepsail.core.approval import canonical_json
-from keepsail.core.paths import events_path
+from keepsail.core.log_switch import switch_abandoning
 from keepsail.core.reducer import derive_state
+from tests.change_logs import derive_all
 from tests.integration.lifecycle.policy_repo import (
     OWNER_PROCESS,
     SOURCE,
@@ -112,8 +113,13 @@ def signed_plan_evidence(key, policy_digest, change, subject, evidence_id, key_i
             "provenance": {"policy_digest": policy_digest}}
 
 
+def previous_state(root: Path, change: str):
+    """A Change written by the previous release, read from its single former log."""
+    return derive_state(root / ".harness" / "events.jsonl")[change]
+
+
 def pending_subject(root: Path, change: str) -> str:
-    return derive_state(events_path(root))[change].pending_revision["subject"]["subject_id"]
+    return previous_state(root, change).pending_revision["subject"]["subject_id"]
 
 
 def test_signed_policy_migrates_with_the_old_release_then_upgrades_reader_first(tmp_path):
@@ -159,7 +165,7 @@ def test_signed_policy_migrates_with_the_old_release_then_upgrades_reader_first(
     old.run("review", "import", "inflight", "--evidence", "-", data=signed_plan_evidence(
         key, initial_policy["policy_digest"], "inflight", inflight_subject,
         "maintainer-inflight", key_id))
-    inflight_approval = derive_state(events_path(root))["inflight"].effective_approval
+    inflight_approval = previous_state(root, "inflight").effective_approval
     # ... and one signed transition to json owner conclusions, listing it as continued.
     old.run("change", "start", "migrate", "--framework", "plain")
     old.run("plan", "ready", "migrate", "--plan", "plan.md",
@@ -230,6 +236,12 @@ def test_signed_policy_migrates_with_the_old_release_then_upgrades_reader_first(
 
     # 3. Upgrade delivery (reader-first): this code, no risk-boundary change, the
     #    retained policy-authority.yaml kept, verified by the OLD verifier from the base.
+    #    This code refuses the former single log while it holds unfinished Changes;
+    #    the owner leaves them behind (history is not migrated) and the switch is recorded.
+    refused = repo.cli("state", "switch")
+    assert refused.exit_code != 0 and "inflight" in refused.output, refused.output
+    switched = switch_abandoning(root, confirmation="fixture owner")
+    assert "inflight" in switched["abandoned"]
     assert (repo.harness / "policy-authority.yaml").exists()
     upgrade_subject = repo.plan("upgrade")
     repo.ok("review", "import", "upgrade", "--evidence", "-", data=repo.evidence(
@@ -261,19 +273,13 @@ def test_signed_policy_migrates_with_the_old_release_then_upgrades_reader_first(
     verified = verify_with_installed_base(root, upgraded, head, label="new-reader")
     assert verified.returncode == 0, verified.stdout + verified.stderr
 
-    # The in-flight Change's signed continuation no longer applies after the upgrade.
+    # The in-flight Change's signed approval was left behind at the switch: it carries
+    # no state into this code and obtains a plan approval under the effective process.
     git(root, "switch", "-qc", "inflight-branch", upgraded)
-    status = json.loads(repo.ok("--json", "status", "inflight").output)["data"]["changes"][0]
-    assert status["approval_recognition"]["recognized"] is False
-    assert "no longer in the effective policy" in status["approval_recognition"]["reason"]
-    refused = repo.cli("implementation", "start", "inflight")
-    assert refused.exit_code == 2
-    # Approved but not started: rewind and obtain a plan approval under the new process.
-    repo.ok("plan", "redeclare", "inflight", "--reason", "re-approve under the effective policy")
+    assert "inflight" not in derive_all(root)
     resubmitted = repo.plan("inflight")
-    supersedes = "maintainer-inflight" if resubmitted == inflight_subject else None
     repo.ok("review", "import", "inflight", "--evidence", "-", data=repo.evidence(
-        "inflight", "plan", resubmitted, OWNER_PROCESS, target, supersedes=supersedes))
+        "inflight", "plan", resubmitted, OWNER_PROCESS, target))
     repo.ok("implementation", "start", "inflight")
     (root / "inflight.txt").write_bytes(b"inflight\n")
     repo.commit("deliver the in-flight change")

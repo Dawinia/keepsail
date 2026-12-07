@@ -44,7 +44,7 @@ from watchdog.observers import Observer
 from watchdog.observers.api import BaseObserver
 
 from keepsail.adapters import FrameworkAdapter
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path
 from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.writer import EmitPreconditionError, EventWriter
 
@@ -73,10 +73,9 @@ def _observe_and_emit(adapter: FrameworkAdapter, workspace_root: Path) -> None:
     Never raises on a malformed change: the precondition error is contained so a
     single bad change cannot crash the watcher thread.
     """
-    writer = EventWriter(events_path(workspace_root))
     for ev in adapter.observe(workspace_root):
         try:
-            writer.emit(ev)
+            EventWriter(change_events_path(workspace_root, ev.change_id)).emit(ev)
         except EmitPreconditionError as exc:
             # Long-running daemon: a malformed change (e.g. a lone plan_ready) must
             # NOT take the watcher thread down. Log (JSON-line) + continue scanning.

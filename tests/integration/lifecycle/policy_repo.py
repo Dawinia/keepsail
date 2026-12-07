@@ -23,13 +23,12 @@ from click.testing import CliRunner, Result
 
 from keepsail.cli import main
 from keepsail.core.approval import digest_record, recognition_policy_digest
-from keepsail.core.paths import events_path
-from keepsail.core.reducer import derive_state
 from keepsail.engineering.gitignore_injector import _CANONICAL_PATHS
 from keepsail.engineering.verification_config import (
     parse_verification_config,
     required_check_contract,
 )
+from tests.change_logs import derive_all
 
 SOURCE = Path(__file__).resolve().parents[3]
 OLD_PROCESS = {"id": "old-review", "version": "v1", "issuer": "old-reviewer"}
@@ -147,7 +146,7 @@ class PolicyRepo:
         return result
 
     def state(self, change: str) -> Any:
-        return derive_state(events_path(self.root))[change]
+        return derive_all(self.root)[change]
 
     def evidence(self, change: str, kind: str, subject_id: str, process: dict[str, str],
                  policy: dict[str, Any], *, evidence_id: str | None = None,
@@ -165,7 +164,7 @@ class PolicyRepo:
 
     def plan(self, change: str, *, risk_boundary: str | None = None,
              scope: str = "[plan.md]") -> str:
-        if change not in derive_state(events_path(self.root)):
+        if change not in derive_all(self.root):
             self.ok("change", "start", change, "--framework", "plain")
         args = ["plan", "ready", change, "--plan", "plan.md", "--scope", scope,
                 "--commitment", "goal=Deliver the approved change"]

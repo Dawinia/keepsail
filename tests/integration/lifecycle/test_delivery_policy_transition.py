@@ -18,7 +18,7 @@ from keepsail.core.approval import (
     recognition_policy_digest,
 )
 from keepsail.core.attestation_v3_verify import verify_v3_delivery, verify_v3_transition
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path
 from keepsail.core.review_verdict import read_change_events
 from keepsail.engineering.pr_metadata import build_metadata
 from tests.integration.lifecycle.policy_repo import (
@@ -65,7 +65,7 @@ def test_risk_boundary_change_sequence_reaches_the_installed_verifier(tmp_path):
     repo.code_review("switch", OLD_PROCESS, old)
     assert repo.state("switch").current_state == "READY_TO_MERGE"
     record = repo.attest("switch")
-    event = next(e for e in read_change_events(events_path(repo.root), "switch")
+    event = next(e for e in read_change_events(change_events_path(repo.root, "switch"), "switch")
                  if e.type == "policy_change_accepted")
     assert record["authorization"] == {
         "acceptance": event.payload, "event_id": event.event_id,

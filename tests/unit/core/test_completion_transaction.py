@@ -21,6 +21,8 @@ from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.writer import EmitPreconditionError, EventWriter
 
+_LOG = ".harness/changes/delivery/events.jsonl"  # the fixture Change's own log
+
 
 def pair():
     common = dict(change_id="delivery", timestamp="2026-11-11T00:00:00Z",
@@ -118,8 +120,8 @@ def test_bare_no_review_is_rejected_and_derived_pair_is_rewrapped(tmp_path: Path
 
 def test_event_log_and_state_cache_include_transaction_events(tmp_path: Path):
     harness = tmp_path / ".harness"
-    harness.mkdir()
-    (harness / "events.jsonl").write_bytes(_prefix() + encode_completion(pair()))
+    (tmp_path / _LOG).parent.mkdir(parents=True)
+    (tmp_path / _LOG).write_bytes(_prefix() + encode_completion(pair()))
     refresh_state_after_emit(tmp_path)
     state = yaml.safe_load((harness / "state.yaml").read_text())
     assert state["last_reduced_event_id"] == "two"
@@ -136,8 +138,8 @@ def test_event_log_and_state_cache_include_transaction_events(tmp_path: Path):
 
 
 def test_failed_validation_does_not_create_a_completion_journal(tmp_path: Path, monkeypatch):
-    path = tmp_path / ".harness/events.jsonl"
-    path.parent.mkdir()
+    path = tmp_path / _LOG
+    path.parent.mkdir(parents=True)
     prefix = _prefix()
     path.write_bytes(prefix)
 
@@ -157,8 +159,10 @@ def test_failed_validation_does_not_create_a_completion_journal(tmp_path: Path, 
 
 def _knowledge_revision(path):
     from keepsail.core.knowledge import change_revision, load_ledger, load_policy
+    from keepsail.core.paths import workspace_of_log
 
-    ledger, _ = load_ledger(path, load_policy(path.parent.parent), _content=path.read_bytes())
+    ledger, _ = load_ledger(path, load_policy(workspace_of_log(path)),
+                            _content=path.read_bytes())
     return change_revision(ledger, "delivery")
 
 
@@ -171,7 +175,7 @@ def test_completion_recovers_a_partial_suffix_with_active_knowledge(tmp_path, mo
         ".harness/knowledge-recognition.yaml": yaml.safe_dump(knowledge_policy()),
     })
     change = "delivery"
-    path = repo.harness / "events.jsonl"
+    path = repo.root / _LOG
     repo.ok("change", "start", change, "--framework", "plain")
     repo.ok("knowledge", "deliver", change, "--operation-id", "for-plan",
             "--expected-revision", _knowledge_revision(path), "--scope", "[plan.md]")
@@ -218,8 +222,8 @@ def test_completion_recovers_a_partial_suffix_with_active_knowledge(tmp_path, mo
 
 @pytest.mark.parametrize("boundary", ["before", "first", "middle", "without_newline", "complete"])
 def test_process_exit_recovers_only_the_missing_suffix(tmp_path: Path, monkeypatch, boundary: str):
-    path = tmp_path / ".harness/events.jsonl"
-    path.parent.mkdir()
+    path = tmp_path / _LOG
+    path.parent.mkdir(parents=True)
     prefix = _prefix()
     path.write_bytes(prefix)
     data = encode_completion(pair())
@@ -269,8 +273,8 @@ writer.EventWriter(Path(sys.argv[1])).emit_many(events)
 
 
 def test_short_writes_and_interrupted_recovery_are_resumable(tmp_path: Path, monkeypatch):
-    path = tmp_path / ".harness/events.jsonl"
-    path.parent.mkdir()
+    path = tmp_path / _LOG
+    path.parent.mkdir(parents=True)
     prefix, data = _prefix(), encode_completion(pair())
     path.write_bytes(prefix)
     monkeypatch.setattr("keepsail.core.writer.validate_preconditions",
@@ -308,8 +312,8 @@ def test_short_writes_and_interrupted_recovery_are_resumable(tmp_path: Path, mon
 
 
 def test_process_exit_after_log_fsync_does_not_duplicate_pair(tmp_path: Path, monkeypatch):
-    path = tmp_path / ".harness/events.jsonl"
-    path.parent.mkdir()
+    path = tmp_path / _LOG
+    path.parent.mkdir(parents=True)
     prefix, data = _prefix(), encode_completion(pair())
     path.write_bytes(prefix)
     encoded = json.dumps([json.loads(serialize_event(event)) for event in pair()])
@@ -342,8 +346,8 @@ writer.EventWriter(target).emit_many(events)
 
 
 def test_exit_while_preparing_journal_never_starts_append(tmp_path: Path):
-    path = tmp_path / ".harness/events.jsonl"
-    path.parent.mkdir()
+    path = tmp_path / _LOG
+    path.parent.mkdir(parents=True)
     prefix = _prefix()
     path.write_bytes(prefix)
     encoded = json.dumps([json.loads(serialize_event(event)) for event in pair()])
@@ -377,8 +381,8 @@ writer.EventWriter(target).emit_many(events)
 
 
 def test_recovery_command_resumes_the_named_change(tmp_path: Path, monkeypatch):
-    path = tmp_path / ".harness/events.jsonl"
-    path.parent.mkdir()
+    path = tmp_path / _LOG
+    path.parent.mkdir(parents=True)
     prefix, data = _prefix(), encode_completion(pair())
     path.write_bytes(prefix)
     monkeypatch.setattr("keepsail.core.writer.validate_preconditions",

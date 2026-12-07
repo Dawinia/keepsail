@@ -26,7 +26,7 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path, state_path
+from keepsail.core.paths import change_events_path, state_path
 from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.ulid import new_event_id
 from keepsail.core.writer import EventWriter
@@ -36,6 +36,7 @@ from keepsail.exit_codes import (
     EXIT_OK,
     EXIT_VALIDATION,
 )
+from tests.change_logs import all_lines
 
 _PASS_YAML = """\
 layers:
@@ -125,7 +126,7 @@ adapter_provided: []
 
 
 def _emit(ws: Path, slug: str, evt_type: str) -> None:
-    EventWriter(events_path(ws)).emit(
+    EventWriter(change_events_path(ws, slug)).emit(
         Event(
             event_id=new_event_id(),
             type=evt_type,
@@ -158,8 +159,7 @@ def _init_in_progress(ws: Path, *, yaml_text: str, slug: str = "my-change") -> N
 def _event_types(ws: Path) -> list[str]:
     return [
         json.loads(line)["type"]
-        for line in events_path(ws).read_text().splitlines()
-        if line.strip()
+        for line in all_lines(ws)
     ]
 
 
@@ -217,7 +217,7 @@ def test_done_skip_verify(tmp_path: Path) -> None:
     types = _event_types(tmp_path)
     assert types[-2:] == ["verification_passed", "implementation_complete"]
     # The synthetic verification_passed carries the skip marker.
-    lines = events_path(tmp_path).read_text().splitlines()
+    lines = all_lines(tmp_path)
     vp = next(
         json.loads(ln)
         for ln in reversed(lines)
@@ -257,7 +257,7 @@ def test_done_skip_verify_wrong_state_exit_2(tmp_path: Path) -> None:
     assert r.exit_code == EXIT_VALIDATION, r.output
     assert "not IMPLEMENTATION_IN_PROGRESS" in r.output
     # Nothing landed (gated before the writer was even constructed).
-    assert not events_path(tmp_path).exists() or _event_types(tmp_path) == []
+    assert _event_types(tmp_path) == []
 
 
 def test_done_too_early_plan_approved_no_orphan_vp(tmp_path: Path) -> None:
@@ -298,7 +298,7 @@ def test_done_pr_recorded_on_payload(tmp_path: Path) -> None:
         ["--workspace", str(tmp_path), "done", "my-change", "--pr", "42"],
     )
     assert r.exit_code == EXIT_OK, r.output
-    lines = events_path(tmp_path).read_text().splitlines()
+    lines = all_lines(tmp_path)
     ic = next(
         json.loads(ln)
         for ln in reversed(lines)
@@ -650,7 +650,7 @@ def test_done_pr_resolution_records_pr_in_payload(tmp_path: Path) -> None:
     #    active-change, which would silently produce the same "my-change"
     #    slug and look like a pass without exercising the wiring).
     m.assert_called_once()
-    lines = events_path(tmp_path).read_text().splitlines()
+    lines = all_lines(tmp_path)
     ic = next(
         json.loads(ln)
         for ln in reversed(lines)

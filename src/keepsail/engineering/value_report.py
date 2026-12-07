@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -152,14 +153,17 @@ class ReopenRecord:
     actor: str
 
 
-def _read_all_events(events_file: Path) -> list[Event]:
-    """Parse every event tolerantly (skip malformed), across all changes, in
-    append (file) order — order is load-bearing for bypass-disclosure causality."""
-    if not events_file.exists():
-        return []
+def _read_all_events(events_files: Path | Sequence[Path]) -> list[Event]:
+    """Parse every event tolerantly (skip malformed), one Change log after another,
+    each in append order — order within a Change is load-bearing for
+    bypass-disclosure causality; no fact relates events of different Changes."""
+    files = [events_files] if isinstance(events_files, Path) else list(events_files)
+    lines: list[str] = []
+    for events_file in files:
+        if events_file.exists():
+            lines.extend(events_file.read_bytes().decode("utf-8").splitlines(keepends=True))
     out: list[Event] = []
     seen: set[tuple[str, ...]] = set()
-    lines = events_file.read_bytes().decode("utf-8").splitlines(keepends=True)
     for line in effective_event_lines(lines):
         if not line.strip():
             continue
@@ -589,7 +593,7 @@ def _armed_decisions(workspace_root: Path) -> int:
 
 
 def build_value_report(
-    events_file: Path,
+    events_file: Path | Sequence[Path],
     *,
     since: str | None,
     until: str | None,

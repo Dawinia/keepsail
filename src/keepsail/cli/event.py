@@ -22,7 +22,8 @@ from keepsail.cli.output import json_envelope
 from keepsail.core.events import Event, EventSchemaError, effective_event_lines, parse_event_line
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
+    change_events_path,
+    change_log_paths,
     find_harness_root,
 )
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK
@@ -63,8 +64,11 @@ def event_log(
         )
         sys.exit(EXIT_NO_CONFIG)
     events: list[Event] = []
-    f = events_path(root)
-    if f.exists():
+    # One Change: its own log. No slug: every Change log (an explicit inspection).
+    files = [change_events_path(root, slug)] if slug else change_log_paths(root)
+    for f in files:
+        if not f.exists():
+            continue
         lines = f.read_bytes().decode("utf-8").splitlines(keepends=True)
         for line in effective_event_lines(lines):
             if not line.strip():
@@ -80,6 +84,8 @@ def event_log(
             if event_type and ev.type != event_type:
                 continue
             events.append(ev)
+    if not slug:
+        events.sort(key=lambda e: e.timestamp)  # stable: append order within a Change
     events = events[-limit:]
     if ctx.obj.get("json"):
         click.echo(

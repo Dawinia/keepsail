@@ -21,10 +21,11 @@ from keepsail.core.emit_validation import (
     ledger_snapshot,
 )
 from keepsail.core.events import effective_event_lines
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path
 from keepsail.core.reducer import derive_state, derive_state_from_lines
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.writer import EventWriter
+from tests.change_logs import all_bytes
 from tests.integration.lifecycle.policy_repo import (
     OWNER_PROCESS,
     PolicyRepo,
@@ -70,7 +71,7 @@ def delivered(tmp_path_factory):
     repo.record("delivered", ["feature.txt"])
     repo.ok("done", "delivered")
     repo.approve("second", OWNER_PROCESS, policy)
-    assert b"completion-transaction/v1" in events_path(repo.root).read_bytes()
+    assert b"completion-transaction/v1" in change_events_path(repo.root, "delivered").read_bytes()
     return repo
 
 
@@ -108,7 +109,7 @@ def test_one_strict_write_expands_each_snapshot_at_most_once(delivered, expansio
 
 
 def _ledgers(delivered, tmp_path):
-    good = events_path(delivered.root).read_bytes()
+    good = all_bytes(delivered.root)  # both Changes' logs, one after another
     malformed = good + b'{"not": "an event"}\n' + b"not json at all\n"
     unknown = good + json.dumps({
         "event_id": "ev_unknown", "type": "l1_update_completed", "change_id": "second",
@@ -141,7 +142,7 @@ def test_passing_lines_or_not_gives_identical_states_and_events(delivered, tmp_p
 
 
 def test_expansion_errors_are_unchanged(delivered, tmp_path):
-    data = events_path(delivered.root).read_bytes()
+    data = all_bytes(delivered.root)
     broken = tmp_path / ".harness/events.jsonl"
     broken.parent.mkdir(parents=True)
     broken.write_bytes(data + b'{"schema_version": "completion-transaction/v1", "x": 1}\n')
@@ -160,11 +161,11 @@ def test_ledger_prefix_hash_revision_and_snapshot_isolation(delivered, tmp_path)
     from keepsail.core.knowledge import load_ledger, policy_configuration, read_inputs
 
     root = delivered.root
-    path = events_path(root)
+    path = change_events_path(root, "second")
     policy, _ = policy_configuration(root)
     content, lines = ledger_snapshot(path)
-    direct = read_inputs(root)
-    held = read_inputs(root, snapshot=(content, lines))
+    direct = read_inputs(root, "second")
+    held = read_inputs(root, "second", snapshot=(content, lines))
     assert load_ledger(path, policy) == (direct.ledger, direct.revision)
     assert (held.ledger, held.revision) == (direct.ledger, direct.revision)
     assert held.states == direct.states and held.effective_lines == direct.effective_lines
@@ -172,7 +173,7 @@ def test_ledger_prefix_hash_revision_and_snapshot_isolation(delivered, tmp_path)
     original = path.read_bytes()
     try:
         path.write_bytes(original + original.splitlines(keepends=True)[-1])
-        again = read_inputs(root, snapshot=(content, lines))
+        again = read_inputs(root, "second", snapshot=(content, lines))
         assert again.revision == held.revision and again.states == held.states
     finally:
         path.write_bytes(original)

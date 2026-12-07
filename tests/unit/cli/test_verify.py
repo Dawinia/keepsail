@@ -23,7 +23,7 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path
 from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.ulid import new_event_id
 from keepsail.core.writer import EventWriter
@@ -33,6 +33,7 @@ from keepsail.exit_codes import (
     EXIT_OK,
     EXIT_VALIDATION,
 )
+from tests.change_logs import all_lines
 
 # A verification.yaml with baseline disabled (keeps fixtures simple — no
 # anchor/lifecycle/scope baselines to satisfy) and sequential execution so the
@@ -92,7 +93,7 @@ def _init_workspace(ws: Path, *, yaml_text: str, slug: str | None = None) -> Non
     """Create `<ws>/.harness/` with verification.yaml and (optionally) a change.
 
     When `slug` is given, drive it through the lifecycle to
-    IMPLEMENTATION_IN_PROGRESS so its events.jsonl is a realistic stream the
+    IMPLEMENTATION_IN_PROGRESS so its own log is a realistic stream the
     sensor's baselines (if enabled) could read; for verify the change just needs
     to exist so read_active_change_id resolves it when no explicit slug is passed.
     """
@@ -104,7 +105,7 @@ def _init_workspace(ws: Path, *, yaml_text: str, slug: str | None = None) -> Non
 
 def _drive_to_in_progress(ws: Path, slug: str) -> None:
     """Emit intent_declared → plan_ready → plan_approved → implementation_started."""
-    writer = EventWriter(events_path(ws))
+    writer = EventWriter(change_events_path(ws, slug))
     for evt_type in (
         "intent_declared",
         "plan_ready",
@@ -126,8 +127,7 @@ def _drive_to_in_progress(ws: Path, slug: str) -> None:
 
 
 def _read_event_types(ws: Path) -> list[str]:
-    lines = events_path(ws).read_text().splitlines()
-    return [json.loads(line)["type"] for line in lines if line.strip()]
+    return [json.loads(line)["type"] for line in all_lines(ws)]
 
 
 def test_verify_all_pass_exit_0_and_event(tmp_path: Path) -> None:
@@ -735,7 +735,7 @@ adapter_provided: []
 
 def _drive_openspec_in_progress(ws: Path, slug: str) -> None:
     """Same as _drive_to_in_progress but records framework='openspec' on the change."""
-    writer = EventWriter(events_path(ws))
+    writer = EventWriter(change_events_path(ws, slug))
     for evt_type in (
         "intent_declared",
         "plan_ready",

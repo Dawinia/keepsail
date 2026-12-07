@@ -34,7 +34,12 @@ from keepsail.core.knowledge import (
     read_inputs,
     report,
 )
-from keepsail.core.paths import HarnessNotInitialized, canonical_relpath, find_harness_root
+from keepsail.core.paths import (
+    HarnessNotInitialized,
+    canonical_relpath,
+    change_events_path,
+    find_harness_root,
+)
 from keepsail.core.scope_match import resolve_commit
 from keepsail.core.slug import validate_slug
 from keepsail.core.state import ChangeState
@@ -700,7 +705,7 @@ def entry_readiness(root: Path, change: str, session: str,
             raise KnowledgeError("Codex return transport changed; fresh real startup required")
         if entry["change_id"] != change:
             raise KnowledgeError("session is bound to another Change", code="entry_unbound")
-        replay = inputs or read_inputs(root)
+        replay = inputs or read_inputs(root, change)
         current = project_context(root, change, inputs=replay)
         manifest = read_manifest(root, entry)
         if manifest["authority_digest"] != current["authority_digest"]:
@@ -778,10 +783,12 @@ def context_gate_inputs(root: Path, change: str, session: str,
     """The same current-state/readiness seam for the selected hook and gate CLI."""
     try:
         validate_slug(change)
-        log = root / ".harness/events.jsonl"
+        from keepsail.core.paths import change_events_path
+
+        log = change_events_path(root, change)
         for _attempt in range(2):
             before = sha256(log.read_bytes()).hexdigest() if log.exists() else None
-            replay = read_inputs(root)
+            replay = read_inputs(root, change, events_file=log)
             state = replay.states.get(change)
             value = entry_readiness(root, change, session, action_path, inputs=replay)
             after = sha256(log.read_bytes()).hexdigest() if log.exists() else None
@@ -856,7 +863,7 @@ def _approval_lineage(root: Path, change: str, approval: dict[str, Any] | None, 
     if not prior_id:
         return []
     approvals = {}
-    source = lines if lines is not None else (root / ".harness/events.jsonl").read_bytes().decode(
+    source = lines if lines is not None else change_events_path(root, change).read_bytes().decode(
         "utf-8"
     ).splitlines(keepends=True)
     for line in source if effective else effective_event_lines(source):
@@ -885,7 +892,7 @@ def project_context(root: Path, change: str, *,
     """Read current authority and historical grounds, without creating supply."""
     validate_slug(change)
     root = root.resolve()
-    replay = inputs or read_inputs(root)
+    replay = inputs or read_inputs(root, change)
     state = replay.states.get(change)
     if state is None:
         raise KnowledgeError("unknown Change", code="entry_unbound")

@@ -9,9 +9,8 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.approval import digest_record
-from keepsail.core.paths import events_path
-from keepsail.core.reducer import derive_state
 from keepsail.core.verification_config import parse_verification_config, required_check_contract
+from tests.change_logs import derive_all
 
 
 def git(root, *args):
@@ -66,7 +65,7 @@ def test_rename_either_side_of_scope_requires_exact_code_review(tmp_path):
         ready = cli("plan", "ready", change, "--plan", "plan.md", "--scope", "[public]",
                     "--commitment", "goal=Move the approved document")
         assert ready.exit_code == 0, ready.output
-        subject = derive_state(events_path(root))[change].pending_revision["subject"]["subject_id"]
+        subject = derive_all(root)[change].pending_revision["subject"]["subject_id"]
         plan_evidence = {"version": "review-evidence/v1", "evidence_id": f"plan-{change}",
                          "kind": "plan", "subject_id": subject, "decision": "approve",
                          "process": {"id": "owner-plan-review",
@@ -87,7 +86,7 @@ def test_rename_either_side_of_scope_requires_exact_code_review(tmp_path):
         assert recorded.exit_code == 0, recorded.output
         done = cli("done", change)
         assert done.exit_code == 0, done.output
-        state = derive_state(events_path(root))[change]
+        state = derive_all(root)[change]
         assert state.current_state == "AWAITING_CODE_REVIEW"
         assert state.current_code_subject["manifest"][0]["old_path"] == old
         status = cli("--json", "status", change)

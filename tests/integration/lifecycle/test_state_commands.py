@@ -24,6 +24,7 @@ the full CliRunner path including `--workspace`, `--json`, and exit codes.
    event injected past the reducer).
 """
 import json
+from dataclasses import replace
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -31,12 +32,13 @@ from click.testing import CliRunner
 from keepsail.cli import main
 from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import EXIT_VALIDATION
+from tests.change_logs import emit, log
 from tests.unit.core.test_writer import _make_event
 
 
 def test_state_rebuild_dry_run_outputs_yaml(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir()
-    EventWriter(tmp_path / ".harness" / "events.jsonl").emit(_make_event("c1"))
+    emit(tmp_path, _make_event("c1"))
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "state", "rebuild", "--dry-run"])
     assert r.exit_code == 0
     assert "INTENT_DECLARED" in r.output
@@ -44,40 +46,36 @@ def test_state_rebuild_dry_run_outputs_yaml(tmp_path: Path) -> None:
 
 def test_state_rebuild_writes_file(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir()
-    EventWriter(tmp_path / ".harness" / "events.jsonl").emit(_make_event("c1"))
+    emit(tmp_path, _make_event("c1"))
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "state", "rebuild"])
     assert r.exit_code == 0
     assert (tmp_path / ".harness" / "state.yaml").exists()
 
 
 def test_state_rebuild_records_last_event_in_file_not_dict_order(tmp_path: Path) -> None:
-    """last_reduced_event_id must reflect file-tail event_id, not dict-iteration order.
+    """last_reduced_event_id must reflect the newest event, not Change-id order.
 
-    Regression test for the bug where iterating derived.values() in dict order
-    (first-seen-change_id) was used instead of the literal last line of
-    events.jsonl. Stream: c1, c2, c1 → derived dict order is {c1, c2}; correct
-    last_reduced_event_id is c1's 2nd event (the last line in the file), NOT
-    c2's only event (the last dict-iteration value).
+    With per-Change logs there is no single file tail: the index records the last
+    event of the most recently active Change. Stream: c1, c2, c1 → sorted Change
+    order is {c1, c2}; correct last_reduced_event_id is c1's 2nd event (the newest),
+    NOT c2's only event (the last Change in id order).
     """
     import yaml
     (tmp_path / ".harness").mkdir()
-    w = EventWriter(tmp_path / ".harness" / "events.jsonl")
-    e1 = _make_event("c1", "intent_declared")
-    e2 = _make_event("c2", "intent_declared")
-    e3 = _make_event("c1", "plan_ready")
-    w.emit(e1)
-    w.emit(e2)
-    w.emit(e3)
+    e1 = replace(_make_event("c1", "intent_declared"), timestamp="2026-05-27T10:00:00Z")
+    e2 = replace(_make_event("c2", "intent_declared"), timestamp="2026-05-27T10:01:00Z")
+    e3 = replace(_make_event("c1", "plan_ready"), timestamp="2026-05-27T10:02:00Z")
+    emit(tmp_path, e1, e2, e3)
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "state", "rebuild"])
     assert r.exit_code == 0
     state_yaml = yaml.safe_load((tmp_path / ".harness" / "state.yaml").read_text())
-    # The literal last line of events.jsonl is e3 (c1.plan_ready)
+    # The newest event across every Change log is e3 (c1.plan_ready)
     assert state_yaml["last_reduced_event_id"] == e3.event_id
 
 
 def test_event_log_json(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir()
-    EventWriter(tmp_path / ".harness" / "events.jsonl").emit(_make_event("c1"))
+    emit(tmp_path, _make_event("c1"))
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "event", "log"])
     assert r.exit_code == 0
     payload = json.loads(r.output)
@@ -104,7 +102,7 @@ def test_state_verify_detects_malformed_json(tmp_path: Path) -> None:
     the underlying "malformed event" wording + the offending line number.
     """
     (tmp_path / ".harness").mkdir()
-    events_file = tmp_path / ".harness" / "events.jsonl"
+    events_file = log(tmp_path, "c1")
     # Line 1: bad JSON (unclosed brace). Line 2: a legal intent_declared so
     # the file isn't empty after the bad line — proves the iterator keeps
     # walking and the violation is recorded for line 1 specifically.
@@ -134,7 +132,7 @@ def test_state_verify_detects_illegal_transition(tmp_path: Path) -> None:
     `tests/integration/cli/test_change.py::test_change_resume_recent_events_*`).
     """
     (tmp_path / ".harness").mkdir()
-    events_file = tmp_path / ".harness" / "events.jsonl"
+    events_file = log(tmp_path, "c1")
     # First event: legal intent_declared via the writer (also pins the
     # writer-side append-order semantics for the test).
     EventWriter(events_file).emit(_make_event("c1", "intent_declared"))

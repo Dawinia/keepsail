@@ -2,11 +2,12 @@
 
 Per keepsail v0.1 Phase 1 plan: every emit site (CLI commands, dispatcher
 result handler, adapter observe loop) must call `refresh_state_after_emit`
-synchronously after writing to events.jsonl, so state.yaml never lags the event
+synchronously after writing to a Change's events.jsonl, so state.yaml never lags the event
 stream. v0.1 = full rebuild per lifecycle-event-model §3.8.2.
 """
 from pathlib import Path
 
+from keepsail.core.paths import change_events_path
 from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.state_yaml import read_state_yaml
 from keepsail.core.writer import EventWriter
@@ -16,7 +17,7 @@ from tests.unit.core.test_writer import _make_event
 def test_refresh_writes_state_yaml(tmp_path: Path):
     harness = tmp_path / ".harness"
     harness.mkdir()
-    events = harness / "events.jsonl"
+    events = change_events_path(tmp_path, "c1")
     state = harness / "state.yaml"
     EventWriter(events).emit(_make_event("c1"))
     refresh_state_after_emit(tmp_path)
@@ -27,7 +28,7 @@ def test_refresh_writes_state_yaml(tmp_path: Path):
 
 
 def test_refresh_with_no_events_file(tmp_path: Path):
-    """refresh_state_after_emit must not crash if events.jsonl doesn't yet exist.
+    """refresh_state_after_emit must not crash if no Change log exists yet.
 
     Edge case: first emit fails before writer creates the file, but caller still
     calls refresh. Should be a no-op that produces an empty state.yaml.
@@ -50,7 +51,7 @@ def test_refresh_serializes_multiple_calls(tmp_path: Path):
     """
     harness = tmp_path / ".harness"
     harness.mkdir()
-    w = EventWriter(harness / "events.jsonl")
+    w = EventWriter(change_events_path(tmp_path, "c1"))
     for t in ("intent_declared", "plan_ready", "plan_approved"):
         w.emit(_make_event("c1", t))
     refresh_state_after_emit(tmp_path)

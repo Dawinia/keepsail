@@ -21,7 +21,7 @@ def _git(ws: Path, *a: str) -> None:
 def _change(ws: Path, declared: list[str], framework: str = "plain") -> str:
     """Seed a change in AWAITING_CODE_REVIEW with declared scope.files."""
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import events_path
+    from keepsail.core.paths import change_events_path
     from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
     from keepsail.core.writer import EventWriter
@@ -36,7 +36,7 @@ def _change(ws: Path, declared: list[str], framework: str = "plain") -> str:
         ("implementation_complete", {}),
     ]
     for t, payload in seq:
-        EventWriter(events_path(ws)).emit(
+        EventWriter(change_events_path(ws, "c")).emit(
             Event(
                 event_id=new_event_id(), type=t, change_id="c",
                 timestamp="2026-06-23T00:00:00Z",

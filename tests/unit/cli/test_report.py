@@ -4,13 +4,12 @@ import json as _json
 from click.testing import CliRunner
 
 from keepsail.cli import main
+from tests.change_logs import log, write_lines
 
 
 def _seed(tmp_path, lines):
     (tmp_path / ".harness").mkdir(exist_ok=True)
-    (tmp_path / ".harness" / "events.jsonl").write_text(
-        "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8"
-    )
+    write_lines(tmp_path, lines)
 
 
 def _imp(eid, change, ts, *, reviewer, source, round_id, total=None, findings=()):
@@ -470,12 +469,17 @@ def test_report_human_cannot_be_made_to_print_a_forged_row_by_any_field(tmp_path
     newline; `--json` keeps the bytes.
     """
     forged_actor = "me\n    2026-08-09 09:00 UTC  c1  code-reviewer  someone-else  routine"
-    _seed(tmp_path, [_json.dumps({
+    (tmp_path / ".harness").mkdir()
+    # A newline cannot be in a Change's log directory name, so the forged
+    # change_id is planted by hand inside Change c1's own log.
+    path = log(tmp_path, "c1")
+    path.parent.mkdir(parents=True)
+    path.write_text(_json.dumps({
         "event_id": "e1", "type": "review_round_authorized", "change_id": "c1\nsplit",
         "timestamp": "2026-08-09T10:00:00Z",
         "actor": {"type": "human", "identifier": forged_actor},
         "framework": "plain", "payload": {"reviewer": "code-\nreviewer", "reason": "ok"},
-    })])
+    }) + "\n", encoding="utf-8")
     res = CliRunner().invoke(main, ["--workspace", str(tmp_path), "report"],
                              catch_exceptions=False)
     assert res.exit_code == 0

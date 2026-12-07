@@ -93,7 +93,7 @@ from keepsail.core.events import Actor, Event
 from keepsail.core.knowledge import validate_event as validate_knowledge_event
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
+    change_events_path,
     find_harness_root,
     verification_yaml_path,
 )
@@ -126,7 +126,7 @@ from keepsail.sensors.verification_runner import CheckResult, CheckTask, Verific
 
 def _current_state(root: Path, slug: str) -> str | None:
     """Current derived state for `slug`, or None if the change has no events."""
-    cs = derive_state(events_path(root)).get(slug)
+    cs = derive_state(change_events_path(root, slug)).get(slug)
     return cs.current_state if cs else None
 
 
@@ -247,7 +247,7 @@ def done_cmd(
         )
         sys.exit(EXIT_VALIDATION)
 
-    current_change = derive_state(events_path(root)).get(resolved)
+    current_change = derive_state(change_events_path(root, resolved)).get(resolved)
     try:
         active_recognition = recognition_contract_active(root)
     except ApprovalError as exc:
@@ -358,8 +358,9 @@ def done_cmd(
             from keepsail.core.review_basis import validate_effective_plan_basis
             from keepsail.core.transition_guard import validate_delivery_obligations
 
-            validate_effective_plan_basis(root, events_path(root), current_change)
-            validate_delivery_obligations(root, events_path(root), current_change, code_subject)
+            validate_effective_plan_basis(root, change_events_path(root, resolved), current_change)
+            validate_delivery_obligations(root, change_events_path(root, resolved), current_change,
+                                          code_subject)
         except (ApprovalError, KeyError, ValueError) as exc:
             click.echo(
                 format_error(
@@ -381,7 +382,7 @@ def done_cmd(
             )
             sys.exit(EXIT_VALIDATION)
 
-    writer = EventWriter(events_path(root))
+    writer = EventWriter(change_events_path(root, resolved))
 
     if skip_verify:
         _done_skip_verify(ctx, root, writer, resolved, pr)
@@ -430,7 +431,7 @@ def done_cmd(
     # the full writer preconditions it does not require a future verification.
     try:
         validate_knowledge_event(
-            events_path(root),
+            change_events_path(root, resolved),
             Event(event_id="", type="implementation_complete", change_id=resolved,
                   timestamp="", actor=Actor(type="human", identifier="cli"),
                   framework="plain", payload={}),
@@ -455,7 +456,7 @@ def done_cmd(
 
     # HG-01: carry the change's recorded framework so VerificationRunner can
     # resolve ${SPEC_PATH}/${PLAN_PATH} via the adapter. None when unknown.
-    _cs = derive_state(events_path(root)).get(resolved)
+    _cs = derive_state(change_events_path(root, resolved)).get(resolved)
     ctx_ws = WorkspaceContext(
         workspace_root=root,
         git_branch=None,
@@ -583,7 +584,7 @@ def _emit_implementation_complete(
     keeps the call sites readable.
     """
     payload: dict[str, object] = {"pr_url": pr} if pr else {}
-    current = derive_state(events_path(root)).get(slug)
+    current = derive_state(change_events_path(root, slug)).get(slug)
     if current is not None and isinstance(current.effective_approval, dict):
         try:
             payload["code_subject"] = make_code_subject(
@@ -616,7 +617,7 @@ def _emit_implementation_complete(
         if current is not None and isinstance(current.effective_approval, dict):
             from keepsail.core.transition_guard import validate_delivery_obligations
 
-            basis = validate_delivery_obligations(root, events_path(root), current,
+            basis = validate_delivery_obligations(root, change_events_path(root, slug), current,
                                                   payload.get("code_subject"))
         if basis.get("code_review_required") is False:
             if basis.get("builtin_version") != "keepsail-baseline/v2":

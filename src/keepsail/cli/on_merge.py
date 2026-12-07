@@ -42,7 +42,7 @@ from keepsail.core.clock import utc_now_iso
 from keepsail.core.events import Actor, Event
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
+    change_events_path,
     find_harness_root,
 )
 from keepsail.core.post_emit import refresh_state_after_emit
@@ -191,7 +191,7 @@ def on_merge_cli(ctx: click.Context, commit: str, change: str | None) -> None:
         )
         sys.exit(EXIT_GENERIC)
 
-    writer = EventWriter(events_path(root))
+    writer = EventWriter(change_events_path(root, change_id))
     try:
         _emit_merged(writer, change_id, commit)
     except EmitPreconditionError as e:

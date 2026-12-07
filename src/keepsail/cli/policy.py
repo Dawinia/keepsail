@@ -21,7 +21,7 @@ from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
 from keepsail.core.identity import resolve_identity
-from keepsail.core.paths import HarnessNotInitialized, events_path, find_harness_root
+from keepsail.core.paths import HarnessNotInitialized, change_events_path, find_harness_root
 from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.review_verdict import read_change_events
@@ -69,9 +69,9 @@ def accept_policy_change(ctx: click.Context, change: str) -> None:
         if working_tree_dirty(root, [POLICY_PATH, VERIFICATION_PATH]):
             raise ApprovalError("the recognition policy or verification.yaml has uncommitted "
                                 "changes; commit them first (policy accept reads HEAD)")
-        state = derive_state(events_path(root)).get(change)
+        state = derive_state(change_events_path(root, change)).get(change)
         boundary, payload = expected_acceptance(root, state)
-        prior = [event for event in read_change_events(events_path(root), change)
+        prior = [event for event in read_change_events(change_events_path(root, change), change)
                  if event.type == ACCEPTANCE_EVENT]
         idempotent = bool(prior) and prior[-1].payload == payload
         if not ctx.obj.get("json") and not ctx.obj.get("quiet"):
@@ -87,7 +87,7 @@ def accept_policy_change(ctx: click.Context, change: str) -> None:
                           timestamp=utc_now_iso(),
                           actor=Actor(type="human", identifier=resolve_identity(root, None)),
                           framework=state.framework, payload=payload)
-            EventWriter(events_path(root)).emit(event)
+            EventWriter(change_events_path(root, event.change_id)).emit(event)
             refresh_state_after_emit(root)
     except HarnessNotInitialized as exc:
         click.echo(format_error(subcommand=command, message=exc.message, hint=exc.hint), err=True)

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from keepsail.core.approval import ApprovalError, make_code_subject
+from keepsail.core.paths import change_events_path
 from keepsail.core.reducer import derive_state
 from keepsail.engineering.attestation import (
     _knowledge_attestation,
@@ -63,7 +64,7 @@ def implement(w: Workspace, text: str = "postgresql") -> None:
 
 
 def record_coverage(w: Workspace) -> None:
-    log = w.root / ".harness/events.jsonl"
+    log = change_events_path(w.root, "change-a")
     approval = derive_state(log)["change-a"].effective_approval["approval_id"]
     subject = make_code_subject(w.root, change_id="change-a", approval_id=approval, base="main")
     assessment = {
@@ -99,7 +100,7 @@ def complete(w: Workspace) -> Path:
     """done, code review and attestation; returns the committed attestation path."""
     close_out_and_commit(w)
     w.cli("done", "change-a")
-    log = w.root / ".harness/events.jsonl"
+    log = change_events_path(w.root, "change-a")
     code = derive_state(log)["change-a"].current_code_subject["subject_id"]
     review(w, "change-a", "code", code, "code-a")
     w.cli("attest", "write", "change-a")

@@ -32,7 +32,7 @@ from keepsail.core.events import Actor, Event
 from keepsail.core.paths import (
     HarnessNotInitialized,
     canonical_relpath,
-    events_path,
+    change_events_path,
     find_harness_root,
 )
 from keepsail.core.post_emit import refresh_state_after_emit
@@ -186,7 +186,7 @@ def ready(
         )
         sys.exit(EXIT_NO_CONFIG)
 
-    cs = derive_state(events_path(root)).get(slug)
+    cs = derive_state(change_events_path(root, slug)).get(slug)
     try:
         active_recognition = recognition_contract_active(root)
     except ApprovalError as exc:
@@ -304,7 +304,7 @@ def ready(
         payload=payload,
     )
     try:
-        EventWriter(events_path(root)).emit(ev)
+        EventWriter(change_events_path(root, ev.change_id)).emit(ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(
@@ -319,7 +319,7 @@ def ready(
     refresh_state_after_emit(root)
     _warn_revoked_plan_artifacts(recorded_artifacts, cs)
 
-    new_cs = derive_state(events_path(root)).get(slug)
+    new_cs = derive_state(change_events_path(root, slug)).get(slug)
     new_state = new_cs.current_state if new_cs is not None else None
     if ctx.obj.get("json"):
         click.echo(
@@ -385,7 +385,7 @@ def redeclare(
         )
         sys.exit(EXIT_NO_CONFIG)
 
-    cs = derive_state(events_path(root)).get(slug)
+    cs = derive_state(change_events_path(root, slug)).get(slug)
     framework = cs.framework if cs is not None else "plain"  # like the sibling emitter
     payload: dict[str, object] = {}
     if reason:
@@ -456,7 +456,7 @@ def redeclare(
         payload=payload,
     )
     try:
-        EventWriter(events_path(root)).emit(ev)
+        EventWriter(change_events_path(root, ev.change_id)).emit(ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(
@@ -470,7 +470,7 @@ def redeclare(
         sys.exit(EXIT_VALIDATION)
     refresh_state_after_emit(root)
 
-    new_cs = derive_state(events_path(root)).get(slug)
+    new_cs = derive_state(change_events_path(root, slug)).get(slug)
     new_state = new_cs.current_state if new_cs is not None else None
     if ctx.obj.get("json"):
         click.echo(
@@ -505,7 +505,7 @@ def withdraw(ctx: click.Context, slug: str, candidate: str, reason: str) -> None
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    cs = derive_state(events_path(root)).get(slug)
+    cs = derive_state(change_events_path(root, slug)).get(slug)
     pending = cs.pending_revision if cs is not None else None
     if not isinstance(pending, dict) or pending.get("candidate_id") != candidate:
         click.echo(
@@ -567,12 +567,12 @@ def withdraw(ctx: click.Context, slug: str, candidate: str, reason: str) -> None
         },
     )
     try:
-        EventWriter(events_path(root)).emit(ev)
+        EventWriter(change_events_path(root, ev.change_id)).emit(ev)
     except EmitPreconditionError as exc:
         click.echo(format_error(subcommand="plan withdraw", message=str(exc)), err=True)
         sys.exit(EXIT_VALIDATION)
     refresh_state_after_emit(root)
-    new_state = derive_state(events_path(root)).get(slug)
+    new_state = derive_state(change_events_path(root, slug)).get(slug)
     state_name = new_state.current_state if new_state is not None else None
     if ctx.obj.get("json"):
         click.echo(

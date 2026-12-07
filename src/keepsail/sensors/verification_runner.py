@@ -54,7 +54,7 @@ from keepsail.core.emit_validation import find_mixed_policy_ordering_violations
 from keepsail.core.events import Actor, Event
 from keepsail.core.git_objects import regular_blob_text
 from keepsail.core.paths import (
-    events_path,
+    change_events_path,
     verification_results_dir,
     verification_yaml_path,
 )
@@ -376,7 +376,8 @@ def _baseline_lifecycle_ordering(
     """
     t0 = time.perf_counter()
     violations = find_mixed_policy_ordering_violations(
-        events_path(context.workspace_root), change_id, builtin_version=builtin_version,
+        change_events_path(context.workspace_root, change_id), change_id,
+        builtin_version=builtin_version,
         repository_root=context.workspace_root,
     )
     report = None
@@ -421,7 +422,7 @@ def _baseline_scope_vs_plan(
     crying wolf or crashing.
     """
     t0 = time.perf_counter()
-    states = derive_state(events_path(context.workspace_root))
+    states = derive_state(change_events_path(context.workspace_root, change_id))
     cs = states.get(change_id)
     declared_files = list(cs.scope.get("files", [])) if cs is not None else []
     if not declared_files:
@@ -990,8 +991,9 @@ def make_verification_event(
 
     - `verification_passed`: `{"checks_run", "all_pass_must"}`.
     - `verification_failed`: `{"failed_checks": [{"id","command","exit_code",
-      "output_path"}], "suggested_fix"}` — one entry per *must_pass* check that
-      did not pass.
+      "output_path","status"}], "suggested_fix"}` — one entry per *must_pass*
+      check that did not pass; `status` is the runner status (`fail`, `timeout`
+      or `spawn_error`; added later, so older events lack it).
 
     The dispatcher (`SensorDispatcher._handle`) STAMPS `event_id` (when blank),
     `timestamp` (when blank), and ALWAYS overwrites `actor`. So we leave
@@ -1022,6 +1024,7 @@ def make_verification_event(
                     "command": r.command,
                     "exit_code": r.exit_code,
                     "output_path": r.output_path,
+                    "status": r.status,
                 }
                 for r in failed
             ],
@@ -1190,7 +1193,7 @@ class VerificationRunner(Sensor):
             )
 
         root = context.workspace_root
-        state_before = derive_state(events_path(root)).get(change_id)
+        state_before = derive_state(change_events_path(root, change_id)).get(change_id)
         approval_before = state_before.effective_approval if state_before is not None else None
         trusted_base: str | None = None
         builtin_version = "keepsail-baseline/v1"
@@ -1289,7 +1292,7 @@ class VerificationRunner(Sensor):
                 }
             else:
                 try:
-                    state_after = derive_state(events_path(root)).get(change_id)
+                    state_after = derive_state(change_events_path(root, change_id)).get(change_id)
                     approval_after = (
                         state_after.effective_approval if state_after is not None else None
                     )

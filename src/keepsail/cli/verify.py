@@ -70,7 +70,7 @@ from keepsail.cli.verify_render import render_failure_summary
 from keepsail.core.active_change import read_active_change_id
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
+    change_events_path,
     find_harness_root,
     verification_yaml_path,
 )
@@ -203,7 +203,7 @@ def verify_cmd(
         )
         sys.exit(EXIT_VALIDATION)
 
-    _cs = derive_state(events_path(root)).get(resolved)
+    _cs = derive_state(change_events_path(root, resolved)).get(resolved)
     if _cs is not None and _cs.effective_approval is None:
         from keepsail.core.approval import ApprovalError
         from keepsail.core.transition_guard import validate_legacy_risk_boundary
@@ -292,7 +292,7 @@ def verify_cmd(
         active_change_id=resolved,
         framework=_cs.framework if _cs is not None else None,
     )
-    writer = EventWriter(events_path(root))
+    writer = EventWriter(change_events_path(root, resolved))
     dispatcher = SensorDispatcher(
         [VerificationRunner()],
         writer=writer,

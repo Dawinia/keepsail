@@ -29,7 +29,7 @@ from keepsail.core.state import ChangeState
 
 _HEADER = (
     "# .harness/state.yaml\n"
-    "# AUTO-GENERATED from events.jsonl. DO NOT EDIT.\n"
+    "# AUTO-GENERATED from .harness/changes/*/events.jsonl. DO NOT EDIT.\n"
     "# Regenerate: `keepsail state rebuild`.\n"
 )
 
@@ -67,6 +67,28 @@ def write_state_yaml(
         f.write(_HEADER)
         yaml.safe_dump(body, f, sort_keys=False, default_flow_style=False)
     os.replace(tmp, path)  # atomic on POSIX (Linux ext4, macOS APFS)
+
+
+def write_state_index(
+    path: Path,
+    records: dict[str, dict[str, Any]],
+    *,
+    log_sizes: dict[str, int],
+    last_reduced_event_id: str,
+) -> None:
+    """Atomically write the derived index of every Change (see core.post_emit)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body: dict[str, Any] = {
+        "last_reduced_event_id": last_reduced_event_id,
+        "last_reduced_at": utc_now_iso(),
+        "changes": dict(sorted(records.items())),
+        "log_sizes": dict(sorted(log_sizes.items())),
+    }
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(_HEADER)
+        yaml.safe_dump(body, f, sort_keys=False, default_flow_style=False)
+    os.replace(tmp, path)
 
 
 def read_state_yaml(path: Path) -> dict[str, Any]:

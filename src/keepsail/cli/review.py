@@ -29,7 +29,7 @@ from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
 from keepsail.core.identity import resolve_identity
-from keepsail.core.paths import HarnessNotInitialized, events_path, find_harness_root
+from keepsail.core.paths import HarnessNotInitialized, change_events_path, find_harness_root
 from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.review_basis import resolve_local_review_basis
@@ -183,7 +183,7 @@ def human_confirm(change: str) -> None:
 
 
 def _subject_for_change(root: Path, change: str, kind: str) -> tuple[str, dict[str, Any]]:
-    state = derive_state(events_path(root)).get(change)
+    state = derive_state(change_events_path(root, change)).get(change)
     if state is None:
         raise ApprovalError(f"unknown Change {change!r}")
     if kind == "plan":
@@ -200,7 +200,7 @@ def _subject_for_change(root: Path, change: str, kind: str) -> tuple[str, dict[s
 
 def _prior_evidence(root: Path, change: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for event in read_change_events(events_path(root), change):
+    for event in read_change_events(change_events_path(root, change), change):
         if event.type == "review_evidence_imported":
             evidence = event.payload.get("evidence")
             if isinstance(evidence, dict):
@@ -219,11 +219,11 @@ def _emit_imported_conclusion(
     recognition_basis: dict[str, str],
     historical_only: bool = False,
 ) -> None:
-    state = derive_state(events_path(root)).get(change)
+    state = derive_state(change_events_path(root, change)).get(change)
     if state is None:
         raise ApprovalError(f"unknown Change {change!r}")
     framework = state.framework
-    writer = EventWriter(events_path(root))
+    writer = EventWriter(change_events_path(root, change))
     digest = evidence_digest(evidence)
     reference = {"review_reference_version": REVIEW_REFERENCE_VERSION,
                  "evidence_id": evidence["evidence_id"], "evidence_digest": digest}
@@ -347,8 +347,8 @@ def import_evidence(ctx: click.Context, change: str, evidence_path: str) -> None
         evidence = load_json_input(evidence_path)
         validate_evidence(evidence, change_id=change)
         base = resolve_contract_base(root)
-        state = derive_state(events_path(root)).get(change)
-        basis = resolve_local_review_basis(root, events_path(root), state, evidence,
+        state = derive_state(change_events_path(root, change)).get(change)
+        basis = resolve_local_review_basis(root, change_events_path(root, change), state, evidence,
                                            expected_base=base)
         subject_id, subject = _subject_for_change(root, change, str(evidence["kind"]))
         historical_only = evidence.get("subject_id") != subject_id

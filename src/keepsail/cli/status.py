@@ -32,7 +32,7 @@ from keepsail.cli.output import json_envelope
 from keepsail.core.active_change import pick_active_change
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
+    change_events_path,
     find_harness_root,
 )
 from keepsail.core.reducer import derive_state
@@ -156,7 +156,9 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    derived = derive_state(events_path(root))
+    from keepsail.core.post_emit import load_change_index
+
+    derived = load_change_index(root)
     if all_changes:
         target = list(derived.values())
     elif slug:
@@ -176,14 +178,15 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 err=True,
             )
             sys.exit(EXIT_VALIDATION)
-        target = [derived[slug]]
+        target = [derive_state(change_events_path(root, slug))[slug]]
     else:
         # No args → the most recently active non-terminal change, via the shared
         # resolver (same definition gate/resume/done use — never drifts).
         active_id = pick_active_change(
             (cid, cs.current_state, cs.last_event_at) for cid, cs in derived.items()
         )
-        target = [derived[active_id]] if active_id else []
+        target = ([derive_state(change_events_path(root, active_id))[active_id]]
+                  if active_id else [])
 
     def _reviewer_info(cs: Any) -> tuple[str | None, Any | None]:
         # New-contract Changes carry their own immutable approval/evidence
@@ -243,7 +246,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
         from keepsail.engineering.review_profiles import load_review_profiles
         from keepsail.engineering.review_runs import derive_review_execution
 
-        events = read_change_events(events_path(root), change_id)
+        events = read_change_events(change_events_path(root, change_id), change_id)
         execution = derive_review_execution(events, reviewer)
         role = governance.roles[reviewer]
         packet_path = pending_reviews_dir(root, change_id) / reviewer / "draft.packet.json"

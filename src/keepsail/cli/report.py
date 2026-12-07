@@ -18,10 +18,13 @@ from keepsail.cli.output import json_envelope
 from keepsail.core.parse_ts import parse_ts
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
+    change_events_path,
+    change_log_paths,
     find_harness_root,
 )
+from keepsail.core.post_emit import load_change_index
 from keepsail.core.reducer import derive_state
+from keepsail.core.state import TERMINAL_STATES
 from keepsail.engineering.delivery_policy import delivery_details, risk_boundary_details
 from keepsail.engineering.value_report import (
     AuthorizationRecord,
@@ -350,13 +353,16 @@ def report_cmd(ctx: click.Context, since: str | None, until: str | None, brief: 
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
+    # Only per-Change logs: the former single log is history and is not read.
     r = build_value_report(
-        events_path(root), since=since, until=until, workspace_root=root
+        change_log_paths(root), since=since, until=until, workspace_root=root
     )
     policies = []
     risk_boundaries = []
     if ctx.obj.get("json") or not brief:
-        for change_id, state in derive_state(events_path(root)).items():
+        for change_id, state in load_change_index(root).items():
+            if state.current_state not in TERMINAL_STATES:
+                state = derive_state(change_events_path(root, change_id))[change_id]
             details = delivery_details(root, state)
             if details is not None:
                 policies.append({"change_id": change_id, **details})
