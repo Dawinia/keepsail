@@ -77,6 +77,8 @@ _TRANSITIONS: dict[tuple[str, str], str] = {
     ("CODE_REVIEW_REJECTED", "code_review_passed"): "READY_TO_MERGE",
     ("CODE_REVIEW_REJECTED", "code_review_failed"): "CODE_REVIEW_REJECTED",
     ("CODE_REVIEW_REJECTED", "review_verdict_recorded"): "CODE_REVIEW_REJECTED",
+    # `done` after a rejection freezes a corrected candidate (plan C3.2).
+    ("CODE_REVIEW_REJECTED", "implementation_complete"): "AWAITING_CODE_REVIEW",
     ("READY_TO_MERGE", "merged"): "ARCHIVED",
     # === Withdraw paths (§3.6) ===
     # NOTE: implementation_restarted / implementation_invalidated are universal

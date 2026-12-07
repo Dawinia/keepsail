@@ -99,6 +99,47 @@ def _trusted_policy_error(root: Path) -> str | None:
     return None
 
 
+def _required_check_states(root: Path, cs: Any) -> dict[str, Any] | None:
+    """Each required check of the trusted base for the current candidate (plan C2.7)."""
+    if not isinstance(getattr(cs, "effective_approval", None), dict):
+        return None
+    from keepsail.core.check_conclusions import (
+        candidate_commit,
+        check_states,
+        latest_conclusions,
+        product_tree,
+        trusted_checks,
+    )
+    from keepsail.core.review_verdict import read_change_events
+
+    try:
+        trusted = trusted_checks(root)
+        commit = candidate_commit(root, cs)
+        tree = product_tree(root, commit)
+    except (ValueError, GitScopeError) as exc:
+        return {"error": str(exc)}
+    found = latest_conclusions(read_change_events(change_events_path(root, cs.change_id),
+                                                  cs.change_id), tree)
+    return {"candidate_commit": commit, "product_tree": tree,
+            "conclusions_event_id": found[0].event_id if found is not None else None,
+            "checks": check_states(found[1] if found is not None else None, trusted.contract,
+                                   trusted.builtin_version)}
+
+
+def _echo_required_checks(details: dict[str, Any] | None) -> None:
+    if details is None:
+        return
+    if "error" in details:
+        click.echo(f"  required check conclusions unavailable: {details['error']}")
+        return
+    click.echo(f"  required check conclusions for {details['candidate_commit']}:")
+    for row in details["checks"]:
+        state = row["state"]
+        if state == "failed":
+            state = f"failed ({row['status']})"
+        click.echo(f"    {row['source']}/{row['id']} [{row['origin']}]: {state}")
+
+
 def _echo_risk_boundary(details: dict[str, Any] | None) -> None:
     if details is None:
         return
@@ -369,6 +410,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 entry["no_review_decision"] = _no_review_details(cs)
                 entry["delivery_policy"] = delivery_details(root, cs)
                 entry["risk_boundary"] = risk_boundary_details(root, cs)
+                entry["required_check_states"] = _required_check_states(root, cs)
                 entry["approval_recognition"] = approval_recognition(root, cs)
                 reviewer, governance = _reviewer_info(cs)
                 entry["next"] = _next_step(cs, reviewer)
@@ -414,11 +456,6 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                     click.echo(f"  actual coverage: {len(cs.coverage_manifest)} file record(s)")
                 if cs.current_code_subject is not None:
                     click.echo(f"  code subject: {cs.current_code_subject.get('subject_id')}")
-                if cs.current_verification is not None:
-                    click.echo(
-                        f"  verification: {cs.current_verification.get('subject_id')} "
-                        f"({cs.current_verification.get('outcome', 'unknown')})"
-                    )
                 delivery = delivery_details(root, cs)
                 if delivery is not None and delivery["status"] == "resolved":
                     click.echo(f"  trusted policy: {delivery['policy_digest']} "
@@ -434,6 +471,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                                f"{delivery['subject_matches']}")
                 elif delivery is not None:
                     click.echo(f"  delivery policy unavailable: {delivery['reason']}")
+                _echo_required_checks(_required_check_states(root, cs))
                 recognition = approval_recognition(root, cs)
                 if recognition is not None and not recognition["recognized"]:
                     click.echo(f"  plan approval not recognized: {recognition['reason']}")

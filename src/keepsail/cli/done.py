@@ -1,23 +1,18 @@
-"""`done` command — verify a change, then mark implementation complete.
+"""`done` command — freeze the implementation as the code-review candidate.
 
-Per cli-command-surface §3.4 + lifecycle-event-model §3.4. `done` is the
-operator's "I'm finished implementing" signal. It runs verification (via the
-same one-shot `SensorDispatcher` + `VerificationRunner` as `verify`) and, only
-if the verdict passes, emits `implementation_complete` to advance the change
-from IMPLEMENTATION_IN_PROGRESS → AWAITING_CODE_REVIEW.
+Per cli-command-surface §3.4 + lifecycle-event-model §3.4 and plan C3. `done` is
+the operator's "I'm finished implementing" signal. It checks its preconditions
+(implementation assessment and coverage, clean relevant paths, no unresolved
+plan candidate, the plan basis, the delivery obligations and the knowledge
+check), runs keepsail's own baseline checks in-process, and records
+`implementation_complete` with the current code subject. It does NOT run the
+project's checks: their conclusions are recorded by `keepsail verify` (local
+sources) and `keepsail checks import` (CI sources), in any order relative to
+`done` and to code review, and the merge gate verifies them (plan C2).
 
-Emit ordering (the subtle part): the dispatcher emits `verification_passed`
-DURING `on_activity`, which satisfies `implementation_complete`'s hard
-prerequisite (emit_validation §_HARD_PREREQ_EVENTS). `done` then emits
-`implementation_complete` through the strict writer path — the prior
-`verification_passed` is what lets that emit pass precondition validation.
-
-`--skip-verify` bypasses the dispatcher entirely: `done` emits a synthetic
-`verification_passed` (payload `{skipped: true}`) FIRST, then
-`implementation_complete`. Both go through the STRICT writer (never
-`skip_validation`). A pre-flight gate (below) rejects any change that is not
-IMPLEMENTATION_IN_PROGRESS before either path emits anything, so the strict
-writer's `EmitPreconditionError` is only a defensive backstop.
+`done` advances IMPLEMENTATION_IN_PROGRESS → AWAITING_CODE_REVIEW, and after a
+rejected code review freezes the corrected candidate CODE_REVIEW_REJECTED →
+AWAITING_CODE_REVIEW (the old review does not apply to the new candidate).
 
 Every CLI-issued `writer.emit(...)` here is followed by
 `refresh_state_after_emit(root)` (B-3 wiring) so state.yaml never lags.
@@ -52,19 +47,18 @@ attacker-controlled PR body) invokes A6 inside
 ``resolve_slug_from_pr_body_strict``.
 
 Exit codes (cli-command-surface §2.2):
-- 0 — verified (or --skip-verify) + implementation_complete emitted.
-- 2 — the change is not IMPLEMENTATION_IN_PROGRESS (pre-flight state gate, before
-  any verification runs or any event is written) OR verification failed (no
-  implementation_complete) OR a config validation error (syntax-corrupt /
-  wrong-shape / bad-placeholder verification.yaml) surfaced by the default-path
-  pre-load before dispatch OR a ``--pr`` resolution failure classified as
+- 0 — implementation_complete emitted.
+- 2 — the change is not IMPLEMENTATION_IN_PROGRESS / CODE_REVIEW_REJECTED
+  (pre-flight state gate, before any event is written) OR a precondition or a
+  must-pass baseline check failed (no implementation_complete) OR a config
+  validation error (syntax-corrupt / wrong-shape / bad-placeholder
+  verification.yaml) OR a ``--pr`` resolution failure classified as
   EXIT_VALIDATION (malformed block, ≥2 blocks, bad slug format, non-integer
   ``--pr`` value).
 - 3 — `.harness/verification.yaml` missing.
 - 4 — ``--pr`` resolution failure classified as EXIT_EXTERNAL_TOOL (gh fetch
   failed, no metadata block, or block missing Change field).
 - 5 — concurrency conflict (reserved; not raised by v0.1 in practice).
-- 1 — the sensor crashed / timed out (no verdict came back).
 """
 
 from __future__ import annotations
@@ -95,6 +89,7 @@ from keepsail.core.paths import (
     HarnessNotInitialized,
     change_events_path,
     find_harness_root,
+    verification_results_dir,
     verification_yaml_path,
 )
 from keepsail.core.post_emit import refresh_state_after_emit
@@ -110,18 +105,18 @@ from keepsail.engineering.pr_metadata import (
 from keepsail.engineering.verification_config import load_verification_config
 from keepsail.exit_codes import (
     EXIT_EXTERNAL_TOOL,
-    EXIT_GENERIC,
     EXIT_NO_CONFIG,
     EXIT_OK,
     EXIT_VALIDATION,
 )
-from keepsail.sensors import Activity, WorkspaceContext
-from keepsail.sensors.dispatcher import (
-    ONESHOT_DISPATCHER_PARALLELISM,
-    ONESHOT_DISPATCHER_TIMEOUT_S,
-    SensorDispatcher,
+from keepsail.sensors import WorkspaceContext
+from keepsail.sensors.verification_runner import (
+    baseline_check_tasks,
+    build_variables,
+    run_checks,
+    verify_data_block,
+    write_summary_json,
 )
-from keepsail.sensors.verification_runner import CheckResult, CheckTask, VerificationRunner
 
 
 def _current_state(root: Path, slug: str) -> str | None:
@@ -132,12 +127,6 @@ def _current_state(root: Path, slug: str) -> str | None:
 
 @click.command("done")
 @click.argument("slug", required=False)
-@click.option(
-    "--skip-verify",
-    "skip_verify",
-    is_flag=True,
-    help="Skip verification; emit a synthetic verification_passed then complete.",
-)
 @click.option(
     "--pr",
     "pr",
@@ -152,10 +141,13 @@ def _current_state(root: Path, slug: str) -> str | None:
 def done_cmd(
     ctx: click.Context,
     slug: str | None,
-    skip_verify: bool,
     pr: str | None,
 ) -> None:
-    """Verify a change and emit implementation_complete on a pass."""
+    """Freeze the implementation as the code-review candidate (implementation_complete).
+
+    Project checks are not run here: record their conclusions with `keepsail
+    verify` / `keepsail checks import`; the merge gate verifies them.
+    """
     try:
         root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
     except HarnessNotInitialized as e:
@@ -219,26 +211,19 @@ def done_cmd(
         )
         sys.exit(EXIT_VALIDATION)
 
-    # `done` only completes a change that is already IMPLEMENTATION_IN_PROGRESS.
-    # Gate this BEFORE running verification or emitting anything: otherwise a
-    # `done` run too early would leave an orphan verification_passed in the
-    # append-only stream (the dispatcher / synthetic emit lands as a legal
-    # self-loop on the earlier state, and only the later implementation_complete
-    # is rejected). Fail fast and write nothing.
+    # `done` freezes a candidate of an in-progress change, or a corrected candidate
+    # after a rejected code review. Gate this BEFORE emitting anything.
     current = _current_state(root, resolved)
-    if current != "IMPLEMENTATION_IN_PROGRESS":
+    if current not in {"IMPLEMENTATION_IN_PROGRESS", "CODE_REVIEW_REJECTED"}:
         click.echo(
             format_error(
                 subcommand="done",
                 message=(
                     f"change {resolved!r} is "
                     f"{current or 'unknown (no such change)'}, "
-                    "not IMPLEMENTATION_IN_PROGRESS"
+                    "not IMPLEMENTATION_IN_PROGRESS or CODE_REVIEW_REJECTED"
                 ),
                 hint=(
-                    '`implementation reopen <change> --reason "<why>"`, then retry '
-                    "`done` to verify and freeze the corrected code subject."
-                    if current == "CODE_REVIEW_REJECTED" else
                     "`done` completes an in-progress change; start implementation "
                     "first, or check the slug with `keepsail status`."
                 ),
@@ -261,19 +246,6 @@ def done_cmd(
                 subcommand="done",
                 message="active review recognition requires an effective plan approval",
                 hint="Import recognized plan evidence before running done.",
-            ),
-            err=True,
-        )
-        sys.exit(EXIT_VALIDATION)
-    if skip_verify and (
-        active_recognition
-        or (current_change is not None and isinstance(current_change.effective_approval, dict))
-    ):
-        click.echo(
-            format_error(
-                subcommand="done",
-                message="new-contract changes require actual verification",
-                hint="Run `keepsail done` without `--skip-verify`.",
             ),
             err=True,
         )
@@ -381,23 +353,30 @@ def done_cmd(
                 err=True,
             )
             sys.exit(EXIT_VALIDATION)
+        rejected = current_change.current_code_subject
+        if (current == "CODE_REVIEW_REJECTED" and isinstance(rejected, dict)
+                and rejected.get("subject_id") == code_subject["subject_id"]):
+            click.echo(
+                format_error(
+                    subcommand="done",
+                    message="the code subject is the one whose review was rejected",
+                    hint="Commit the corrections, then run `done` to freeze the new candidate.",
+                ),
+                err=True,
+            )
+            sys.exit(EXIT_VALIDATION)
 
     writer = EventWriter(change_events_path(root, resolved))
-
-    if skip_verify:
-        _done_skip_verify(ctx, root, writer, resolved, pr)
-        return  # _done_skip_verify always sys.exit()s
-
-    # --- Default path: run verification through the dispatcher. -----------
-    # Pre-load + validate verification.yaml before dispatch (same rationale as
-    # `verify` — keep config errors precise instead of letting the sensor's
-    # in-thread-pool load raise into the dispatcher's broad `except Exception`).
-    # NOTE: only the DEFAULT path loads config; `--skip-verify` (handled above)
-    # never touches verification.yaml, so a missing/invalid config is irrelevant
-    # there. Missing → EXIT_NO_CONFIG; syntax / wrong-shape / bad-placeholder →
-    # EXIT_VALIDATION.
+    trusted = current_change is not None and isinstance(current_change.effective_approval, dict)
+    builtin_version = "keepsail-baseline/v1"
     try:
-        load_verification_config(verification_yaml_path(root))
+        if trusted:
+            from keepsail.core.check_conclusions import trusted_checks
+
+            checks = trusted_checks(root)
+            cfg, builtin_version = checks.config, checks.builtin_version
+        else:
+            cfg = load_verification_config(verification_yaml_path(root))
     except FileNotFoundError:
         click.echo(
             format_error(
@@ -419,16 +398,11 @@ def done_cmd(
         )
         sys.exit(EXIT_VALIDATION)
     except ValueError as e:
-        # VerificationConfigError / InterpolationError both subclass ValueError;
-        # the exception message is already descriptive.
-        click.echo(
-            format_error(subcommand="done", message=str(e)),
-            err=True,
-        )
+        # VerificationConfigError / InterpolationError / ApprovalError subclass ValueError.
+        click.echo(format_error(subcommand="done", message=str(e)), err=True)
         sys.exit(EXIT_VALIDATION)
 
-    # The knowledge validator is the same one used by the strict writer. Unlike
-    # the full writer preconditions it does not require a future verification.
+    # The knowledge validator is the same one used by the strict writer.
     try:
         validate_knowledge_event(
             change_events_path(root, resolved),
@@ -447,125 +421,40 @@ def done_cmd(
         )
         sys.exit(EXIT_VALIDATION)
 
-    def progress(task: CheckTask, result: CheckResult | None) -> None:
-        if result is None:
-            timeout = f" (timeout {task.timeout_seconds}s)" if task.timeout_seconds else ""
-            click.echo(f"[verify] {task.id} started{timeout}", err=True)
-        else:
-            click.echo(f"[verify] {task.id} {result.status} ({result.duration_ms}ms)", err=True)
-
-    # HG-01: carry the change's recorded framework so VerificationRunner can
-    # resolve ${SPEC_PATH}/${PLAN_PATH} via the adapter. None when unknown.
+    # keepsail's own baseline checks (in-process, cheap); project checks are not run.
     _cs = derive_state(change_events_path(root, resolved)).get(resolved)
-    ctx_ws = WorkspaceContext(
-        workspace_root=root,
-        git_branch=None,
-        active_change_id=resolved,
-        framework=_cs.framework if _cs is not None else None,
-    )
-    dispatcher = SensorDispatcher(
-        [VerificationRunner(
-            progress=progress if not (ctx.obj.get("quiet") or ctx.obj.get("json")) else None,
-        )],
-        writer=writer,
-        context=ctx_ws,
-        timeout_s=ONESHOT_DISPATCHER_TIMEOUT_S,
-        max_parallelism=ONESHOT_DISPATCHER_PARALLELISM,
-    )
-    # The dispatcher emits verification_passed/failed + refreshes state.yaml
-    # internally. On a pass, that verification_passed satisfies the
-    # implementation_complete hard-prereq we rely on below.
-    results = dispatcher.on_activity(Activity(type="cli_done", change_id=resolved, payload={}))
-
-    if not results:
-        click.echo(
-            format_error(
-                subcommand="done",
-                message="verification did not complete (sensor crashed or timed out)",
-                hint="Check `.harness/events.jsonl` for a sensor_crashed event.",
-            ),
-            err=True,
-        )
-        sys.exit(EXIT_GENERIC)
-
-    result = results[0]
-    if result.status != "pass":
-        # Verification failed → do NOT emit implementation_complete.
+    ctx_ws = WorkspaceContext(workspace_root=root, git_branch=None, active_change_id=resolved,
+                              framework=_cs.framework if _cs is not None else None)
+    archive = verification_results_dir(root, resolved, utc_now_iso().replace(":", "-"))
+    tasks = (baseline_check_tasks(cfg, context=ctx_ws, archive=archive,
+                                  variables=build_variables(resolved, ctx_ws),
+                                  builtin_version=builtin_version)
+             if cfg.layers.baseline else [])
+    results = run_checks(tasks, mode="sequential", max_workers=1, fail_fast=False)
+    details = verify_data_block(resolved, results, archive, root)
+    if any(r.must_pass and r.status != "pass" for r in results):
+        write_summary_json(archive, results, "failed")
         if ctx.obj.get("json"):
-            click.echo(
-                json_envelope(
-                    command="done",
-                    status="fail",
-                    exit_code=EXIT_VALIDATION,
-                    data=result.details,
-                )
-            )
+            click.echo(json_envelope(command="done", status="fail", exit_code=EXIT_VALIDATION,
+                                     data=details))
         elif not ctx.obj.get("quiet"):
-            # Mirror `verify`'s failure rendering (OPEN-ITEMS #6 / S6): the
-            # one-line `result.summary` stays on STDOUT (back-compat); the
-            # rich per-check breakdown + summary_path go to STDERR. Also
-            # keep a short `format_error` line on stderr to spell out the
-            # consequence ("implementation_complete not emitted") that's
-            # specific to `done` and not visible in the verify-style output.
-            click.echo(result.summary)
             click.echo(
                 format_error(
                     subcommand="done",
-                    message=(
-                        f"verification failed for {resolved}; implementation_complete not emitted"
-                    ),
-                    hint=("Fix the failing checks below, then re-run `keepsail done`."),
+                    message=(f"a keepsail baseline check failed for {resolved}; "
+                             "implementation_complete not emitted"),
+                    hint="Fix the failing check below, then re-run `keepsail done`.",
                 ),
                 err=True,
             )
-            rich = render_failure_summary(result.details or {})
+            rich = render_failure_summary(details)
             if rich:
                 click.echo(rich, err=True)
         sys.exit(EXIT_VALIDATION)
 
-    # Verification passed (dispatcher already wrote verification_passed +
-    # refreshed). Emit implementation_complete through the strict writer.
     if not _emit_implementation_complete(ctx, root, writer, resolved, pr):
         return  # error already reported + sys.exit()'d inside
-    _report_done_success(ctx, root, resolved, result.details)
-
-
-def _done_skip_verify(
-    ctx: click.Context,
-    root: Path,
-    writer: EventWriter,
-    slug: str,
-    pr: str | None,
-) -> None:
-    """`--skip-verify` path: synthetic verification_passed, then complete.
-
-    Both emits go through the STRICT writer (never skip_validation). The caller's
-    pre-flight gate has already rejected any change that is not
-    IMPLEMENTATION_IN_PROGRESS, so the strict writer here is a defensive backstop
-    (an EmitPreconditionError would still surface as EXIT_VALIDATION).
-    """
-    vp = Event(
-        event_id=new_event_id(),
-        type="verification_passed",
-        change_id=slug,
-        timestamp=utc_now_iso(),
-        actor=Actor(type="human", identifier="cli"),
-        framework="plain",
-        payload={"skipped": True, "reason": "--skip-verify"},
-    )
-    try:
-        writer.emit(vp)  # strict — NOT skip_validation
-    except EmitPreconditionError as e:
-        click.echo(
-            format_error(subcommand="done", message=str(e)),
-            err=True,
-        )
-        sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root)
-
-    if not _emit_implementation_complete(ctx, root, writer, slug, pr):
-        return  # error already reported + sys.exit()'d inside
-    _report_done_success(ctx, root, slug, data=None)
+    _report_done_success(ctx, root, resolved, details if results else None)
 
 
 def _emit_implementation_complete(
@@ -578,10 +467,10 @@ def _emit_implementation_complete(
     """Emit `implementation_complete` (strict) + refresh state.
 
     Returns True on success. On EmitPreconditionError (e.g. the change is not in
-    IMPLEMENTATION_IN_PROGRESS, or the verification_passed prereq is missing)
-    reports the error and `sys.exit(EXIT_VALIDATION)` — so a False return is
-    never actually observed by the caller (the sys.exit raises first); the bool
-    keeps the call sites readable.
+    a state that accepts completion) reports the error and
+    `sys.exit(EXIT_VALIDATION)` — so a False return is never actually observed
+    by the caller (the sys.exit raises first); the bool keeps the call sites
+    readable.
     """
     payload: dict[str, object] = {"pr_url": pr} if pr else {}
     current = derive_state(change_events_path(root, slug)).get(slug)

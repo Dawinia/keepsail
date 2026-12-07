@@ -170,7 +170,8 @@ def test_v1_risk_boundary_delivery_needs_the_matching_owner_acceptance(
     monkeypatch.setattr(replay, "gate_bypass_disclosure", lambda events: {"undisclosed": False})
     monkeypatch.setattr(replay, "derive_independence", lambda events: {
         kind: {"skipped": False, "override": False} for kind in ("plan_review", "code_review")})
-    monkeypatch.setattr(replay, "verify_check_evidence", lambda *args, **kwargs: {})
+    monkeypatch.setattr(replay, "verify_check_conclusions", lambda *args, **kwargs: {})
+    monkeypatch.setattr(replay, "product_tree", lambda *args, **kwargs: "sha256:tree")
 
     if case == "valid":
         # Identity keywords from older workflows are accepted and ignored.

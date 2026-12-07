@@ -103,6 +103,7 @@ def complete(w: Workspace) -> Path:
     log = change_events_path(w.root, "change-a")
     code = derive_state(log)["change-a"].current_code_subject["subject_id"]
     review(w, "change-a", "code", code, "code-a")
+    w.cli("verify", "change-a")
     w.cli("attest", "write", "change-a")
     att = w.root / ".harness/attestations/v2/change-a.jsonl"
     git(w.root, "add", str(att.relative_to(w.root)))

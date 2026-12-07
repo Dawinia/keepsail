@@ -55,7 +55,15 @@ def risk_boundary_change_required(
 ) -> bool:
     """Whether a committed base..head delivery is a risk-boundary change."""
     if not changed_paths.intersection({POLICY_PATH, VERIFICATION_PATH}):
-        return False
+        from keepsail.core.policy_obligations import ci_workflows
+        from keepsail.core.risk_boundary import read_checks
+
+        try:
+            listed = set(ci_workflows(read_checks(root, base, strict=False)))
+        except ApprovalError:
+            listed = set()
+        if not changed_paths.intersection(listed):
+            return False
     boundary = compare_risk_boundary(root, base=base, head=head)
     return boundary is not None and boundary.changed
 

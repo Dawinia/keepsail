@@ -17,6 +17,10 @@ from keepsail.core.strict_yaml import literal_paths
 OBLIGATIONS_VERSION = "effective-obligations/v1"
 CHECKS_OBJECT_VERSION = "required-check-object/v1"
 _DIRECTIONS = frozenset({"added", "removed", "changed"})
+_LOCAL_ROW = frozenset({"source", "id", "command", "shell", "workdir", "env", "timeout_seconds",
+                        "capture", "must_pass", "definition_digest"})
+_CI_ROW = frozenset({"source", "id", "ci", "must_pass", "definition_digest"})
+_OBJECTS = frozenset({"policy", "checks", "workflows"})
 
 
 def check_definitions(contract: object) -> tuple[dict[str, bool], dict[tuple[str, str], str]]:
@@ -37,10 +41,8 @@ def check_definitions(contract: object) -> tuple[dict[str, bool], dict[tuple[str
         raise ApprovalError("invalid required check definitions")
     definitions: dict[tuple[str, str], str] = {}
     for row in checks:
-        if (not isinstance(row, dict) or set(row) != {
-            "source", "id", "command", "shell", "workdir", "env", "timeout_seconds", "capture",
-            "must_pass", "definition_digest"
-        } or not isinstance(row["source"], str) or not row["source"]
+        if (not isinstance(row, dict) or set(row) not in (_LOCAL_ROW, _CI_ROW)
+                or not isinstance(row["source"], str) or not row["source"]
                 or not isinstance(row["id"], str) or not row["id"] or row["must_pass"] is not True):
             raise ApprovalError("invalid required check definition")
         identity = (row["source"], row["id"])
@@ -49,8 +51,29 @@ def check_definitions(contract: object) -> tuple[dict[str, bool], dict[tuple[str
         if (identity in definitions or not isinstance(digest, str)
                 or digest != digest_record(definition)):
             raise ApprovalError("duplicate or invalid required check definition digest")
+        if "ci" in row:
+            ci = row["ci"]
+            if (not isinstance(ci, dict) or set(ci) != {"workflow", "jobs"}
+                    or not isinstance(ci["workflow"], str) or not ci["workflow"]
+                    or not isinstance(ci["jobs"], list) or not ci["jobs"]
+                    or any(not isinstance(job, str) or not job for job in ci["jobs"])
+                    or len(set(ci["jobs"])) != len(ci["jobs"])):
+                raise ApprovalError("invalid CI-sourced required check definition")
         definitions[identity] = digest
     return layers, definitions
+
+
+def required_rows(contract: object) -> dict[tuple[str, str], dict[str, Any]]:
+    """Validated required check rows by ``(source, id)`` (local and CI-sourced)."""
+    check_definitions(contract)
+    assert isinstance(contract, dict)
+    return {(row["source"], row["id"]): row for row in contract["checks"]}
+
+
+def ci_workflows(contract: object) -> list[str]:
+    """Workflow files the contract's CI-sourced checks are concluded by (sorted, unique)."""
+    return sorted({row["ci"]["workflow"] for row in required_rows(contract).values()
+                   if "ci" in row})
 
 
 def _code_review(raw: object) -> dict[str, Any]:
@@ -172,7 +195,7 @@ def validate_differences(value: object) -> list[dict[str, Any]]:
         expected = {"object", "path", "direction"} | (
             {"before"} if row["direction"] != "added" else set()
         ) | ({"after"} if row["direction"] != "removed" else set())
-        if (set(row) != expected or row["object"] not in {"policy", "checks"}
+        if (set(row) != expected or row["object"] not in _OBJECTS
                 or not isinstance(row["path"], str)):
             raise ApprovalError("invalid obligation change")
     return value
@@ -231,6 +254,10 @@ def semantic_labels(
                 + ("enabled" if row.get("after") is True else "disabled"))
         elif row["object"] == "checks" and parts[:1] == ["order"]:
             add("required check order changed")
+        elif row["object"] == "workflows":
+            add("CI workflow of a required check "
+                + {"changed": "changed", "added": "added", "removed": "removed"}[row["direction"]]
+                + f": {_unpointer(row['path'])}")
         elif row["object"] == "checks" and parts[:1] == ["checks"] and len(parts) > 2:
             source, check = parts[1], parts[2]
             presence = _check_presence(differences, source, check)
@@ -251,8 +278,33 @@ def semantic_labels(
 
 
 def _check_presence(differences: list[dict[str, Any]], source: str, check: str) -> str:
-    """Every required check has a ``command``; its own row tells whether the check moved."""
-    command = _pointer(("checks", source, check, "command"))
+    """Every required check has ``must_pass``; its own row tells whether the check moved."""
+    marker = _pointer(("checks", source, check, "must_pass"))
     row = next((item for item in differences
-                if item["object"] == "checks" and item["path"] == command), None)
+                if item["object"] == "checks" and item["path"] == marker), None)
     return row["direction"] if row is not None and row["direction"] != "changed" else "changed"
+
+
+def _unpointer(pointer: str) -> str:
+    return "/".join(part.replace("~1", "/").replace("~0", "~") for part in pointer.split("/")[1:])
+
+
+def workflow_differences(before: dict[str, str | None],
+                         after: dict[str, str | None]) -> list[dict[str, Any]]:
+    """Blob-level change of each listed workflow file (``None`` = absent at that commit)."""
+    rows: list[dict[str, Any]] = []
+    for path in sorted(set(before) | set(after)):
+        old, new = before.get(path), after.get(path)
+        if old == new:
+            continue
+        pointer = _pointer((path,))
+        if old is None:
+            rows.append({"object": "workflows", "path": pointer, "direction": "added",
+                         "after": new})
+        elif new is None:
+            rows.append({"object": "workflows", "path": pointer, "direction": "removed",
+                         "before": old})
+        else:
+            rows.append({"object": "workflows", "path": pointer, "direction": "changed",
+                         "before": old, "after": new})
+    return rows

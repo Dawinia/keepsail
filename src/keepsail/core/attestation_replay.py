@@ -187,13 +187,8 @@ def _new_contract_blockers(
             blockers.append(
                 f"attestation {slug}: code subject manifest does not cover the exact PR paths"
             )
-    verification = state.current_verification
-    if not isinstance(verification, dict):
-        blockers.append(f"attestation {slug}: missing verification subject")
-    elif verification.get("subject_id") != code_subject.get("subject_id"):
-        blockers.append(f"attestation {slug}: verification is for a different code subject")
-    elif verification.get("outcome") != "passed":
-        blockers.append(f"attestation {slug}: current verification did not pass")
+    # Required-check conclusions are verified by each caller against its trusted
+    # contract (`check_conclusions.verify_check_conclusions`).
 
     attestation_events = events_from_stateful_attestation(root, slug, path=attestation_path)
     code_review = next(

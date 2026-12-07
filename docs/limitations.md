@@ -24,16 +24,22 @@ Historical Changes without a knowledge protocol are reported as `not_recorded`,
 not retrospectively compliant. Retained snapshots prove the recorded cut, not
 unobserved changes in another workspace or service.
 
-**Delivery attestation transition:** The new verifier requires trusted check
-evidence for newly added recognized deliveries, including v1/v2 attestations.
-Historical attestations already in the trusted base remain readable. Re-exporting
-a completed v1 lifecycle from before `check_evidence` existed is rejected when
-the new verifier checks it as a new recognized delivery: the old record cannot
-independently prove each required check's result. There is currently no verified
-remedy for that re-export. The equivalent completed-v2 re-export has not been
-tested separately. A candidate cannot upgrade an old trusted verifier, and
-consistent recorded check results alone do not independently prove where checks
-executed.
+**Required-check conclusions:** The verifier requires a recorded conclusion
+(`check-conclusions/v1`) for every required check of the trusted base, bound to
+the merged product content (the tree without attestation paths) and to the
+check's definition. Historical attestations already in the trusted base remain
+readable; a re-exported lifecycle without conclusions is rejected. Local
+conclusions (`keepsail verify`) observe the worktree before and after the run:
+a change made and reverted during the run is not observable. CI conclusions
+(`keepsail checks import`) are read from GitHub only; other hosts use local
+checks. The verifier does not prove that CI executed honestly or that an API
+response or local run was not forged; the candidate's scripts, tests and
+configuration that a check runs are delivered content, covered by code review
+only where the policy requires one. A GitHub `pull_request` run checks the
+head merged into the base while its conclusion is recorded on the head commit;
+conclusions follow that host semantics. Whether branch protection requires
+those jobs is the host's responsibility. A candidate cannot upgrade an old
+trusted verifier.
 
 **Framework adapters (v0.2+):**
 - Spec Kit framework adapter

@@ -3,7 +3,10 @@
 Steps 1-2 run the previous release (this Change's branch point, pinned below)
 to migrate a ``signed-plan-decision`` policy to json owner conclusions with one
 signed transition.  Step 3 delivers the upgrade itself without a risk-boundary
-change and is verified by the *old* verifier installed from the migrated base.
+change.  The *old* verifier installed from the migrated base only knows the
+subject-bound verification record that check conclusions replace (plan C2), so
+it refuses that delivery; the plan's delivery note has the owner merge the
+upgrade outside keepsail.
 Step 4 delivers ordinarily with this code, verified by the new verifier
 installed from the upgraded base; an in-flight Change listed in the old signed
 continuation re-obtains its approval under the effective policy.
@@ -234,8 +237,8 @@ def test_signed_policy_migrates_with_the_old_release_then_upgrades_reader_first(
     assert verified.returncode == 0, verified.stdout + verified.stderr
     repo.advance_main(migrated)
 
-    # 3. Upgrade delivery (reader-first): this code, no risk-boundary change, the
-    #    retained policy-authority.yaml kept, verified by the OLD verifier from the base.
+    # 3. Upgrade delivery: this code, no risk-boundary change, the retained
+    #    policy-authority.yaml kept; the OLD verifier from the base refuses its format.
     #    This code refuses the former single log while it holds unfinished Changes;
     #    the owner leaves them behind (history is not migrated) and the switch is recorded.
     refused = repo.cli("state", "switch")
@@ -256,7 +259,11 @@ def test_signed_policy_migrates_with_the_old_release_then_upgrades_reader_first(
     assert record["authorization"] is None
     upgraded = git(root, "rev-parse", "HEAD")
     verified = verify_with_installed_base(root, migrated, upgraded, label="old-reader")
-    assert verified.returncode == 0, verified.stdout + verified.stderr
+    # The format break is the expected one (plan section 6): the owner merges the
+    # upgrade outside keepsail, so the gate built from the old base is not passed.
+    assert verified.returncode != 0
+    assert ("verification does not prove the frozen code subject passed"
+            in verified.stdout + verified.stderr), verified.stdout + verified.stderr
     repo.advance_main(upgraded)
 
     # 4. On the upgraded base: an ordinary delivery with this code and the new verifier.

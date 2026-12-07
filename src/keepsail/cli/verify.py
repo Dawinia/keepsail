@@ -124,6 +124,12 @@ from keepsail.sensors.verification_runner import (
     multiple=True,
     help="Run only checks with this id (repeatable).",
 )
+@click.option(
+    "--rerun",
+    is_flag=True,
+    help="Run every local check even when a passing conclusion for the same product "
+         "content and check definition is already recorded.",
+)
 @click.pass_context
 def verify_cmd(
     ctx: click.Context,
@@ -131,8 +137,16 @@ def verify_cmd(
     pr: str | None,
     layer: str | None,
     check: tuple[str, ...],
+    rerun: bool,
 ) -> None:
-    """Run verification checks for a change and report the verdict."""
+    """Run the local verification checks for a change and record their conclusions.
+
+    With an effective plan approval the trusted base's checks run against the
+    committed HEAD (the worktree must be clean before and after); a passing
+    conclusion already recorded for the same product content and check
+    definition is reused unless `--rerun` is given.  Checks whose source is CI
+    are not run here: import their conclusions with `keepsail checks import`.
+    """
     try:
         root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
     except HarnessNotInitialized as e:
@@ -303,8 +317,13 @@ def verify_cmd(
     activity = Activity(
         type="cli_verify",
         change_id=resolved,
-        payload={"layer": layer, "checks": list(check) or None},
+        payload={"layer": layer, "checks": list(check) or None, "rerun": rerun},
     )
+    if not ctx.obj.get("quiet") and not ctx.obj.get("json"):
+        for spec in [*cfg.checks, *cfg.adapter_provided]:
+            if spec.ci is not None:
+                click.echo(f"keepsail: check {spec.id!r} comes from CI: run "
+                           f"`keepsail checks import {resolved}`", err=True)
     # The dispatcher emits verification_passed/failed + refreshes state.yaml
     # internally; verify neither emits nor refreshes.
     results = dispatcher.on_activity(activity)

@@ -40,6 +40,38 @@ class HarnessNotInitialized(RuntimeError):
         return f"{self.message}. {self.hint}"
 
 
+# keepsail's own per-checkout runtime files: never product content and always
+# gitignored (`keepsail init` / `keepsail sync --gitignore` write exactly these).
+RUNTIME_PATHS: tuple[str, ...] = (
+    ".harness/state.yaml",
+    ".harness/events.jsonl",
+    ".harness/changes/",
+    ".harness/gate-blocks.jsonl",
+    ".harness/sensor-results/",
+    ".harness/verification-results/",
+    ".harness/operation-logs/",
+    ".harness/pending-reviews/",
+    ".harness/scratch/",
+    ".harness/review-profiles.local.yaml",
+    ".harness/gate-disabled",
+    ".harness/daemon.pid",
+    ".harness/daemon.log",
+    ".harness/.*.lock",
+    ".claude/settings.local.json",
+    ".claude/*.keepsail-backup.*",
+    ".codex/hooks.json",
+    ".codex/*.keepsail-backup.*",
+)
+
+
+def is_runtime_path(path: str) -> bool:
+    """True when the repo-relative POSIX ``path`` is one of keepsail's runtime files."""
+    from fnmatch import fnmatchcase
+
+    return any(path.startswith(pattern) if pattern.endswith("/") else fnmatchcase(path, pattern)
+               for pattern in RUNTIME_PATHS)
+
+
 def find_harness_root(start: Path) -> Path:
     """Walk up from `start` looking for `.harness/`.
 

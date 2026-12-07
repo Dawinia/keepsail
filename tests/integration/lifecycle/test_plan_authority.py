@@ -17,21 +17,17 @@ from click.testing import CliRunner
 import keepsail.sensors.verification_runner as verification_runner
 from keepsail.cli import main
 from keepsail.core.approval import (
+    ApprovalError,
     evidence_digest,
     make_code_subject,
     recognition_policy_digest,
 )
-from keepsail.core.baseline_contract import builtin_check_contract
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.events import Actor, Event
 from keepsail.core.paths import change_events_path
 from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.ulid import new_event_id
-from keepsail.core.verification_config import (
-    parse_verification_config,
-    required_check_contract,
-)
 from keepsail.core.writer import EmitPreconditionError, EventWriter
 from keepsail.sensors import Activity, WorkspaceContext
 from tests.change_logs import derive_all
@@ -106,30 +102,6 @@ def _evidence(
     return path
 
 
-def _passed_verification(root: Path, *, base: str, code_subject: dict) -> dict:
-    """A verification payload bound to the trusted contract a real run would report."""
-    contract = required_check_contract(
-        parse_verification_config(
-            (root / ".harness" / "verification.yaml").read_text(encoding="utf-8")
-        )
-    )
-    builtin = builtin_check_contract("keepsail-baseline/v1")
-    return {
-        "subject_id": code_subject["subject_id"],
-        "code_subject": code_subject,
-        "outcome": "passed",
-        "snapshot_unchanged": True,
-        "check_evidence": {
-            "version": "verification-check-evidence/v1",
-            "required_checks_digest": contract["digest"],
-            "trusted_base": base,
-            "builtin_checks_version": "keepsail-baseline/v1",
-            "builtin_checks_digest": builtin["digest"],
-            "results": [],
-        },
-    }
-
-
 @pytest.mark.parametrize("resubmit_rejected", [False, True])
 @pytest.mark.parametrize("historical_round", [False, True])
 def test_added_fixture_completes_real_verification_under_same_approval(
@@ -202,7 +174,7 @@ def test_added_fixture_completes_real_verification_under_same_approval(
     }))
     recorded = cli("implementation", "record", "c", "--assessment", str(assessment))
     assert recorded.exit_code == 0, recorded.output
-    failed = cli("done", "c")
+    failed = cli("verify", "c")
     assert failed.exit_code != 0, failed.output
     assert marker.read_text() == "executed"
     assert derive_all(root)["c"].current_state == "IMPLEMENTATION_IN_PROGRESS"
@@ -213,11 +185,18 @@ def test_added_fixture_completes_real_verification_under_same_approval(
     assert cli("implementation", "record", "c", "--assessment", str(assessment)).exit_code == 0
     completed = cli("done", "c")
     assert completed.exit_code == 0, completed.output
-    assert marker.read_text() == "executed"
+    assert not marker.exists()  # done freezes only; it never runs the project's checks
     state = derive_all(root)["c"]
     assert state.effective_approval["approval_id"] == approval
-    assert state.current_verification["subject_id"] == state.current_code_subject["subject_id"]
     assert state.current_state == "AWAITING_CODE_REVIEW"
+    assert "not checked" in cli("status", "c").output
+    verified = cli("verify", "c")
+    assert verified.exit_code == 0, verified.output
+    assert marker.read_text() == "executed"
+    marker.unlink()
+    again = cli("verify", "c")  # same product tree and definition: reused, not rerun
+    assert again.exit_code == 0 and "reused" in again.output, again.output
+    assert not marker.exists()
     if resubmit_rejected:
         old_subject = state.current_code_subject
         rejection = _evidence(root, kind="code", subject_id=old_subject["subject_id"],
@@ -226,7 +205,11 @@ def test_added_fixture_completes_real_verification_under_same_approval(
         assert result.exit_code == 0, result.output
         prefix = change_events_path(root, "c").read_bytes()
         original_approval = state.effective_approval
-        # New committed implementation B passes verification; A stays frozen.
+        # The rejected candidate cannot be frozen again unchanged.
+        unchanged = cli("done", "c")
+        assert unchanged.exit_code != 0 and "was rejected" in unchanged.output, unchanged.output
+        assert change_events_path(root, "c").read_bytes() == prefix
+        # New committed implementation B; A stays frozen until done freezes B.
         check = root / "check.py"
         check.write_text(check.read_text() + "# corrected implementation B\n")
         _git(root, "add", "check.py")
@@ -235,44 +218,27 @@ def test_added_fixture_completes_real_verification_under_same_approval(
         record["coverage"].append({"path": "check.py"})
         assessment.write_text(json.dumps(record))
         assert cli("implementation", "record", "c", "--assessment", str(assessment)).exit_code == 0
-        verified = cli("verify", "c")
-        assert verified.exit_code == 0, verified.output
         rejected = derive_all(root)["c"]
         assert rejected.current_state == "CODE_REVIEW_REJECTED"
         assert rejected.current_code_subject == old_subject
-        assert "implementation reopen" in cli("status", "c").output
-        new_id = rejected.current_verification["subject_id"]
-        assert new_id != old_subject["subject_id"]
-        new_review = _evidence(root, kind="code", subject_id=new_id, evidence_id="code-new")
-        before = change_events_path(root, "c").read_bytes()
-        assert cli("review", "import", "c", "--evidence", str(new_review)).exit_code != 0
-        assert change_events_path(root, "c").read_bytes() == before
-        premature = cli("done", "c")
-        assert premature.exit_code != 0
-        assert "implementation reopen" in premature.output
-        assert change_events_path(root, "c").read_bytes() == before
-
-        reopened = cli("implementation", "reopen", "c", "--reason", "correct rejected code")
-        assert reopened.exit_code == 0, reopened.output
-        state = derive_all(root)["c"]
-        assert state.current_state == "IMPLEMENTATION_IN_PROGRESS"
-        assert state.effective_approval == original_approval
-        assert state.current_code_subject is None and state.current_verification is None
-        assert any(e["evidence_id"] == "code-rejected" for e in state.evidence_references)
-        # A prior pass cannot hide a new verification failure after reopening.
-        marker.with_suffix(".fail").touch()
-        assert cli("done", "c").exit_code != 0
-        state = derive_all(root)["c"]
-        assert state.current_state == "IMPLEMENTATION_IN_PROGRESS"
-        assert state.current_code_subject is None
-        assert state.current_verification["outcome"] == "failed"
-        marker.with_suffix(".fail").unlink()
-        completed = cli("done", "c")
-        assert completed.exit_code == 0, completed.output
+        # plan C3.2: done after a rejection freezes the corrected candidate directly.
+        resubmitted = cli("done", "c")
+        assert resubmitted.exit_code == 0, resubmitted.output
         state = derive_all(root)["c"]
         assert state.current_state == "AWAITING_CODE_REVIEW"
-        assert state.current_code_subject["subject_id"] == new_id
-        assert state.current_verification["subject_id"] == new_id
+        assert state.effective_approval == original_approval
+        new_id = state.current_code_subject["subject_id"]
+        assert new_id != old_subject["subject_id"]
+        assert any(e["evidence_id"] == "code-rejected" for e in state.evidence_references)
+        # A prior pass cannot hide a new failure on the same content.
+        assert cli("verify", "c").exit_code == 0
+        marker.with_suffix(".fail").touch()
+        assert cli("verify", "c", "--rerun").exit_code != 0
+        marker.with_suffix(".fail").unlink()
+        assert "failed" in cli("status", "c").output
+        marker.unlink()
+        assert cli("verify", "c").exit_code == 0
+        assert marker.read_text() == "executed"  # the failure was not hidden by the pass
         stale = _evidence(root, kind="code", subject_id=old_subject["subject_id"],
                           evidence_id="stale-approval")
         before = change_events_path(root, "c").read_bytes()
@@ -308,9 +274,9 @@ def test_added_fixture_completes_real_verification_under_same_approval(
         ("omitted", "implementation coverage omits"),
         ("unrelated", "implementation coverage omits"),
         ("approval", "requires an effective plan approval"),
-        ("verification", "verification is for a different code subject"),
-        ("verification-evidence", "required check missing"),
-        ("verification-evidence-missing", "verification check evidence"),
+        ("conclusion-missing", "no check conclusions recorded"),
+        ("conclusion-failed", "required check user/fixture did not pass"),
+        ("conclusion-evidence", "retained evidence digest does not match"),
         ("code", "code subject does not match"),
         ("missing-evidence", "code review evidence is not retained"),
         ("malformed-evidence", "not backed by recognized code evidence"),
@@ -339,13 +305,16 @@ def test_added_fixture_completes_real_verification_under_same_approval(
                 payload["coverage"] = [] if defect == "omitted" else [{"path": "unrelated.txt"}]
             elif defect == "approval" and record["type"] == "plan_approved":
                 payload.pop("approval", None)
-            elif defect == "verification" and record["type"] == "verification_passed":
-                payload["verification"]["subject_id"] = "code:stale"
-            elif defect == "verification-evidence" and record["type"] == "verification_passed":
-                payload["verification"]["check_evidence"]["results"] = []
-            elif (defect == "verification-evidence-missing"
-                  and record["type"] == "verification_passed"):
-                payload["verification"].pop("check_evidence", None)
+            elif (defect.startswith("conclusion-") and record["type"].startswith("verification_")
+                  and "check_conclusions" in payload):
+                if defect == "conclusion-missing":
+                    payload.pop("check_conclusions")
+                else:
+                    for row in payload["check_conclusions"]["records"]:
+                        if defect == "conclusion-failed":
+                            row["status"] = "fail"
+                        else:
+                            row["evidence"]["result"]["duration_ms"] += 1
             elif defect == "code" and record["type"] in {
                 "implementation_complete", "code_review_passed"
             }:
@@ -361,28 +330,22 @@ def test_added_fixture_completes_real_verification_under_same_approval(
         assert rejected.exit_code != 0 and expected in rejected.output, rejected.output
     attestation.write_text(original_attestation, encoding="utf-8")
 
-    # Re-export a completed legacy lifecycle whose original verification predates
-    # check_evidence. Keep the repository's native event history unchanged.
+    # Re-export a completed lifecycle whose verification predates check conclusions.
+    # Keep the repository's native event history unchanged.
     from keepsail.engineering.attestation import write_attestation
 
     history = root / ".harness/legacy-resign-fixture.jsonl"
     old_rows = [json.loads(line) for line in change_events_path(root, "c").read_text(
         encoding="utf-8").splitlines()]
     for row in old_rows:
-        if row["type"] == "verification_passed":
-            row["payload"].get("verification", {}).pop("check_evidence", None)
+        if row["type"].startswith("verification_"):
+            row["payload"].pop("check_conclusions", None)
     history.write_text("".join(json.dumps(row) + "\n" for row in old_rows), encoding="utf-8")
     assert derive_state(history)["c"].current_state == "READY_TO_MERGE"
-    assert "check_evidence" not in derive_state(history)["c"].current_verification
-    resigned = write_attestation(history, root / ".harness/resign-fixture", "c",
-                                 format_version="v1")
-    assert derive_state(resigned)["c"].current_state == "READY_TO_MERGE"
-    attestation.write_bytes(resigned.read_bytes())
-    _git(root, "add", ".harness/attestations/c.jsonl")
-    _git(root, "commit", "-qm", "retain re-exported legacy attestation")
-    result = cli("attest", "verify", "--base", "main", "--head", "HEAD")
-    assert result.exit_code == 2, result.output
-    assert "verification check evidence" in result.output
+    # The writer refuses it; the gate refusal of a retained one is the
+    # "conclusion-missing" defect above.
+    with pytest.raises(ApprovalError, match="no check conclusions recorded"):
+        write_attestation(history, root / ".harness/resign-fixture", "c", format_version="v1")
 
 
 def test_external_failure_and_empty_output_emit_no_core_review_events(tmp_path: Path) -> None:
@@ -499,13 +462,12 @@ def test_external_plan_and_code_evidence_drive_only_matching_subjects(tmp_path: 
         approval_id=derive_all(root)["c"].effective_approval["approval_id"],
         base=base,
     )
-    writer.emit(
-        _event(
-            "c",
-            "verification_passed",
-            {"verification": _passed_verification(root, base=base, code_subject=code_subject)},
-        )
-    )
+    # Subject-bound verification records are retired (plan C2): the live writer
+    # refuses them; check conclusions are recorded by verify / checks import.
+    with pytest.raises(EmitPreconditionError, match="retired"):
+        writer.emit(_event("c", "verification_passed", {"verification": {
+            "subject_id": code_subject["subject_id"], "code_subject": code_subject,
+            "outcome": "passed", "snapshot_unchanged": True}}))
     with pytest.raises(EmitPreconditionError, match="implementation assessment"):
         writer.emit(_event("c", "implementation_complete", {"code_subject": code_subject}))
     writer.emit(
@@ -610,6 +572,7 @@ def test_verification_rejects_a_scope_change_during_execution(
     (root / "src").mkdir()
     source = root / "src" / "a.py"
     source.write_text("value = 1\n", encoding="utf-8")
+    (root / ".gitignore").write_text("*.json\n", encoding="utf-8")  # review evidence files
     (root / ".harness" / "verification.yaml").write_text(
         """\
 layers:
@@ -686,12 +649,11 @@ adapter_provided: []
         Activity(type="cli_verify", change_id="c", payload={}),
         WorkspaceContext(workspace_root=root, active_change_id="c"),
     )
-    assert result.status == "fail"
-    assert checks_invoked
-    event = result.emit_events[0]
-    assert event.type == "verification_failed"
-    assert event.payload["verification"]["snapshot_unchanged"] is False
-    assert event.payload["verification"]["outcome"] == "failed"
+    assert result.status == "fail", result.summary
+    assert checks_invoked, result.summary
+    # The worktree changed during the run: no conclusion is recorded for any content.
+    assert "no conclusion recorded" in result.summary, result.summary
+    assert not result.emit_events
 
 
 def test_active_recognition_does_not_accept_legacy_authority(tmp_path: Path) -> None:

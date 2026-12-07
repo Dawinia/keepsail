@@ -131,9 +131,10 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
           "--expected-revision", w.revision(), code=3)
     assert log.read_bytes() == before
     w.cli("done", "change-a")
+    assert not w.marker.exists()  # done freezes only; the project's checks run in verify
+    w.cli("verify", "change-a")
     assert w.marker.read_text() == "validated candidate"
     state = derive_state(log)["change-a"]
-    assert state.current_verification["outcome"] == "passed"
     w.approve("change-a", "code", state.current_code_subject["subject_id"])
     w.cli("attest", "write", "change-a")
     att = tmp_path / ".harness/attestations/change-a.jsonl"

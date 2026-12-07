@@ -310,6 +310,32 @@ keepsail change start [OPTIONS] SLUG
 - `3` no `.harness/` (run `init` first)
 - `5` `state.yaml` lock contention
 
+## keepsail checks
+
+Import required-check conclusions concluded by the host CI.
+
+```
+keepsail checks COMMAND [ARGS...]
+```
+
+## keepsail checks import
+
+Record the host CI's conclusions of CHANGE's CI-sourced required checks.
+
+```
+keepsail checks import [OPTIONS] CHANGE
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `CHANGE` | text | *required* |  |
+| `--commit` | text | — | Commit whose check runs to import (default: HEAD). |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
 ## keepsail doc
 
 Check that derivable docs match their generators.
@@ -356,7 +382,7 @@ keepsail doc refs [OPTIONS]
 
 ## keepsail done
 
-Verify a change and emit implementation_complete on a pass.
+Freeze the implementation as the code-review candidate (implementation_complete).
 
 ```
 keepsail done [OPTIONS] [SLUG]
@@ -365,7 +391,6 @@ keepsail done [OPTIONS] [SLUG]
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `[SLUG]` | text | — |  |
-| `--skip-verify` | flag | `False` | Skip verification; emit a synthetic verification_passed then complete. |
 | `--pr` | text | — | PR number — when no positional <slug> is given, resolves the slug from the PR body's keepsail metadata block. The raw --pr value is ALSO recorded on implementation_complete as pr_url. |
 
 **Exit codes:**
@@ -1011,6 +1036,7 @@ keepsail policy accept [OPTIONS] CHANGE
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `CHANGE` | text | *required* |  |
+| `--accept-candidate-workflows` | flag | `False` | When CHANGE modifies a workflow file of a CI-sourced required check: accept that this delivery's CI checks run under the candidate's workflow definition (without it the merge gate refuses those CI conclusions). |
 
 **Exit codes:**
 
@@ -1495,7 +1521,7 @@ keepsail verification register [OPTIONS] ADAPTER_NAME YAML_FILE
 
 ## keepsail verify
 
-Run verification checks for a change and report the verdict.
+Run the local verification checks for a change and record their conclusions.
 
 ```
 keepsail verify [OPTIONS] [SLUG]
@@ -1507,6 +1533,7 @@ keepsail verify [OPTIONS] [SLUG]
 | `--pr` | text | — | PR number — when no positional <slug> is given, resolves the slug from the PR body's keepsail metadata block. |
 | `--layer` | {baseline\|adapter\|user} | — | Restrict the run to a single verification layer. |
 | `--check` | text (repeatable) | — | Run only checks with this id (repeatable). |
+| `--rerun` | flag | `False` | Run every local check even when a passing conclusion for the same product content and check definition is already recorded. |
 
 **Exit codes:**
 

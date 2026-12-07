@@ -53,8 +53,13 @@ def _describe(differences: list[dict[str, Any]], labels: list[str]) -> list[str]
 
 @policy_group.command("accept")
 @click.argument("change")
+@click.option("--accept-candidate-workflows", "accept_candidate_workflows", is_flag=True,
+              help="When CHANGE modifies a workflow file of a CI-sourced required check: "
+                   "accept that this delivery's CI checks run under the candidate's workflow "
+                   "definition (without it the merge gate refuses those CI conclusions).")
 @click.pass_context
-def accept_policy_change(ctx: click.Context, change: str) -> None:
+def accept_policy_change(ctx: click.Context, change: str,
+                         accept_candidate_workflows: bool) -> None:
     """Record the owner's acceptance of CHANGE's committed policy/check change.
 
     The candidate is the committed HEAD (the workspace is not read).  Every
@@ -70,7 +75,8 @@ def accept_policy_change(ctx: click.Context, change: str) -> None:
             raise ApprovalError("the recognition policy or verification.yaml has uncommitted "
                                 "changes; commit them first (policy accept reads HEAD)")
         state = derive_state(change_events_path(root, change)).get(change)
-        boundary, payload = expected_acceptance(root, state)
+        boundary, payload = expected_acceptance(
+            root, state, accept_candidate_workflows=accept_candidate_workflows)
         prior = [event for event in read_change_events(change_events_path(root, change), change)
                  if event.type == ACCEPTANCE_EVENT]
         idempotent = bool(prior) and prior[-1].payload == payload
@@ -80,6 +86,12 @@ def accept_policy_change(ctx: click.Context, change: str) -> None:
                        f"{boundary.target.digest or boundary.target.state}):")
             for line in _describe(boundary.differences, boundary.labels):
                 click.echo(line)
+            if boundary.workflow_changes:
+                click.echo("  CI checks of this delivery run under the candidate's workflow "
+                           "definition: " + ("accepted" if accept_candidate_workflows else
+                                             "NOT accepted (the merge gate will refuse their "
+                                             "conclusions; rerun with "
+                                             "--accept-candidate-workflows to accept)"))
         event_id = prior[-1].event_id if idempotent else new_event_id()
         if not idempotent:
             assert state is not None

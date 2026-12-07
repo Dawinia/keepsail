@@ -16,14 +16,19 @@ from keepsail.core.attestation_format import (
 )
 from keepsail.core.attestation_v3 import make_v3
 from keepsail.core.attestation_v3_verify import verify_v3_transition as verify_v3_transition
+from keepsail.core.check_conclusions import (
+    latest_conclusions,
+    product_tree,
+    verify_check_conclusions,
+)
 from keepsail.core.context import _approval_lineage
 from keepsail.core.git_objects import regular_blob_text
 from keepsail.core.knowledge import check, read_inputs
 from keepsail.core.review_basis import resolve_local_review_basis
 from keepsail.core.review_verdict import read_change_events
+from keepsail.core.scope_match import resolve_commit
 from keepsail.core.transition_guard import validate_delivery_obligations
 from keepsail.core.verification_config import parse_verification_config, required_check_contract
-from keepsail.core.verification_evidence import verify_check_evidence
 
 
 def build_v3_attestation(root: Path, events_file: Path, change: str) -> dict[str, Any]:
@@ -42,13 +47,18 @@ def build_v3_attestation(root: Path, events_file: Path, change: str) -> dict[str
         raise ApprovalError("v3 under a v1 policy requires an accepted risk-boundary change")
     policy_digest = basis["policy_digest"]
     config = parse_verification_config(regular_blob_text(root, base, ".harness/verification.yaml"))
-    verify_check_evidence(state.current_verification, subject_id=code["subject_id"],
-                          required_contract=required_check_contract(config),
-                          builtin_version=basis.get("builtin_version", "keepsail-baseline/v1"),
-                          trusted_base=base)
     evidence = {item["evidence_id"]: item for item in state.evidence_references}
     plan_evidence = evidence.get(approval["evidence_id"])
     events = read_change_events(events_file, change)
+    tree = product_tree(root, code["head"])
+    found = latest_conclusions(events, tree)
+    acceptance = next((event.payload for event in reversed(events)
+                       if event.event_id == basis.get("acceptance_event_id")), None)
+    verify_check_conclusions(root, found[1] if found is not None else None,
+                             trusted_base=base, head=resolve_commit(root),
+                             required_contract=required_check_contract(config),
+                             builtin_version=basis.get("builtin_version", "keepsail-baseline/v1"),
+                             risk_acceptance=acceptance)
     if not isinstance(plan_evidence, dict):
         raise ApprovalError("v3 attestation needs retained plan review evidence")
     plan_basis = resolve_local_review_basis(root, events_file, state, plan_evidence,
@@ -84,15 +94,14 @@ def build_v3_attestation(root: Path, events_file: Path, change: str) -> dict[str
                                    "identifier": accepted.actor.identifier},
                          "ts": accepted.timestamp}
     if inputs.policy is not None:
-        from keepsail.core.scope_match import resolve_commit
-
         check(root, change, inputs=inputs)  # unmet obligations fail before anything is written
         checkpoint = knowledge_trace(resolve_commit(root))
     else:
         checkpoint = inactive_knowledge_checkpoint()
     lineage = _approval_lineage(root, change, approval, lines=inputs.effective_lines,
                                 effective=True)
-    snapshot = make_attestation(change, inputs, checkpoint, lineage, for_v3=True)
+    snapshot = make_attestation(change, inputs, checkpoint, lineage, for_v3=True,
+                                conclusions_tree=tree)
     bases = {"plan": {k: v for k, v in plan_basis.items() if k != "trusted_base"},
              "code": ({k: v for k, v in code_basis.items() if k != "trusted_base"}
                       if code_basis is not None else None)}

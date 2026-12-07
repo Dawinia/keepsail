@@ -243,6 +243,7 @@ def attest(w: Workspace) -> None:
     w.cli("done", "change-a")
     code = state(w, "change-a").current_code_subject["subject_id"]
     review(w, "change-a", "code", code, "code-a")
+    w.cli("verify", "change-a")
     w.cli("attest", "write", "change-a")
     git(w.root, "add", ".harness/attestations")
     git(w.root, "commit", "-qm", "attest")

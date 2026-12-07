@@ -81,6 +81,7 @@ def historical_template(tmp_path_factory):
     cli("review", "import", "historical", "--evidence", str(_evidence(
         root, kind="code", subject_id=state.current_code_subject["subject_id"],
         evidence_id="code")))
+    cli("verify", "historical")
     cli("attest", "write", "historical")
     # Add the attestation explicitly: *.json does not ignore *.jsonl.
     _git(root, "add", ".harness/attestations/historical.jsonl")

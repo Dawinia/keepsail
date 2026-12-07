@@ -29,6 +29,7 @@ Generated from `keepsail.core.transitions`. Each row is a legal `(from, event) -
 | `AWAITING_PLAN_REVIEW` | `review_verdict_recorded` | `AWAITING_PLAN_REVIEW` |
 | `CODE_REVIEW_REJECTED` | `code_review_failed` | `CODE_REVIEW_REJECTED` |
 | `CODE_REVIEW_REJECTED` | `code_review_passed` | `READY_TO_MERGE` |
+| `CODE_REVIEW_REJECTED` | `implementation_complete` | `AWAITING_CODE_REVIEW` |
 | `CODE_REVIEW_REJECTED` | `implementation_invalidated` | `IMPLEMENTATION_IN_PROGRESS` |
 | `CODE_REVIEW_REJECTED` | `implementation_restarted` | `PLAN_APPROVED` |
 | `CODE_REVIEW_REJECTED` | `intent_abandoned` | `ABANDONED` |

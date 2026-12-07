@@ -92,6 +92,29 @@ def strict_events(text: str, change: str | None = None) -> list[Event]:
     return out
 
 
+def _passing_conclusions(events: list[Event]) -> dict[str, Any] | None:
+    """The latest recorded check conclusions when that record passed every check.
+
+    Offline structure only; ``prepare_recovery`` also binds its product tree
+    to the reviewed subject's commit through Git.
+    """
+    from keepsail.core.check_conclusions import event_conclusions, validate_conclusions
+
+    for event in reversed(events):
+        value = event_conclusions(event)
+        if value is None:
+            continue
+        try:
+            validate_conclusions(value)
+        except ApprovalError:
+            return None
+        records = value["records"]
+        passed = (event.type == "verification_passed"
+                  and all(record["status"] == "pass" for record in records))
+        return value if passed else None
+    return None
+
+
 def retained_history(payload: dict[str, Any], change: str) -> list[Event]:
     """Validate a self-contained envelope without network, Git or mutable files."""
     from keepsail.core.emit_validation import validate_authority_context
@@ -127,14 +150,11 @@ def retained_history(payload: dict[str, Any], change: str) -> list[Event]:
                   record.get("provenance", {}).get("policy_digest") == recognition.policy_digest,
                   "historical recognition or retained evidence digest mismatch")
     current = None
-    seen: set[str] = set()
     preceding_lines: list[str] = []
     contract_seen = False
     for event in events:
         target = compute_target_state(current, event.type)
         _need(target != INVALID, "source lifecycle ordering conflict")
-        if event.type == "implementation_complete":
-            _need("verification_passed" in seen, "missing verification predecessor")
         # Use the native writer's predicates at the original event position.
         # Pre-cutover legacy records remain history; they cannot supply the final
         # evidence-backed approval required by this protocol.
@@ -147,7 +167,6 @@ def retained_history(payload: dict[str, Any], change: str) -> list[Event]:
         )
         preceding_lines.append(serialize_event(event))
         current = target
-        seen.add(event.type)
     _need(current == "READY_TO_MERGE", "source must retain the reviewed pre-merge history")
     state = derive_state_from_lines(source.splitlines())[change]
     approval = validate_approval(state.effective_approval, change_id=change)
@@ -159,9 +178,10 @@ def retained_history(payload: dict[str, Any], change: str) -> list[Event]:
     _need(candidate == approval["subject"], "approval has no matching plan candidate")
     _need(subject["approval_id"] == approval["approval_id"], "code approval mismatch")
     verification = state.current_verification or {}
-    _need(verification.get("outcome") == "passed" and
-          verification.get("subject_id") == subject["subject_id"] and
-          verification.get("code_subject") == subject,
+    legacy_verified = (verification.get("outcome") == "passed" and
+                       verification.get("subject_id") == subject["subject_id"] and
+                       verification.get("code_subject") == subject)
+    _need(legacy_verified or _passing_conclusions(events) is not None,
           "verification does not cover final subject")
     _need(bool(state.implementation_assessments) and bool(state.coverage_manifest) and
           not missing_coverage(subject, state.coverage_manifest),
@@ -301,6 +321,13 @@ def prepare_recovery(
     # verification/completion/review references do not need identical Git reads.
     for head in [subject["head"], fact["headRefOid"], source_commit]:
         check_git_subject(subject, head)
+    conclusions = _passing_conclusions(events)
+    if conclusions is not None:
+        from keepsail.core.check_conclusions import product_tree
+
+        _need(product_tree(root, conclusions["checked_commit"]) == conclusions["product_tree"]
+              == product_tree(root, subject["head"]),
+              "check conclusions do not cover the reviewed subject's content")
     for event in events:
         retained = event.payload.get("code_subject") or event.payload.get("verification", {}).get(
             "code_subject")

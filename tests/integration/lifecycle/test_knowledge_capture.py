@@ -532,6 +532,23 @@ def _fact(w: Workspace, kind: str, n: int, digest: str) -> None:
     w.deliver()
 
 
+def _verify_committed(w: Workspace) -> None:
+    """Record check conclusions for the committed content.
+
+    A signal written after close-out may still be uncommitted here; it is not
+    delivered content, so it is set aside while `verify` observes a clean tree.
+    """
+    names = git(w.root, "ls-files", "--others", "--exclude-standard").splitlines()
+    kept = {name: (w.root / name).read_bytes() for name in names if name.strip()}
+    for name in kept:
+        (w.root / name).unlink()
+    try:
+        w.cli("verify", "change-a")
+    finally:
+        for name, data in kept.items():
+            (w.root / name).write_bytes(data)
+
+
 def _attest(w: Workspace, eid: str | None) -> object:
     from keepsail.core.reducer import derive_state
     from tests.integration.lifecycle.test_knowledge_gate import review
@@ -539,6 +556,7 @@ def _attest(w: Workspace, eid: str | None) -> object:
     if eid:
         code = derive_state(change_events_path(w.root, "change-a"))["change-a"]
         review(w, "change-a", "code", code.current_code_subject["subject_id"], eid)
+    _verify_committed(w)
     w.cli("attest", "write", "change-a")
     git(w.root, "add", ".harness/attestations/v2/change-a.jsonl")
     git(w.root, "commit", "-qm", "attest")

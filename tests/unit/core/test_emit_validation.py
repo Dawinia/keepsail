@@ -44,16 +44,23 @@ def test_emit_plan_ready_without_intent_declared_rejected(tmp_path: Path):
     assert "INTENT_DECLARED" in str(exc.value) or "intent_declared" in str(exc.value)
 
 
-def test_emit_implementation_complete_without_verification_rejected(tmp_path: Path):
+def test_emit_implementation_complete_needs_no_prior_verification(tmp_path: Path):
+    # plan C3.2: completion no longer requires a recorded verification.
     w = EventWriter(tmp_path / "events.jsonl")
-    # establish valid lifecycle up to IMPLEMENTATION_IN_PROGRESS
     w.emit(_make_event("c1", "intent_declared"))
     w.emit(_make_event("c1", "plan_ready"))
     w.emit(_make_event("c1", "plan_approved"))
     w.emit(_make_event("c1", "implementation_started"))
-    # implementation_complete without prior verification_passed: rejected
-    with pytest.raises(EmitPreconditionError, match="requires prior"):
-        w.emit(_make_event("c1", "implementation_complete"))
+    w.emit(_make_event("c1", "implementation_complete"))
+    assert (tmp_path / "events.jsonl").read_text().count("\n") == 5
+
+
+def test_emit_code_review_not_required_still_needs_completion(tmp_path: Path):
+    w = EventWriter(tmp_path / "events.jsonl")
+    for t in ("intent_declared", "plan_ready", "plan_approved", "implementation_started"):
+        w.emit(_make_event("c1", t))
+    with pytest.raises(EmitPreconditionError):
+        w.emit(_make_event("c1", "code_review_not_required"))
 
 
 def test_emit_valid_path_succeeds(tmp_path: Path):
@@ -118,8 +125,8 @@ def test_find_ordering_violations_plan_ready_without_intent(tmp_path: Path):
     assert "plan_ready" in v.reason
 
 
-def test_find_ordering_violations_impl_complete_without_verification(tmp_path: Path):
-    # implementation_complete needs a prior verification_passed (hard prereq).
+def test_find_ordering_violations_impl_complete_without_verification_is_clean(tmp_path: Path):
+    # plan C3.2: implementation_complete has no verification prerequisite.
     f = _seed_raw(
         tmp_path,
         "c1",
@@ -128,14 +135,10 @@ def test_find_ordering_violations_impl_complete_without_verification(tmp_path: P
             "plan_ready",
             "plan_approved",
             "implementation_started",
-            "implementation_complete",  # missing verification_passed before it
+            "implementation_complete",
         ],
     )
-    violations = find_ordering_violations(f, "c1")
-    # One hard-prereq violation for implementation_complete.
-    prereq = [v for v in violations if v.event_type == "implementation_complete"]
-    assert len(prereq) == 1
-    assert "verification_passed" in prereq[0].reason
+    assert find_ordering_violations(f, "c1") == []
 
 
 def test_find_ordering_violations_preserves_state_after_bad_event(tmp_path: Path):

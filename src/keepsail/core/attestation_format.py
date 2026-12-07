@@ -78,7 +78,13 @@ def knowledge_trace(records_commit: str) -> dict[str, str]:
 
 
 def make_attestation(change: str, inputs: Any, checkpoint: dict[str, Any],
-                     lineage: list[dict[str, Any]], *, for_v3: bool = False) -> dict[str, Any]:
+                     lineage: list[dict[str, Any]], *, for_v3: bool = False,
+                     conclusions_tree: str | None = None) -> dict[str, Any]:
+    """Derive the compact lifecycle; ``conclusions_tree`` selects the check conclusions carried.
+
+    The carried conclusions are those of the latest verification event whose
+    checked product tree is ``conclusions_tree`` (the frozen code subject's).
+    """
     state = inputs.states[change]
     approval = validate_approval(state.effective_approval, change_id=change)
     _require(not has_unresolved_candidate(state), "cannot compact an unresolved plan revision")
@@ -144,16 +150,12 @@ def make_attestation(change: str, inputs: Any, checkpoint: dict[str, Any],
                 "assessment": event.payload["assessment"],
                 "coverage": state.coverage_manifest if i == len(assessments) - 1 else [],
             }, event)
-    verification = state.current_verification
-    if verification is not None:
-        _require(code is not None, "verification without a current code subject")
-        kind = ("verification_passed" if verification["outcome"] == "passed"
-                else "verification_failed")
-        value = deepcopy(verification)
-        value.pop("code_subject", None)
-        value["code_subject_ref"] = "current"
-        add(kind, {"verification": value}, last(kind, lambda e: e.payload.get("verification", {})
-                                               .get("subject_id") == code["subject_id"]))
+    if conclusions_tree is not None:
+        from keepsail.core.check_conclusions import latest_conclusions
+
+        found = latest_conclusions(originals, conclusions_tree)
+        if found is not None:
+            add(found[0].type, {"check_conclusions": deepcopy(found[1])}, found[0])
     if code is not None and state.current_state in {
         "AWAITING_CODE_REVIEW", "CODE_REVIEW_REJECTED", "READY_TO_MERGE", "ARCHIVED",
     }:

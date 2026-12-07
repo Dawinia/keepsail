@@ -196,7 +196,7 @@ def _derive_verification(events_file: Path, change_id: str) -> str:
 
     Token set: 'passed' / 'failed' / 'skipped' / 'pending' (no event).
     'skipped' is a verification_passed where payload.skipped is truthy
-    (emitted by ``done --skip-verify``).
+    (written by the retired ``done --skip-verify``; historical events only).
     """
     token: str | None = None
     for ev in _iter_events(events_file):

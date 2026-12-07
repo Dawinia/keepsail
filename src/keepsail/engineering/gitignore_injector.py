@@ -42,6 +42,8 @@ import os
 import tempfile
 from pathlib import Path
 
+from keepsail.core.paths import RUNTIME_PATHS
+
 __all__ = [
     "GITIGNORE_BEGIN_MARKER",
     "GITIGNORE_END_MARKER",
@@ -84,26 +86,7 @@ GITIGNORE_END_MARKER = "# <<< keepsail gitignore"
 #     accidentally committed via `git add -A`. Smoke walkthrough v3 caught
 #     the backup regression (S13). Add new patterns here when other agent
 #     adapters ship a similar local-settings / backup scheme.
-_CANONICAL_PATHS: tuple[str, ...] = (
-    ".harness/state.yaml",
-    ".harness/events.jsonl",
-    ".harness/changes/",
-    ".harness/gate-blocks.jsonl",
-    ".harness/sensor-results/",
-    ".harness/verification-results/",
-    ".harness/operation-logs/",
-    ".harness/pending-reviews/",
-    ".harness/scratch/",
-    ".harness/review-profiles.local.yaml",
-    ".harness/gate-disabled",
-    ".harness/daemon.pid",
-    ".harness/daemon.log",
-    ".harness/.*.lock",
-    ".claude/settings.local.json",
-    ".claude/*.keepsail-backup.*",
-    ".codex/hooks.json",
-    ".codex/*.keepsail-backup.*",
-)
+_CANONICAL_PATHS: tuple[str, ...] = RUNTIME_PATHS
 
 
 class GitignoreInjectionError(Exception):

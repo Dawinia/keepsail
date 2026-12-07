@@ -30,6 +30,11 @@ from keepsail.core.attestation_replay import (
     gate_bypass_disclosure,
 )
 from keepsail.core.attestation_v3 import parse_v3_line, validate_v3
+from keepsail.core.check_conclusions import (
+    latest_conclusions,
+    product_tree,
+    verify_check_conclusions,
+)
 from keepsail.core.completion_transaction import wrap_derived_completion
 from keepsail.core.delivery_policy import verify_v2_review_evidence
 from keepsail.core.git_diff import DiffEntry, parse_name_status_z
@@ -43,7 +48,6 @@ from keepsail.core.risk_boundary import (
 )
 from keepsail.core.scope_match import resolve_commit
 from keepsail.core.transition_guard import delivery_boundary
-from keepsail.core.verification_evidence import verify_check_evidence
 
 
 def _require_current_bases(record: dict[str, Any]) -> None:
@@ -102,7 +106,7 @@ def _lifecycle_checks(
     root: Path, record: dict[str, Any], entries: list[DiffEntry], *, base_sha: str,
     head_sha: str, code: dict[str, Any], plan_recognition: Any, verify_review: Any,
     required_contract: dict[str, Any], builtin_version: str,
-    code_review_required: bool | None,
+    code_review_required: bool | None, risk_acceptance: object = None,
 ) -> tuple[Any, dict[str, Any], dict[str, Any], dict[str, Any]]:
     change = record["change_id"]
     lines = expand_attestation(record["snapshot"], for_v3=True)
@@ -136,10 +140,11 @@ def _lifecycle_checks(
         for kind in ("plan_review", "code_review"):
             if independence[kind]["skipped"] and not independence[kind]["override"]:
                 blockers.append(f"{kind} was skipped without the required override")
-        checks_summary = verify_check_evidence(
-            state.current_verification, subject_id=code["subject_id"],
-            required_contract=required_contract, builtin_version=builtin_version,
-            trusted_base=base_sha,
+        found = latest_conclusions(events, product_tree(root, head_sha))
+        checks_summary = verify_check_conclusions(
+            root, found[1] if found is not None else None, trusted_base=base_sha,
+            head=head_sha, required_contract=required_contract,
+            builtin_version=builtin_version, risk_acceptance=risk_acceptance,
         )
         if blockers:
             raise ApprovalError("; ".join(blockers))
@@ -191,6 +196,7 @@ def verify_v3_transition(
         plan_recognition=recognition, verify_review=verify_review,
         required_contract=old_checks, builtin_version="keepsail-baseline/v1",
         code_review_required=None,
+        risk_acceptance=(record["authorization"] or {}).get("acceptance"),
     )
     return {"change": change, "trusted_base": base_sha, "head": head_sha,
             "policy_digest": recognition.policy_digest,
@@ -247,6 +253,7 @@ def verify_v3_delivery(
         plan_recognition=plan_recognition, verify_review=verify_review,
         required_contract=boundary.base_checks,
         builtin_version=policy.builtin_checks_version, code_review_required=required,
+        risk_acceptance=(record["authorization"] or {}).get("acceptance"),
     )
     return {"change": change, "trusted_base": base_sha, "head": head_sha,
             "policy_digest": policy.policy_digest,

@@ -8,7 +8,7 @@ Public surface:
 - Sensor (ABC) — subclass to write a new sensor
 - SensorResult — what check() returns (status / summary / details / emit_events / suggested_action)
 - Activity / ActivityType — non-event trigger payload
-  (commit, push, file_change, cli_done, cli_verify)
+  (commit, push, file_change, cli_verify)
 - WorkspaceContext — read-only workspace snapshot passed to Sensor.check()
 - Determinism / SensorStatus — Literal aliases used in Sensor / SensorResult
 
@@ -40,7 +40,7 @@ __all__ = [
     "WorkspaceContext",
 ]
 
-ActivityType = Literal["commit", "push", "file_change", "cli_done", "cli_verify"]
+ActivityType = Literal["commit", "push", "file_change", "cli_verify"]
 Determinism = Literal["computational", "inferential"]
 SensorStatus = Literal["pass", "fail", "warning", "informational"]
 

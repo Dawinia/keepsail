@@ -33,13 +33,17 @@ COMMAND_SPECS = {
         "keepsail.cli.change:change_group",
         "Declare / abandon / list lifecycle changes.",
     ),
+    "checks": CommandSpec(
+        "keepsail.cli.checks:checks_group",
+        "Import required-check conclusions concluded by the host CI.",
+    ),
     "doc": CommandSpec(
         "keepsail.cli.doc:doc_group",
         "Check that derivable docs match their generators.",
     ),
     "done": CommandSpec(
         "keepsail.cli.done:done_cmd",
-        "Verify a change and emit implementation_complete on a pass.",
+        "Freeze the implementation as the code-review candidate (implementation_complete).",
     ),
     "event": CommandSpec(
         "keepsail.cli.event:event_group",

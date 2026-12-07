@@ -19,6 +19,7 @@ from keepsail.core.approval import (
     validate_approval,
 )
 from keepsail.core.risk_boundary import (
+    CANDIDATE_WORKFLOWS_FIELD,
     RiskBoundary,
     compare_risk_boundary,
     require_risk_boundary_declaration,
@@ -27,7 +28,8 @@ from keepsail.core.risk_boundary import (
 from keepsail.core.scope_match import resolve_commit
 
 
-def expected_acceptance(root: Path, state: Any) -> tuple[RiskBoundary, dict[str, Any]]:
+def expected_acceptance(root: Path, state: Any, *, accept_candidate_workflows: bool = False,
+                        ) -> tuple[RiskBoundary, dict[str, Any]]:
     if state is None:
         raise ApprovalError("policy accept requires an existing Change")
     base = resolve_contract_base(root)
@@ -51,11 +53,17 @@ def expected_acceptance(root: Path, state: Any) -> tuple[RiskBoundary, dict[str,
         raise ApprovalError("the committed HEAD changes neither the recognition policy nor the "
                             "required checks; there is nothing to accept")
     require_risk_boundary_declaration(approval["subject"], change_id=state.change_id)
+    if accept_candidate_workflows and not boundary.workflow_changes:
+        raise ApprovalError("--accept-candidate-workflows applies only when this Change modifies "
+                            "a workflow file listed by a CI-sourced required check")
     return boundary, boundary.acceptance(change_id=state.change_id,
-                                         plan_subject_id=approval["subject_id"])
+                                         plan_subject_id=approval["subject_id"],
+                                         accept_candidate_workflows=accept_candidate_workflows)
 
 
 def validate_new_acceptance(root: Path, state: Any, payload: object) -> None:
-    _, expected = expected_acceptance(root, state)
-    if validate_acceptance_payload(payload) != expected:
+    checked = validate_acceptance_payload(payload)
+    _, expected = expected_acceptance(
+        root, state, accept_candidate_workflows=checked.get(CANDIDATE_WORKFLOWS_FIELD) is True)
+    if checked != expected:
         raise ApprovalError("policy acceptance does not match the recomputed change")

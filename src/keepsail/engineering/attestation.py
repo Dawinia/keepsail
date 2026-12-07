@@ -187,6 +187,7 @@ def write_attestation(events_file: Path, attestations_dir: Path, slug: str, *,
         if not out_path.exists() or out_path.read_text(encoding="utf-8") != content:
             out_path.write_text(content, encoding="utf-8", newline="\n")
         return out_path
+    _require_passed_checks(root, events_file, slug)
     if format_version == "v2" and policy is None:
         raise ValueError("v2 requires an activated knowledge policy")
     if policy is not None and selected == "v2":
@@ -197,9 +198,14 @@ def write_attestation(events_file: Path, attestations_dir: Path, slug: str, *,
         inputs = read_inputs(root, events_file=events_file)
         state = inputs.states[slug]
         check(root, slug, inputs=inputs)  # unmet obligations fail before anything is written
+        from keepsail.core.check_conclusions import product_tree
+
+        code = state.current_code_subject
         record = make_attestation(slug, inputs, knowledge_trace(resolve_commit(root)),
                                   _approval_lineage(root, slug, state.effective_approval,
-                                                    lines=inputs.effective_lines, effective=True))
+                                                    lines=inputs.effective_lines, effective=True),
+                                  conclusions_tree=(product_tree(root, code["head"])
+                                                    if isinstance(code, dict) else None))
         out_path = attestations_dir / "v2" / f"{slug}.jsonl"
         out_path.parent.mkdir(parents=True, exist_ok=True)
         content = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -211,6 +217,42 @@ def write_attestation(events_file: Path, attestations_dir: Path, slug: str, *,
     out_path = attestations_dir / f"{slug}.jsonl"
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out_path
+
+
+def _require_passed_checks(root: Path, events_file: Path, slug: str) -> None:
+    """Refuse to export an approved delivery whose required checks have not all passed.
+
+    The merge gate verifies the same conclusions offline; refusing here keeps an
+    attestation that cannot pass the gate from being written (plan C2.7).
+    Legacy lifecycles without an approval or a trusted contract base are exported
+    as before.
+    """
+    from keepsail.core.approval import resolve_contract_base
+    from keepsail.core.check_conclusions import (
+        latest_conclusions,
+        product_tree,
+        trusted_checks,
+        verify_check_conclusions,
+    )
+    from keepsail.core.knowledge import read_inputs
+    from keepsail.core.review_verdict import read_change_events
+
+    state = read_inputs(root, events_file=events_file).states.get(slug)
+    code = getattr(state, "current_code_subject", None)
+    if (state is None or not isinstance(state.effective_approval, dict)
+            or not isinstance(code, dict) or not isinstance(code.get("head"), str)):
+        return
+    try:
+        resolve_contract_base(root)
+    except ApprovalError:
+        return
+    trusted = trusted_checks(root)
+    found = latest_conclusions(read_change_events(events_file, slug),
+                               product_tree(root, code["head"]))
+    verify_check_conclusions(root, found[1] if found is not None else None,
+                             trusted_base=trusted.base, head=code["head"],
+                             required_contract=trusted.contract,
+                             builtin_version=trusted.builtin_version)
 
 
 # --------------------------------------------------------------------------- #
@@ -527,12 +569,16 @@ def verify_attestations(
             if att_blockers:
                 continue
             if base is not None:
+                from keepsail.core.check_conclusions import (
+                    latest_conclusions,
+                    product_tree,
+                    verify_check_conclusions,
+                )
                 from keepsail.core.git_objects import regular_blob_text
                 from keepsail.core.verification_config import (
                     parse_verification_config,
                     required_check_contract,
                 )
-                from keepsail.core.verification_evidence import verify_check_evidence
 
                 try:
                     trusted_base = resolve_commit(root, base)
@@ -540,15 +586,19 @@ def verify_attestations(
                         root, trusted_base, ".harness/verification.yaml"))
                     if not isinstance(cs.current_code_subject, dict):
                         raise ApprovalError("verification has no current code subject")
-                    verify_check_evidence(
-                        cs.current_verification,
-                        subject_id=str(cs.current_code_subject["subject_id"]),
+                    merged = resolve_commit(root, head) if head else resolve_commit(root)
+                    found = latest_conclusions(
+                        events_from_stateful_attestation(root, slug, path=att_path),
+                        product_tree(root, merged))
+                    verify_check_conclusions(
+                        root, found[1] if found is not None else None,
+                        trusted_base=trusted_base, head=merged,
                         required_contract=required_check_contract(trusted_config),
-                        builtin_version="keepsail-baseline/v1", trusted_base=trusted_base,
+                        builtin_version="keepsail-baseline/v1",
                     )
                 except (ApprovalError, GitScopeError, OSError, ValueError, KeyError) as exc:
                     blockers.append(f"attestation {slug}: new recognized delivery requires valid "
-                                    f"verification check evidence: {exc}")
+                                    f"check conclusions: {exc}")
                     continue
         # Recognized approvals validate actual coverage above. Initial scope is
         # only an estimate in that contract; historical lifecycles retain it.

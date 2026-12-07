@@ -28,7 +28,8 @@ from keepsail.core.git_facts import (
     root_key,
 )
 
-__all__ = ["git_fact_scope", "optional_regular_blob_bytes", "optional_regular_blob_text",
+__all__ = ["git_fact_scope", "optional_blob_id", "optional_regular_blob_bytes",
+           "optional_regular_blob_text",
            "regular_blob_bytes", "regular_blob_text", "regular_blob_texts"]
 _HARNESS = ".harness/"
 
@@ -137,6 +138,26 @@ def optional_regular_blob_bytes(root: Path, commit: str, path: str) -> bytes | N
         if isinstance(exc, ApprovalError):
             raise
         raise ApprovalError(f"cannot read committed policy input {path}: {exc}") from exc
+
+
+def optional_blob_id(root: Path, commit: str, path: str) -> str | None:
+    """The blob id of a regular file at ``commit``, or ``None`` when the path is absent."""
+    try:
+        stdout = _ls_tree(root, commit, path)
+        if not stdout:
+            return None
+        entries = stdout.split(b"\0")
+        header, name = entries[0].split(b"\t", 1)
+        fields = header.split()
+        if (len(entries) != 2 or entries[1] != b"" or name != path.encode("utf-8")
+                or len(fields) != 3 or fields[0] not in {b"100644", b"100755"}
+                or fields[1] != b"blob"):
+            raise ApprovalError(f"committed file is not a regular blob: {path}")
+        return fields[2].decode("ascii")
+    except (OSError, subprocess.CalledProcessError, UnicodeError, ValueError) as exc:
+        if isinstance(exc, ApprovalError):
+            raise
+        raise ApprovalError(f"cannot read committed file {path}: {exc}") from exc
 
 
 def optional_regular_blob_text(root: Path, commit: str, path: str) -> str | None:

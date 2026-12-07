@@ -204,6 +204,7 @@ class PolicyRepo:
     def attest(self, change: str) -> dict[str, Any]:
         from keepsail.core.attestation_v3 import parse_v3_line
 
+        self.ok("verify", change)  # the gate needs check conclusions for the delivered content
         self.ok("attest", "write", change)
         path = self.harness / f"attestations/v3/{change}.jsonl"
         record = parse_v3_line(path.read_bytes())
