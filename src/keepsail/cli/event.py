@@ -11,6 +11,7 @@ unfiltered read of the file) — filtering must be honored in both modes.
 """
 from __future__ import annotations
 
+import heapq
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -63,10 +64,12 @@ def event_log(
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    events: list[Event] = []
+    per_log: list[list[Event]] = []
     # One Change: its own log. No slug: every Change log (an explicit inspection).
     files = [change_events_path(root, slug)] if slug else change_log_paths(root)
     for f in files:
+        events: list[Event] = []
+        per_log.append(events)
         if not f.exists():
             continue
         lines = f.read_bytes().decode("utf-8").splitlines(keepends=True)
@@ -84,8 +87,9 @@ def event_log(
             if event_type and ev.type != event_type:
                 continue
             events.append(ev)
-    if not slug:
-        events.sort(key=lambda e: e.timestamp)  # stable: append order within a Change
+    # Interleave Changes by timestamp, but never reorder one Change's appends: its
+    # append order is its causal order even when its clock moved backwards.
+    events = list(heapq.merge(*per_log, key=lambda e: e.timestamp))
     events = events[-limit:]
     if ctx.obj.get("json"):
         click.echo(

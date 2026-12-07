@@ -502,3 +502,44 @@ def test_first_listing_in_an_old_workspace_switches_without_deadlock(tmp_path: P
     worker.join(timeout=30)
     assert done == [0]
     assert switch_record_path(tmp_path).is_file()
+
+
+def test_former_index_entries_are_dropped_before_the_record_is_published(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A crash after the cleanup and before the record leaves no record: the next run
+    decides again; a crash can never leave a record beside former index entries."""
+    import keepsail.core.log_switch as log_switch
+
+    _legacy(tmp_path, ("old", "intent_declared"), ("old", "intent_abandoned"))
+    state = tmp_path / ".harness" / "state.yaml"
+    state.write_text("last_reduced_event_id: ''\nchanges:\n  ghost:\n"
+                     "    change_id: ghost\n    current_state: IMPLEMENTATION_IN_PROGRESS\n",
+                     encoding="utf-8")
+
+    def crash(root: Path, record: dict) -> None:
+        raise RuntimeError("crash before publishing")
+
+    monkeypatch.setattr(log_switch, "_write_record", crash)
+    with pytest.raises(RuntimeError):
+        ensure_switched(tmp_path)
+    assert not switch_record_path(tmp_path).exists()
+    assert "ghost" not in state.read_text(encoding="utf-8")
+    monkeypatch.undo()
+    ensure_switched(tmp_path)
+    assert switch_record_path(tmp_path).is_file()
+
+
+def test_event_log_keeps_each_changes_append_order(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    (tmp_path / ".harness").mkdir()
+    first = replace(_make_event("a"), timestamp="2026-05-27T10:00:05Z")
+    second = replace(_make_event("a", "intent_abandoned"), timestamp="2026-05-27T10:00:01Z")
+    other = replace(_make_event("b"), timestamp="2026-05-27T10:00:03Z")
+    EventWriter(change_events_path(tmp_path, "a")).emit(first)
+    EventWriter(change_events_path(tmp_path, "a")).emit(second)
+    EventWriter(change_events_path(tmp_path, "b")).emit(other)
+    result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "event", "log"])
+    assert result.exit_code == 0, result.output
+    ids = [row["event_id"] for row in json.loads(result.output)["data"]["events"]]
+    assert ids.index(first.event_id) < ids.index(second.event_id)

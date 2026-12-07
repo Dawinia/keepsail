@@ -101,11 +101,12 @@ def _write_record(root: Path, record: dict[str, Any]) -> None:
 def _drop_unlogged_index_entries(root: Path) -> None:
     """Drop every state.yaml Change entry that has no per-Change log.
 
-    Run once the switch record is written: the former index's entries (including
-    Changes the owner abandoned with the former log) must never reach the
-    PreToolUse hook or the active-Change pick. It takes the state lock after the
-    switch lock is released (a refresh holding the state lock may wait for the
-    switch lock, so the two are never nested in that order here).
+    Run while holding the switch lock and BEFORE the switch record is published:
+    the former index's entries (including Changes the owner abandoned with the
+    former log) must never reach the PreToolUse hook or the active-Change pick, and
+    a crash between the two steps leaves no record, so the next run decides (and
+    drops) again. Lock order is switch -> state; no state-lock holder waits for
+    the switch lock (post_emit decides the switch before taking the state lock).
     """
     from keepsail.core.paths import changes_dir, lock_path, state_path
 
@@ -135,7 +136,6 @@ def ensure_switched(root: Path) -> None:
         if switch_record_path(root).is_file():
             return
         _decide(root)
-    _drop_unlogged_index_entries(root)
 
 
 def _decide(root: Path) -> None:
@@ -147,6 +147,7 @@ def _decide(root: Path) -> None:
             "Finish or abandon them with the previous keepsail release, or, as the owner, "
             "run `keepsail state switch --abandon-open` to leave them behind.",
             open_changes)
+    _drop_unlogged_index_entries(root)
     _write_record(root, {"version": SWITCH_VERSION, "decided_at": utc_now_iso(),
                          "legacy_sha256": digest, "abandoned": [], "owner_confirmation": None})
 
@@ -167,7 +168,6 @@ def switch_abandoning(root: Path, *, confirmed: list[str],
                 switch_record_path(root).read_text(encoding="utf-8"))
             return existing
         record = _decide_abandoning(root, sorted(confirmed), confirmation)
-    _drop_unlogged_index_entries(root)
     return record
 
 
@@ -184,5 +184,6 @@ def _decide_abandoning(root: Path, confirmed: list[str],
     record = {"version": SWITCH_VERSION, "decided_at": utc_now_iso(), "legacy_sha256": digest,
               "abandoned": open_changes, "owner_confirmation": confirmation if open_changes
               else None}
+    _drop_unlogged_index_entries(root)
     _write_record(root, record)
     return record
