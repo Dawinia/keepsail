@@ -7,9 +7,9 @@ Mutable refs (``HEAD``, branch names, ``for-each-ref``) are never cached,
 failed Git calls are never cached, and structural checks (regular file, UTF-8)
 are redone on every read.  Outside a scope nothing is cached.
 
-Assumption (docs/limitations.md): no ``fetch --unshallow``, replace or graft
-rewrites the repository during one operation.  The existing code already
-queried Git several times per operation under the same assumption.
+Nothing is cached for a repository whose object interpretation is not fixed
+(replace refs, grafts, a shallow boundary: ``git_facts.object_interpretation_stable``).
+Assumption (docs/limitations.md): none of these change during one operation.
 """
 
 from __future__ import annotations
@@ -96,12 +96,12 @@ def _ls_tree(root: Path, commit: str, path: str) -> bytes:
     cacheable = is_object_id(commit) and active_cache() is not None
     if cacheable and path.startswith(_HARNESS) and "/" not in path[len(_HARNESS):]:
         listing = memoized(("harness-tree", root_key(root), commit),
-                           lambda: run(_HARNESS), cacheable=True)
+                           lambda: run(_HARNESS), cacheable=True, root=root)
         encoded = path.encode("utf-8")
         return b"".join(entry + b"\0" for entry in listing.split(b"\0")
                         if entry and entry.split(b"\t", 1)[-1] == encoded)
     return memoized(("ls-tree", root_key(root), commit, path), lambda: run(path),
-                    cacheable=cacheable)
+                    cacheable=cacheable, root=root)
 
 
 def _blob(root: Path, oid: str) -> bytes:
@@ -116,7 +116,7 @@ def _blob(root: Path, oid: str) -> bytes:
             raise ApprovalError(f"committed object is not a blob: {oid}")
         return data
 
-    return memoized(("blob", root_key(root), oid), read, cacheable=True)
+    return memoized(("blob", root_key(root), oid), read, cacheable=True, root=root)
 
 
 def optional_regular_blob_bytes(root: Path, commit: str, path: str) -> bytes | None:

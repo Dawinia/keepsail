@@ -86,7 +86,11 @@ def render_failure_summary(details: dict[str, Any]) -> str:
         duration_ms = row.get("duration_ms", "?")
         # f-string, NOT .format(): user-CONFIGURED check ids and paths must
         # never get interpreted as format spec / brace injection (Phase 13).
-        lines.append(f"  x {check_id} (exit {exit_code}, {duration_ms}ms)")
+        if row.get("status") == "timeout" and isinstance(duration_ms, int):
+            # A timeout is still a failure; say so instead of a bare exit -1.
+            lines.append(f"  x {check_id} timed out after {round(duration_ms / 1000)} s")
+        else:
+            lines.append(f"  x {check_id} (exit {exit_code}, {duration_ms}ms)")
         output_path = row.get("output_path")
         # Suppress when None — the literal "None" is a dangling pointer that
         # would confuse the operator. Cap unknown / non-string defensively.

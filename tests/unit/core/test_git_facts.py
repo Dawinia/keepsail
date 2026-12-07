@@ -221,7 +221,8 @@ def test_persistent_reader_protocol_anomalies_fail_closed(repo, output, message)
         reader.read(oid)
 
 
-def test_memoized_caches_only_successful_results():
+def test_memoized_caches_only_successful_results(repo):
+    root = repo[0]
     attempts = []
 
     def compute():
@@ -232,9 +233,9 @@ def test_memoized_caches_only_successful_results():
 
     with git_fact_scope():
         with pytest.raises(RuntimeError):
-            memoized(("k",), compute, cacheable=True)
-        assert memoized(("k",), compute, cacheable=True) == "value"
-        assert memoized(("k",), compute, cacheable=True) == "value"
+            memoized(("k",), compute, cacheable=True, root=root)
+        assert memoized(("k",), compute, cacheable=True, root=root) == "value"
+        assert memoized(("k",), compute, cacheable=True, root=root) == "value"
     assert len(attempts) == 2
 
 

@@ -134,10 +134,13 @@ executed.
 
 **Git facts reused within one operation:** within one CLI operation keepsail
 reuses immutable, object-id keyed Git facts (tree listings, blob bytes, resolved
-full object ids, ancestry and merge bases, the diff between two commits). This
-assumes no `fetch --unshallow`, `replace` or graft rewrites the repository during
-that one operation; earlier versions already queried Git several times per
-operation under the same assumption. Refs and `HEAD` are always re-read.
+full object ids, ancestry and merge bases, the diff between two commits). Nothing
+is cached in a repository that has replace refs, grafts or a shallow boundary when
+the operation starts, or whose layout keepsail does not recognize without running
+Git. The guarantee assumes no `fetch --unshallow`, `replace` or graft rewrites the
+repository *during* that one operation. Refs and `HEAD` are always re-read; the
+trusted-base ref query is skipped only when the ref files hold exactly the bytes
+an earlier answer in the same operation was proven to come from.
 
 **Gates not yet wired:**
 - Cold-path pre-commit / pre-push gates — need git-hook install infrastructure.
