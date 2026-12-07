@@ -1,9 +1,11 @@
 """Detect and verify risk-boundary changes: plan declaration plus owner record.
 
 A risk-boundary change alters the effective recognition policy of an *enabled*
-trusted baseline, the required-check contract, or a workflow file that a
-CI-sourced required check of the trusted base is concluded by.  The last two
-hold also when the trusted base has no enabled policy (`delivery_risk_boundary`).
+trusted baseline, the required-check contract, the `.harness/verification.yaml`
+file itself (any byte change, even one that leaves the normalized contract
+unchanged), or a workflow file that a CI-sourced required check of the trusted
+base is concluded by.  The last three hold also when the trusted base has no
+enabled policy (`delivery_risk_boundary`).
 The Change making it still delivers under the baseline's obligations; the change
 itself must be declared by the frozen plan (``RISK-BOUNDARY`` commitment) and
 accepted by the owner's recorded ``policy accept``.  Nothing here is a signature
@@ -36,6 +38,7 @@ from keepsail.core.git_objects import (
 )
 from keepsail.core.policy_obligations import (
     ci_workflows,
+    file_differences,
     inactive_obligations,
     obligation_differences,
     semantic_labels,
@@ -164,17 +167,34 @@ def compare_risk_boundary(root: Path, *, base: str, head: str) -> RiskBoundary |
     differences = obligation_differences(base_side.obligations, target.obligations,
                                          base_checks, target_checks)
     # Workflow files are compared against the TRUSTED BASE's list of CI-sourced checks.
-    workflows = ci_workflows(base_checks)
-    before = {path: optional_blob_id(root, base, path) for path in workflows}
-    after = {path: optional_blob_id(root, head, path) for path in workflows}
-    differences.extend(workflow_differences(before, after))
+    files_changed = _file_level_differences(root, base=base, head=head,
+                                            base_checks=base_checks, differences=differences)
     result = RiskBoundary(base_side, target, base_checks, target_checks, differences)
     digests_differ = (base_side.digest != target.digest or base_side.state != target.state
-                      or base_checks["digest"] != target_checks["digest"] or before != after)
+                      or base_checks["digest"] != target_checks["digest"] or files_changed)
     if digests_differ != bool(differences):
         raise ApprovalError("internal error: policy digests and their obligation difference "
                             "disagree; refusing to record an incomplete change")
     return result
+
+
+def _file_level_differences(root: Path, *, base: str, head: str, base_checks: dict[str, Any],
+                            differences: list[dict[str, Any]]) -> bool:
+    """Append the file-level rows (plan C2.1); returns whether any file differs.
+
+    `.harness/verification.yaml` is compared byte for byte (blob id), so a change
+    the normalized required-check contract does not see (an optional check,
+    execution settings, comments) is still a risk-boundary change. Workflow files
+    are compared against the TRUSTED BASE's list of CI-sourced checks.
+    """
+    config_before = {VERIFICATION_PATH: optional_blob_id(root, base, VERIFICATION_PATH)}
+    config_after = {VERIFICATION_PATH: optional_blob_id(root, head, VERIFICATION_PATH)}
+    differences.extend(file_differences(config_before, config_after, obj="files"))
+    workflows = ci_workflows(base_checks)
+    before = {path: optional_blob_id(root, base, path) for path in workflows}
+    after = {path: optional_blob_id(root, head, path) for path in workflows}
+    differences.extend(workflow_differences(before, after))
+    return config_before != config_after or before != after
 
 
 def delivery_risk_boundary(root: Path, *, base: str, head: str) -> RiskBoundary:
@@ -183,10 +203,11 @@ def delivery_risk_boundary(root: Path, *, base: str, head: str) -> RiskBoundary:
     With an enabled policy at the trusted base this is `compare_risk_boundary`.
     Without one there is no policy to compare (a first enabled policy is the
     owner's adoption), but the required-check contract and the workflow files
-    its CI-sourced checks are concluded by still are the risk boundary: a
-    change to them needs the plan's RISK-BOUNDARY declaration and the owner's
-    `policy accept` all the same.  Both sides then carry the base's inactive
-    policy state, so only check and workflow differences are recorded.
+    its CI-sourced checks are concluded by (and the verification.yaml file
+    itself) still are the risk boundary: a change to them needs the plan's
+    RISK-BOUNDARY declaration and the owner's `policy accept` all the same.
+    Both sides then carry the base's inactive policy state, so only check,
+    verification-file and workflow differences are recorded.
     """
     boundary = compare_risk_boundary(root, base=base, head=head)
     if boundary is not None:
@@ -196,11 +217,9 @@ def delivery_risk_boundary(root: Path, *, base: str, head: str) -> RiskBoundary:
     target_checks = read_checks(root, head, strict=False)
     differences = obligation_differences(base_side.obligations, base_side.obligations,
                                          base_checks, target_checks)
-    workflows = ci_workflows(base_checks)
-    before = {path: optional_blob_id(root, base, path) for path in workflows}
-    after = {path: optional_blob_id(root, head, path) for path in workflows}
-    differences.extend(workflow_differences(before, after))
-    if (base_checks["digest"] != target_checks["digest"] or before != after) != bool(differences):
+    files_changed = _file_level_differences(root, base=base, head=head,
+                                            base_checks=base_checks, differences=differences)
+    if (base_checks["digest"] != target_checks["digest"] or files_changed) != bool(differences):
         raise ApprovalError("internal error: check digests and their obligation difference "
                             "disagree; refusing to record an incomplete change")
     return RiskBoundary(base_side, base_side, base_checks, target_checks, differences)

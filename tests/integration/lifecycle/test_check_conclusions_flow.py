@@ -198,6 +198,36 @@ def test_a_changed_workflow_needs_the_owners_explicit_acceptance(tmp_path, monke
     assert gate.exit_code == 0, gate.output
 
 
+def test_a_verification_yaml_change_outside_the_contract_needs_the_owners_acceptance(
+        tmp_path, monkeypatch):
+    """Plan C2.1: any byte change of .harness/verification.yaml is a risk-boundary
+    change, also when the normalized required-check contract is unchanged."""
+    policy = v2_policy(plan=OWNER_PROCESS, code_review="off", verification=CI_VERIFICATION)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "config", OWNER_PROCESS,
+                                  risk_boundary="Annotate the verification config",
+                                  verification=CI_VERIFICATION, extra={WORKFLOW: "on: push\n"})
+    config = repo.root / ".harness/verification.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + "# owner notes\n", encoding="utf-8")
+    head = repo.commit("annotate verification.yaml")
+    repo.record("config", [".harness/verification.yaml"])
+    blocked = repo.cli("done", "config")
+    assert blocked.exit_code == 2 and "policy accept" in blocked.output, blocked.output
+    payload = json.loads(repo.ok("--json", "policy", "accept", "config").output)["data"]
+    rows = payload["acceptance"]["obligation_changes"]
+    assert [(row["object"], row["direction"]) for row in rows] == [("files", "changed")]
+    assert payload["acceptance"]["predecessor_checks_digest"] == (
+        payload["acceptance"]["target_checks_digest"])
+    assert "candidate_workflows_accepted" not in payload["acceptance"]
+    repo.ok("done", "config")
+    repo.ok("verify", "config")
+    fake_github(monkeypatch, head, "success")
+    repo.ok("checks", "import", "config")
+    record = repo.attest("config")
+    assert record["authorization"]["acceptance"]["obligation_changes"] == rows
+    gate = repo.verify(repo.base)
+    assert gate.exit_code == 0, gate.output
+
+
 def test_accepting_candidate_workflows_without_a_workflow_change_is_refused(tmp_path):
     policy = v2_policy(plan=OWNER_PROCESS, code_review="off", verification=CI_VERIFICATION)
     repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "checks", OWNER_PROCESS,

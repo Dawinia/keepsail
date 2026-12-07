@@ -54,7 +54,13 @@ def open_legacy_changes(root: Path) -> tuple[str | None, list[str]]:
     legacy = _legacy(root)
     if not legacy.is_file():
         return None, []
-    content = legacy.read_bytes()
+    try:
+        content = legacy.read_bytes()
+    except OSError as exc:
+        raise LogSwitchError(
+            f"the former event log .harness/events.jsonl cannot be read ({exc})",
+            "Make it readable or inspect it with the previous keepsail release; "
+            "nothing was changed.") from exc
     digest = sha256(content).hexdigest()
     if not content.strip():
         return digest, []
@@ -92,6 +98,31 @@ def _write_record(root: Path, record: dict[str, Any]) -> None:
         raise
 
 
+def _drop_unlogged_index_entries(root: Path) -> None:
+    """Drop every state.yaml Change entry that has no per-Change log.
+
+    Run once the switch record is written: the former index's entries (including
+    Changes the owner abandoned with the former log) must never reach the
+    PreToolUse hook or the active-Change pick. It takes the state lock after the
+    switch lock is released (a refresh holding the state lock may wait for the
+    switch lock, so the two are never nested in that order here).
+    """
+    from keepsail.core.paths import changes_dir, lock_path, state_path
+
+    path = state_path(root)
+    if not path.exists():
+        return
+    from keepsail.core.post_emit import _read_entries, _write_entries
+
+    with exclusive_file_lock(lock_path(root, "state")):
+        if not path.exists():
+            return
+        entries = _read_entries(path)
+        kept = {cid: record for cid, record in entries.items()
+                if isinstance(cid, str) and (changes_dir(root) / cid / "events.jsonl").is_file()}
+        _write_entries(path, kept)
+
+
 def ensure_switched(root: Path) -> None:
     """Return when per-Change logs are in use; raise LogSwitchError otherwise.
 
@@ -104,6 +135,7 @@ def ensure_switched(root: Path) -> None:
         if switch_record_path(root).is_file():
             return
         _decide(root)
+    _drop_unlogged_index_entries(root)
 
 
 def _decide(root: Path) -> None:
@@ -134,7 +166,9 @@ def switch_abandoning(root: Path, *, confirmed: list[str],
             existing: dict[str, Any] = json.loads(
                 switch_record_path(root).read_text(encoding="utf-8"))
             return existing
-        return _decide_abandoning(root, sorted(confirmed), confirmation)
+        record = _decide_abandoning(root, sorted(confirmed), confirmation)
+    _drop_unlogged_index_entries(root)
+    return record
 
 
 def _decide_abandoning(root: Path, confirmed: list[str],

@@ -467,7 +467,12 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 if reviewer is not None:
                     assert governance is not None
                     entry["reviewer"] = reviewer
-                    entry["review_progress"] = _review_progress(cs.change_id, reviewer, governance)
+                    # Historical review progress is folded from the Change's log,
+                    # so only `status <change>` shows it; listing shapes read no
+                    # Change log (plan C1.2).
+                    if slug:
+                        entry["review_progress"] = _review_progress(
+                            cs.change_id, reviewer, governance)
                 changes_data.append(entry)
             click.echo(
                 json_envelope(
@@ -542,7 +547,11 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 if cs.scope:
                     click.echo(f"  scope: {cs.scope}")
                 reviewer, governance = _reviewer_info(cs)
-                if reviewer is not None:
+                if reviewer is not None and not slug:
+                    # Listing shapes read no Change log (plan C1.2).
+                    click.echo(f"  reviewer: {reviewer} (execution protocol); historical "
+                               f"review progress: run `keepsail status {cs.change_id}`")
+                elif reviewer is not None:
                     assert governance is not None
                     progress = _review_progress(cs.change_id, reviewer, governance)
                     imported = progress["imported_sources"]

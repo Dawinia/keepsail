@@ -375,6 +375,72 @@ def test_refresh_drops_index_entries_without_a_change_log(tmp_path: Path) -> Non
     assert [c["change_id"] for c in json.loads(result.output)["data"]["changes"]] == ["x"]
 
 
+def _index_with(root: Path, *change_ids: str) -> None:
+    from dataclasses import asdict
+
+    from keepsail.core.paths import state_path
+    from keepsail.core.state import ChangeState
+    from keepsail.core.state_yaml import write_state_index
+
+    entries = {cid: asdict(ChangeState(change_id=cid, current_state="IMPLEMENTATION_IN_PROGRESS",
+                                       last_event_at="2999-01-01T00:00:00Z"))
+               for cid in change_ids}
+    write_state_index(state_path(root), entries, last_reduced_event_id="")
+
+
+def _indexed(root: Path) -> set[str]:
+    from keepsail.core.paths import state_path
+    from keepsail.core.state_yaml import read_state_yaml
+
+    return set(read_state_yaml(state_path(root))["changes"])
+
+
+def test_switch_drops_former_index_entries(tmp_path: Path) -> None:
+    """Plan C1.4: once the switch record is written, state.yaml holds no Change
+    without a per-Change log, so the hook and the active pick never see one."""
+    _legacy(tmp_path, ("old", "intent_declared"), ("old", "intent_abandoned"))
+    _index_with(tmp_path, "old", "ghost")
+    ensure_switched(tmp_path)
+    assert _indexed(tmp_path) == set()
+    EventWriter(change_events_path(tmp_path, "x")).emit(_make_event("x"))
+    refresh_state_after_emit(tmp_path, "x")  # a per-Change refresh
+    assert _indexed(tmp_path) == {"x"}
+
+
+def test_abandon_open_drops_the_abandoned_index_entries(tmp_path: Path) -> None:
+    _legacy(tmp_path, ("open-one", "intent_declared"))
+    _index_with(tmp_path, "open-one")
+    switch_abandoning(tmp_path, confirmed=["open-one"], confirmation="interactive 'abandon 1'")
+    assert _indexed(tmp_path) == set()
+    EventWriter(change_events_path(tmp_path, "x")).emit(_make_event("x"))
+    refresh_state_after_emit(tmp_path, "x")
+    assert _indexed(tmp_path) == {"x"}
+    from keepsail.core.state_snapshot import load_state_snapshot
+
+    assert load_state_snapshot(tmp_path).change_id == "x"
+
+
+def test_former_log_that_cannot_be_opened_refuses_the_switch(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An OSError reading the former log is a switch refusal, also for --abandon-open."""
+    legacy = _legacy(tmp_path, ("done", "intent_declared"), ("done", "intent_abandoned"))
+    real = Path.read_bytes
+
+    def denied(self: Path) -> bytes:
+        if self == legacy:
+            raise PermissionError("access denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    with pytest.raises(LogSwitchError, match="cannot be read"):
+        ensure_switched(tmp_path)
+    for argv in (["state", "switch"], ["state", "switch", "--abandon-open"]):
+        result = CliRunner().invoke(main, ["--workspace", str(tmp_path), *argv])
+        assert result.exit_code == 2, (argv, result.output)
+        assert "cannot be read" in result.output
+    assert not switch_record_path(tmp_path).exists()
+
+
 def test_status_of_one_change_reads_only_its_own_log(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Plan C1.2: a command about one Change refreshes only that Change's index

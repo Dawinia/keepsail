@@ -176,6 +176,31 @@ def test_listing_commands_read_no_change_log_while_summaries_are_current(
     assert active[0]["event_counts"] == {"intent_declared": 1, "plan_ready": 1}
 
 
+def test_listing_commands_read_no_change_log_for_historical_review_progress(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plan C1.2: with historical review governance configured, a Change awaiting
+    review without new-contract evidence still reads no log in no-argument
+    `status` / `status --all`; `status <change>` keeps the historical progress."""
+    _workspace(tmp_path, 3)
+    EventWriter(change_events_path(tmp_path, "y")).emit(_make_event("y"))
+    EventWriter(change_events_path(tmp_path, "y")).emit(_make_event("y", "plan_ready"))
+    refresh_state_after_emit(tmp_path, "y")
+    (tmp_path / ".harness/review-governance.yaml").write_text(
+        "version: 1\nreview:\n  sources:\n    human:\n      kind: human\n"
+        "  roles:\n    plan-reviewer:\n      participants: [human]\n      min_independent: 1\n",
+        encoding="utf-8")
+    opened, outputs = _listing(tmp_path, monkeypatch)
+    assert opened == set()
+    assert "status y" in outputs[1]
+    active = json.loads(outputs[2])["data"]["changes"]
+    assert active[0]["reviewer"] == "plan-reviewer"
+    assert "review_progress" not in active[0]
+    one = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "status", "y"])
+    assert one.exit_code == 0, one.output
+    assert json.loads(one.output)["data"]["changes"][0]["review_progress"]["reviewer"] == (
+        "plan-reviewer")
+
+
 def test_a_deleted_or_stale_summary_is_rebuilt_from_its_log_once(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _workspace(tmp_path, 3)

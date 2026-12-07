@@ -527,8 +527,10 @@ required checks committed on the trusted base.
 
 **3. Change the rules.** Changing an enabled policy (another process, code
 review relaxed or strengthened, the policy disabled or removed, v1 → v2) , the
-required checks (`.harness/verification.yaml`) or a workflow file that a
-CI-sourced required check names is a risk-boundary change:
+required checks (any change to the `.harness/verification.yaml` file, also
+one that leaves the required checks themselves unchanged) or a workflow file
+that a CI-sourced required check names is a risk-boundary change, whether or
+not the trusted base has an enabled policy:
 
 1. Declare it in the plan: `plan ready … --commitment "RISK-BOUNDARY=<what changes and why>"`,
    and obtain the plan approval as usual.

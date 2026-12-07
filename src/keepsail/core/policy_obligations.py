@@ -20,7 +20,9 @@ _DIRECTIONS = frozenset({"added", "removed", "changed"})
 _LOCAL_ROW = frozenset({"source", "id", "command", "shell", "workdir", "env", "timeout_seconds",
                         "capture", "must_pass", "definition_digest"})
 _CI_ROW = frozenset({"source", "id", "ci", "must_pass", "definition_digest"})
-_OBJECTS = frozenset({"policy", "checks", "workflows"})
+# "files": a byte change of a risk-boundary file itself (`.harness/verification.yaml`),
+# recorded even when its normalized required-check contract is unchanged (plan C2.1).
+_OBJECTS = frozenset({"policy", "checks", "workflows", "files"})
 
 
 def check_definitions(contract: object) -> tuple[dict[str, bool], dict[tuple[str, str], str]]:
@@ -254,6 +256,9 @@ def semantic_labels(
                 + ("enabled" if row.get("after") is True else "disabled"))
         elif row["object"] == "checks" and parts[:1] == ["order"]:
             add("required check order changed")
+        elif row["object"] == "files":
+            add(f"required-check configuration file {row['direction']}: "
+                f"{_unpointer(row['path'])}")
         elif row["object"] == "workflows":
             add("CI workflow of a required check "
                 + {"changed": "changed", "added": "added", "removed": "removed"}[row["direction"]]
@@ -292,6 +297,12 @@ def _unpointer(pointer: str) -> str:
 def workflow_differences(before: dict[str, str | None],
                          after: dict[str, str | None]) -> list[dict[str, Any]]:
     """Blob-level change of each listed workflow file (``None`` = absent at that commit)."""
+    return file_differences(before, after, obj="workflows")
+
+
+def file_differences(before: dict[str, str | None], after: dict[str, str | None], *,
+                     obj: str) -> list[dict[str, Any]]:
+    """Blob-level change of each file (``None`` = absent at that commit), as OBJ rows."""
     rows: list[dict[str, Any]] = []
     for path in sorted(set(before) | set(after)):
         old, new = before.get(path), after.get(path)
@@ -299,12 +310,12 @@ def workflow_differences(before: dict[str, str | None],
             continue
         pointer = _pointer((path,))
         if old is None:
-            rows.append({"object": "workflows", "path": pointer, "direction": "added",
+            rows.append({"object": obj, "path": pointer, "direction": "added",
                          "after": new})
         elif new is None:
-            rows.append({"object": "workflows", "path": pointer, "direction": "removed",
+            rows.append({"object": obj, "path": pointer, "direction": "removed",
                          "before": old})
         else:
-            rows.append({"object": "workflows", "path": pointer, "direction": "changed",
+            rows.append({"object": obj, "path": pointer, "direction": "changed",
                          "before": old, "after": new})
     return rows

@@ -204,7 +204,8 @@ def test_no_enabled_base_still_makes_a_required_check_change_a_risk_boundary(rep
     boundary = delivery_risk_boundary(repo, base=disabled, head=head)
     assert boundary.changed and boundary.base.state == "disabled"
     assert "required check removed: user/fixture" in boundary.labels
-    assert all(row["object"] == "checks" for row in boundary.differences)
+    # The contract rows plus the file-level row of verification.yaml itself.
+    assert {row["object"] for row in boundary.differences} == {"checks", "files"}
     assert risk_boundary_change_required(repo, base=disabled, head=head,
                                          changed_paths={".harness/verification.yaml"})
     payload = boundary.acceptance(change_id="delivery", plan_subject_id="plan:one")
@@ -216,3 +217,40 @@ def test_no_enabled_base_still_makes_a_required_check_change_a_risk_boundary(rep
     with pytest.raises(ApprovalError, match="does not match the recomputed change"):
         require_matching_acceptance(boundary, {**payload, "obligation_changes": []},
                                     change_id="delivery", plan_subject_id="plan:one")
+
+
+@pytest.mark.parametrize("base_policy", ["enabled", "disabled"])
+def test_any_byte_change_of_verification_yaml_is_a_risk_boundary(repo, monkeypatch, base_policy):
+    """Plan C2.1: a Change that modifies .harness/verification.yaml is a risk-boundary
+    change even when the normalized required-check contract stays the same, in every
+    policy situation, and the owner's acceptance must include the file-level change."""
+    from keepsail.core import transition_guard
+    from keepsail.core.risk_boundary import delivery_risk_boundary
+
+    base = (git(repo, "rev-parse", "HEAD") if base_policy == "enabled"
+            else commit_policy(repo, v1(enabled=False)))
+    path = repo / ".harness/verification.yaml"
+    path.write_text(path.read_text(encoding="utf-8") + "# execution notes\n", encoding="utf-8")
+    git(repo, "commit", "-qam", "touch verification.yaml only")
+    head = git(repo, "rev-parse", "HEAD")
+    boundary = delivery_risk_boundary(repo, base=base, head=head)
+    assert boundary.base_checks["digest"] == boundary.target_checks["digest"]
+    assert boundary.changed
+    assert [(row["object"], row["path"], row["direction"]) for row in boundary.differences] == [
+        ("files", "/.harness~1verification.yaml", "changed")]
+    assert boundary.labels == [
+        "required-check configuration file changed: .harness/verification.yaml"]
+    assert transition_guard.risk_boundary_change_required(
+        repo, base=base, head=head, changed_paths={".harness/verification.yaml"})
+    payload = boundary.acceptance(change_id="delivery", plan_subject_id="plan:one")
+    assert payload["obligation_changes"] == boundary.differences
+    assert validate_acceptance_payload(deepcopy(payload)) == payload
+    require_matching_acceptance(boundary, payload, change_id="delivery",
+                                plan_subject_id="plan:one")
+    with pytest.raises(ApprovalError, match="does not match the recomputed change"):
+        require_matching_acceptance(boundary, {**payload, "obligation_changes": []},
+                                    change_id="delivery", plan_subject_id="plan:one")
+    if base_policy == "enabled":
+        monkeypatch.setattr(transition_guard, "resolve_contract_base", lambda root: base)
+        with pytest.raises(ApprovalError, match="policy accept"):
+            transition_guard.validate_legacy_risk_boundary(repo)
