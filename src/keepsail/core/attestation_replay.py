@@ -86,6 +86,54 @@ def _review_reference_blockers(events: list[Event], slug: str) -> list[str]:
     return blockers
 
 
+def code_subject_blockers(
+    root: Path, state: Any, slug: str, diff_entries: Sequence[Any], *, approval_id: str,
+    base: str | None, head: str | None,
+) -> list[str]:
+    """The current code subject recomputes from Git and its manifest is the exact PR paths.
+
+    Applies to every delivery, whatever the trusted base's recognition policy (plan C4.2).
+    """
+    blockers: list[str] = []
+    code_subject = state.current_code_subject
+    if not isinstance(code_subject, dict):
+        return [f"attestation {slug}: missing current code subject"]
+    try:
+        validated_code = validate_code_subject(code_subject, change_id=slug)
+        expected = make_code_subject(
+            root,
+            change_id=slug,
+            approval_id=approval_id,
+            base=base or str(validated_code["base"]),
+            head=head or str(validated_code["head"]),
+            knowledge_basis=validated_code.get("knowledge_basis"),
+            legacy_paths=validated_code.get("path_representation") != "git-literal/v1",
+        )
+    except (ApprovalError, GitScopeError, KeyError) as exc:
+        blockers.append(f"attestation {slug}: cannot recompute code subject: {exc}")
+    else:
+        if expected["subject_id"] != validated_code.get("subject_id"):
+            blockers.append(
+                f"attestation {slug}: code subject does not match the complete Git change set"
+            )
+        actual_paths = {
+            path for entry in diff_entries for path in entry.paths if not is_attestation_path(path)
+        }
+        subject_paths = set()
+        for item in validated_code.get("manifest", []):
+            if not isinstance(item, dict):
+                continue
+            if isinstance(item.get("path"), str):
+                subject_paths.add(item["path"])
+            if isinstance(item.get("old_path"), str):
+                subject_paths.add(item["old_path"])
+        if actual_paths != subject_paths:
+            blockers.append(
+                f"attestation {slug}: code subject manifest does not cover the exact PR paths"
+            )
+    return blockers
+
+
 def _new_contract_blockers(
     root: Path,
     state: Any,
@@ -153,39 +201,9 @@ def _new_contract_blockers(
     if not isinstance(code_subject, dict):
         blockers.append(f"attestation {slug}: missing current code subject")
         return blockers
-    try:
-        validated_code = validate_code_subject(code_subject, change_id=slug)
-        expected = make_code_subject(
-            root,
-            change_id=slug,
-            approval_id=str(approval["approval_id"]),
-            base=base or str(validated_code["base"]),
-            head=head or str(validated_code["head"]),
-            knowledge_basis=validated_code.get("knowledge_basis"),
-            legacy_paths=validated_code.get("path_representation") != "git-literal/v1",
-        )
-    except (ApprovalError, GitScopeError, KeyError) as exc:
-        blockers.append(f"attestation {slug}: cannot recompute code subject: {exc}")
-    else:
-        if expected["subject_id"] != validated_code.get("subject_id"):
-            blockers.append(
-                f"attestation {slug}: code subject does not match the complete Git change set"
-            )
-        actual_paths = {
-            path for entry in diff_entries for path in entry.paths if not is_attestation_path(path)
-        }
-        subject_paths = set()
-        for item in validated_code.get("manifest", []):
-            if not isinstance(item, dict):
-                continue
-            if isinstance(item.get("path"), str):
-                subject_paths.add(item["path"])
-            if isinstance(item.get("old_path"), str):
-                subject_paths.add(item["old_path"])
-        if actual_paths != subject_paths:
-            blockers.append(
-                f"attestation {slug}: code subject manifest does not cover the exact PR paths"
-            )
+    blockers.extend(code_subject_blockers(root, state, slug, diff_entries,
+                                          approval_id=str(approval["approval_id"]),
+                                          base=base, head=head))
     # Required-check conclusions are verified by each caller against its trusted
     # contract (`check_conclusions.verify_check_conclusions`).
 

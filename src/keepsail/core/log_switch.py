@@ -56,11 +56,22 @@ def open_legacy_changes(root: Path) -> tuple[str | None, list[str]]:
     digest = sha256(content).hexdigest()
     if not content.strip():
         return digest, []
+    from keepsail.core.events import effective_event_lines, parse_event_line
     from keepsail.core.reducer import derive_state_from_lines
     from keepsail.core.state import TERMINAL_STATES
 
     try:
-        states = derive_state_from_lines(content.decode("utf-8").splitlines(keepends=True))
+        lines = list(effective_event_lines(
+            content.decode("utf-8").splitlines(keepends=True)))
+        # Strict: a line that does not parse as an event could hold an
+        # unfinished Change, so it refuses the switch instead of being skipped.
+        for number, line in enumerate(lines, start=1):
+            if line.strip():
+                try:
+                    parse_event_line(line)
+                except Exception as exc:
+                    raise ValueError(f"line {number}: {exc}") from exc
+        states = derive_state_from_lines(lines, _effective=True)
     except Exception as exc:  # any failure to read history refuses the switch
         raise LogSwitchError(
             f"the former event log .harness/events.jsonl cannot be read ({exc})",

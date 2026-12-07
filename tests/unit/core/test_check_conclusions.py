@@ -85,8 +85,10 @@ def runs_for(commit: str, *, conclusions: dict[str, str | None], workflow: str =
     return check_runs, workflow_runs
 
 
-def lint_record(repo: dict[str, Any], *, status: str = "pass", exit_code: int = 0) -> dict:
+def lint_record(repo: dict[str, Any], *, status: str = "pass", exit_code: int = 0,
+                commit: str | None = None) -> dict:
     return local_record(source=repo["rows"]["lint"]["source"], check_id="lint",
+                        checked_commit=commit or repo["head"],
                         definition_digest=repo["rows"]["lint"]["definition_digest"],
                         result={"id": "lint", "status": status, "exit_code": exit_code,
                                 "duration_ms": 3, "must_pass": True, "output_digest": None})
@@ -167,6 +169,21 @@ def test_clean_worktree_refuses_product_changes(repo: dict[str, Any]) -> None:
     require_clean_worktree(root)  # evidence, not product
     (root / "new.py").write_text("y = 1\n", encoding="utf-8")
     with pytest.raises(ApprovalError, match=r"uncommitted product changes .new\.py"):
+        require_clean_worktree(root)
+
+
+def test_clean_worktree_ignores_only_untracked_runtime_paths(repo: dict[str, Any]) -> None:
+    root = repo["root"]
+    (root / ".harness/scratch/c").mkdir(parents=True)
+    (root / ".harness/scratch/c/notes.md").write_text("n\n", encoding="utf-8")
+    require_clean_worktree(root)  # untracked runtime file: not product content
+    (root / ".codex").mkdir()
+    (root / ".codex/hooks.json").write_text("{}\n", encoding="utf-8")
+    git(root, "add", "-f", ".codex/hooks.json")
+    git(root, "commit", "-qm", "track a runtime path")
+    require_clean_worktree(root)
+    (root / ".codex/hooks.json").write_text('{"changed": true}\n', encoding="utf-8")
+    with pytest.raises(ApprovalError, match=r"uncommitted product changes .\.codex/hooks\.json"):
         require_clean_worktree(root)
 
 
@@ -296,6 +313,7 @@ def _mutate(repo: dict[str, Any], case: str) -> tuple[object, str | None]:
         lint["exit_code"] = 0
         lint["evidence"] = local_record(
             source=lint["source"], check_id="lint", definition_digest=lint["definition_digest"],
+            checked_commit=repo["head"],
             result={"id": "lint", "status": "fail", "exit_code": 1, "duration_ms": 3,
                     "must_pass": True, "output_digest": None})["evidence"]
     if case == "evidence-disagrees-ci":
@@ -329,6 +347,40 @@ def test_gate_refuses_and_names_the_check(repo: dict[str, Any], case: str, messa
         verify(repo, value, head=head)
 
 
+def _attest(repo: dict[str, Any]) -> str:
+    root = repo["root"]
+    (root / ".harness/attestations").mkdir(exist_ok=True)
+    (root / ".harness/attestations/c.jsonl").write_text("{}\n", encoding="utf-8")
+    return commit_all(root, "attest")
+
+
+def test_records_carried_to_an_equal_tree_keep_their_own_commit(repo: dict[str, Any]) -> None:
+    # CI passed on A (and lint ran there); B only adds an attestation; verify on B
+    # carries both records forward into a conclusion naming B.
+    first = conclusions(repo, [lint_record(repo), ci_tests_record(repo, repo["head"])])
+    later = _attest(repo)
+    tree = product_tree(repo["root"], later)
+    carried = [*reusable_records([_event("E1", first)], tree, origin="local").values(),
+               *reusable_records([_event("E1", first)], tree, origin="ci").values()]
+    assert {record["checked_commit"] for record in carried} == {repo["head"]}
+    value = conclusions(repo, carried, commit=later)
+    assert value["checked_commit"] == later
+    assert verify(repo, value, head=later)["required_total_checks"] == 2
+
+
+def test_a_record_whose_own_commit_has_other_content_is_refused(repo: dict[str, Any]) -> None:
+    # Evidence about the base (different content) cannot stand for the head.
+    stale = ci_tests_record(repo, repo["base"])
+    value = conclusions(repo, [lint_record(repo), stale])
+    with pytest.raises(ApprovalError, match="required check user/tests: its conclusion is for "
+                                            "different product content"):
+        verify(repo, value)
+    relabelled = copy.deepcopy(stale)
+    relabelled["checked_commit"] = repo["head"]  # evidence still names the base commit
+    with pytest.raises(ApprovalError, match="CI facts parsed from the retained evidence"):
+        verify(repo, conclusions(repo, [lint_record(repo), relabelled]))
+
+
 def test_misstated_product_tree_is_refused(repo: dict[str, Any]) -> None:
     value = conclusions(repo, [lint_record(repo), ci_tests_record(repo, repo["head"])])
     value["product_tree"] = "sha256:" + "0" * 64
@@ -340,7 +392,8 @@ def _candidate_workflow(repo: dict[str, Any]) -> tuple[str, dict]:
     root = repo["root"]
     (root / WORKFLOW).write_text("on: [push, pull_request]\n", encoding="utf-8")
     head = commit_all(root, "change the workflow")
-    value = conclusions(repo, [lint_record(repo), ci_tests_record(repo, head)], commit=head)
+    value = conclusions(repo, [lint_record(repo, commit=head), ci_tests_record(repo, head)],
+                        commit=head)
     return head, value
 
 

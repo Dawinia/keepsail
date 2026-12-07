@@ -192,6 +192,7 @@ def state_switch(ctx: click.Context, abandon_open: bool) -> None:
         ensure_switched,
         open_legacy_changes,
         switch_abandoning,
+        switch_record_path,
     )
 
     try:
@@ -209,7 +210,16 @@ def state_switch(ctx: click.Context, abandon_open: bool) -> None:
             sys.exit(EXIT_VALIDATION)
         click.echo("state switch: per-Change logs in use")
         sys.exit(EXIT_OK)
-    _, open_changes = open_legacy_changes(root)
+    if switch_record_path(root).is_file():
+        # After the switch the former log is never read again.
+        click.echo("state switch: per-Change logs already in use")
+        sys.exit(EXIT_OK)
+    try:
+        _, open_changes = open_legacy_changes(root)
+    except LogSwitchError as exc:
+        click.echo(format_error(subcommand="state switch", message=exc.message,
+                                hint=exc.hint), err=True)
+        sys.exit(EXIT_VALIDATION)
     if open_changes:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             click.echo(format_error(subcommand="state switch",

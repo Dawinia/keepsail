@@ -1085,7 +1085,8 @@ def _trusted_digest(check_id: str, trusted: str = _TRUSTED_TWO) -> str:
 def _local(check_id: str, digest: str, status: str = "pass") -> dict:
     from keepsail.core.check_conclusions import local_record
 
-    return local_record(source="user", check_id=check_id, definition_digest=digest, result={
+    return local_record(source="user", check_id=check_id, definition_digest=digest,
+                        checked_commit="c" * 40, result={
         "id": check_id, "status": status, "exit_code": 0 if status == "pass" else 1,
         "duration_ms": 1, "must_pass": True, "output_digest": None})
 

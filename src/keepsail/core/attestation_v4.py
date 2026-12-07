@@ -47,6 +47,7 @@ from keepsail.core.attestation_replay import (
     _new_contract_blockers,
     _review_reference_blockers,
     check_recognized_attestation,
+    code_subject_blockers,
     derive_independence,
     events_from_replay,
     gate_bypass_disclosure,
@@ -325,6 +326,9 @@ def verify_v4_delivery(root: Path, value: object, *, base: str, head: str,
                 evidence_validator=_review_validator(side, record),
                 code_review_required=required))
         else:
+            blockers.extend(code_subject_blockers(
+                root, state, change, entries, approval_id=str(approval["approval_id"]),
+                base=base_sha, head=head_sha))
             blockers.extend(_review_reference_blockers(events, change))
         _knowledge_attestation(root, replay_path, state, base=base_sha, head=head_sha)
     disclosure = gate_bypass_disclosure(events)

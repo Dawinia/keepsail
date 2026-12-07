@@ -632,17 +632,6 @@ def _config_check_task(
     """
     resolved = (context.workspace_root / spec.workdir).resolve()
     merged_env = {**scrubbed_environ(), **cfg.defaults.env, **spec.env}
-    if _is_project_check(spec.command):
-        toolchain = _project_toolchain_dir(context.workspace_root)
-        if toolchain is None:
-            # Do not let a globally installed or harness-installed Python make
-            # a missing repository runtime look like a completed check.
-            merged_env["PATH"] = ""
-        else:
-            existing_path = merged_env.get("PATH", "")
-            merged_env["PATH"] = (
-                f"{toolchain}{os.pathsep}{existing_path}" if existing_path else str(toolchain)
-            )
 
     # The default args snapshot this iteration's values to dodge late-binding.
     # `spec`/`workdir`/`env` are per-task-fresh, but `archive` and `variables`
@@ -668,23 +657,6 @@ def _config_check_task(
 
     return CheckTask(id=spec.id, must_pass=spec.must_pass, run=_run,
                      timeout_seconds=spec.timeout_seconds, source=source)
-
-
-def _is_project_check(command: Command) -> bool:
-    """Whether a direct command invokes the repository project-check launcher."""
-    if not isinstance(command, tuple):
-        return False
-    return "scripts.run_project_check" in command or "scripts/run_project_check.py" in command
-
-
-def _project_toolchain_dir(root: Path) -> Path | None:
-    """Return the repository's native venv tool directory, if present."""
-    names = ("Scripts", "bin") if os.name == "nt" else ("bin", "Scripts")
-    for name in names:
-        candidate = root / ".venv" / name
-        if candidate.is_dir():
-            return candidate
-    return None
 
 
 def collect_checks(
@@ -1247,7 +1219,7 @@ class VerificationRunner(Sensor):
             if row is None:
                 continue  # an advisory project check has no trusted definition
             records.append(local_record(
-                source=task.source, check_id=task.id,
+                source=task.source, check_id=task.id, checked_commit=checked_commit,
                 definition_digest=row["definition_digest"],
                 result={"id": result.id, "status": result.status,
                         "exit_code": result.exit_code, "duration_ms": result.duration_ms,

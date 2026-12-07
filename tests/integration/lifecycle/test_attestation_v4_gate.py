@@ -90,7 +90,7 @@ def rows(record: dict[str, Any], kind: str) -> list[dict[str, Any]]:
 
 
 # -- passing delivery per situation ------------------------------------------------
-def test_situation_a_no_policy_at_the_trusted_base(tmp_path):
+def situation_a(tmp_path: Path) -> tuple[PolicyRepo, dict[str, Any], str]:
     """Completed and checked under v1; the policy was removed on main before the merge.
 
     The CLI grants no plan approval without a policy, so (a) is reached only by a
@@ -113,6 +113,11 @@ def test_situation_a_no_policy_at_the_trusted_base(tmp_path):
     path = repo.harness / "attestations/v4/delivery.jsonl"
     record = parse_v4_line(path.read_bytes())
     repo.commit("retain the delivery record")
+    return repo, record, removed
+
+
+def test_situation_a_no_policy_at_the_trusted_base(tmp_path):
+    repo, record, removed = situation_a(tmp_path)
     assert record["policy"] == {"version": None, "policy_digest": None}
     assert record["recognition_basis"] == {"plan": None, "code": None}
     assert record["trusted_base"] == removed
@@ -124,6 +129,22 @@ def test_situation_a_no_policy_at_the_trusted_base(tmp_path):
     retain_tampered(repo, lambda r: r["check_conclusions"].update(records=[]))
     code, envelope = verdict(repo, removed)
     assert code == 2 and "required check" in messages(envelope), envelope
+
+
+def test_situation_a_recomputes_the_code_subject(tmp_path):
+    # Plan C4.2: code subject recomputation and manifest == PR paths hold without a
+    # recognition policy at the trusted base too.
+    repo, _, removed = situation_a(tmp_path)
+
+    def emptied(record):
+        subject = record["lifecycle"]["code_subject"]
+        subject["manifest"] = []
+        subject["subject_id"] = "code:" + evidence_digest(
+            {k: v for k, v in subject.items() if k not in {"head", "subject_id"}})
+    retain_tampered(repo, emptied)
+    code, envelope = verdict(repo, removed)
+    assert code == 2 and "code subject does not match" in messages(envelope), envelope
+    assert "code subject manifest does not cover the exact PR paths" in messages(envelope)
 
 
 def test_situation_b_v1_policy(tmp_path):

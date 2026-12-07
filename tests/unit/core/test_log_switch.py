@@ -79,6 +79,35 @@ def test_unreadable_former_log_refuses_and_changes_nothing(tmp_path: Path) -> No
     assert legacy.read_bytes() == b"\xff\xfe not utf-8\n"
 
 
+def test_malformed_line_in_former_log_refuses_instead_of_being_skipped(
+        tmp_path: Path) -> None:
+    legacy = _legacy(tmp_path, ("done", "intent_declared"), ("done", "intent_abandoned"))
+    with legacy.open("a", encoding="utf-8") as fh:
+        fh.write('{"change_id": "open-one", "type": "intent_declared", "trunc\n')
+    with pytest.raises(LogSwitchError, match="cannot be read"):
+        ensure_switched(tmp_path)
+    assert not switch_record_path(tmp_path).exists()
+
+
+def test_abandon_open_after_the_switch_does_not_read_the_former_log(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    legacy = _legacy(tmp_path, ("done", "intent_declared"), ("done", "intent_abandoned"))
+    ensure_switched(tmp_path)
+    before = _record(tmp_path)
+    legacy.write_bytes(b"\xff\xfe not utf-8\n")  # unreadable now; must not matter
+
+    def _no_read(root: Path) -> None:
+        raise AssertionError("the former log was read after the switch")
+
+    import keepsail.core.log_switch as log_switch
+
+    monkeypatch.setattr(log_switch, "open_legacy_changes", _no_read)
+    result = CliRunner().invoke(
+        main, ["--workspace", str(tmp_path), "state", "switch", "--abandon-open"])
+    assert result.exit_code == 0, result.output
+    assert _record(tmp_path) == before
+
+
 def test_owner_abandoning_open_changes_is_recorded(tmp_path: Path) -> None:
     _legacy(tmp_path, ("open-one", "intent_declared"))
     record = switch_abandoning(tmp_path, confirmation="interactive 'abandon 1'")

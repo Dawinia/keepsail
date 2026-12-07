@@ -43,7 +43,7 @@ _CONCLUSIONS_KEYS = frozenset({"version", "checked_commit", "product_tree", "tru
                                "required_checks_digest", "builtin_checks_version",
                                "builtin_checks_digest", "records"})
 _RECORD_KEYS = frozenset({"version", "source", "id", "origin", "definition_digest", "ci",
-                          "status", "exit_code", "evidence", "reused_from"})
+                          "status", "exit_code", "evidence", "reused_from", "checked_commit"})
 _RESULT_KEYS = frozenset({"id", "status", "exit_code", "duration_ms", "must_pass",
                           "output_digest"})
 _JOB_KEYS = frozenset({"name", "run_id", "url", "head_sha", "conclusion", "status",
@@ -90,7 +90,8 @@ def require_clean_worktree(root: Path) -> None:
 
     Ignored files are not product content; attestation files are evidence, not
     product, and keepsail's own runtime files (``RUNTIME_PATHS``, normally
-    gitignored) do not count either.
+    gitignored) do not count either while untracked; a tracked runtime path is
+    product content like any other.
     """
     try:
         out = subprocess.run(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
@@ -108,8 +109,13 @@ def require_clean_worktree(root: Path) -> None:
         status, path = entry[:2], entry[3:].decode("utf-8", errors="replace")
         if status[:1] in {b"R", b"C"}:
             index += 1  # the rename/copy source follows as its own entry
-        if not is_attestation_path(path) and not is_runtime_path(path):
-            dirty.append(path)
+        if is_attestation_path(path):
+            continue
+        # A runtime path is ignored only while untracked: a tracked one is part
+        # of the product tree, so modifying it changes the checked content.
+        if status == b"??" and is_runtime_path(path):
+            continue
+        dirty.append(path)
     if dirty:
         raise ApprovalError("the worktree has uncommitted product changes ("
                             + ", ".join(sorted(dirty)[:5])
@@ -124,13 +130,17 @@ def _evidence(body: dict[str, Any]) -> dict[str, Any]:
     return {"digest": digest_record(body), **body}
 
 
-def local_record(*, source: str, check_id: str, definition_digest: str,
+def local_record(*, source: str, check_id: str, definition_digest: str, checked_commit: str,
                  result: dict[str, Any], reused_from: str | None = None) -> dict[str, Any]:
-    """A local conclusion; ``result`` is the runner's result row (the original evidence)."""
+    """A local conclusion; ``result`` is the runner's result row (the original evidence).
+
+    ``checked_commit`` is the commit the check ran on: a record reused for an
+    equal product tree keeps naming the commit its evidence is about.
+    """
     if set(result) != _RESULT_KEYS:
         raise ApprovalError("local check result row has missing or unknown fields")
     return {"version": RECORD_VERSION, "source": source, "id": check_id, "origin": "local",
-            "definition_digest": definition_digest, "ci": None,
+            "checked_commit": checked_commit, "definition_digest": definition_digest, "ci": None,
             "status": result["status"], "exit_code": result["exit_code"],
             "evidence": _evidence({"result": result}), "reused_from": reused_from}
 
@@ -144,7 +154,7 @@ def ci_record(*, source: str, check_id: str, definition: dict[str, Any], checked
     jobs = [ci_job_facts(check_runs, workflow_runs, workflow=workflow, job=name,
                          commit=checked_commit) for name in definition["ci"]["jobs"]]
     return {"version": RECORD_VERSION, "source": source, "id": check_id, "origin": "ci",
-            "definition_digest": definition["definition_digest"],
+            "checked_commit": checked_commit, "definition_digest": definition["definition_digest"],
             "ci": {"workflow": workflow, "workflow_blob": workflow_blob, "jobs": jobs},
             "status": combined_status(job_status(job) for job in jobs), "exit_code": None,
             "evidence": _evidence({"check_runs": check_runs, "workflow_runs": workflow_runs}),
@@ -188,7 +198,7 @@ def _validate_record(record: object) -> None:
     if (not isinstance(record, dict) or set(record) != _RECORD_KEYS
             or record["version"] != RECORD_VERSION):
         raise ApprovalError("check conclusion record has missing or unknown fields")
-    for key in ("source", "id", "definition_digest"):
+    for key in ("source", "id", "definition_digest", "checked_commit"):
         if not isinstance(record[key], str) or not record[key]:
             raise ApprovalError(f"check conclusion record needs {key}")
     if record["status"] not in STATUSES:
@@ -317,7 +327,10 @@ def reusable_records(events: Sequence[Event], tree: str, *, origin: str
             if origin == "local" and record.get("status") != "pass":
                 found.pop(key, None)
                 continue
-            found[key] = {**record, "reused_from": record.get("reused_from") or event.event_id}
+            # A carried record keeps the commit its evidence is about.
+            found[key] = {**record, "reused_from": record.get("reused_from") or event.event_id,
+                          "checked_commit": record.get("checked_commit")
+                          or value.get("checked_commit")}
     return found
 
 
@@ -473,6 +486,26 @@ def verify_check_conclusions(
     if checked_tree != head_tree:
         raise ApprovalError("check conclusions are for different product content than the "
                             "merged head (attestation paths excluded)")
+    trees = {checked: checked_tree}
+
+    def record_commit(record: dict[str, Any], name: str) -> str:
+        """The commit this record's evidence is about; its product tree must be head's."""
+        commit = str(record["checked_commit"])
+        try:
+            if not is_object_id(commit) or resolve_commit(root, commit) != commit:
+                raise ApprovalError(f"required check {name}: its checked commit is not a full "
+                                    "commit id")
+            if commit not in trees:
+                trees[commit] = product_tree(root, commit)
+        except GitScopeError as exc:
+            raise ApprovalError(f"required check {name}: its checked commit {commit} is not "
+                                f"readable: {exc}") from exc
+        if trees[commit] != head_tree:
+            raise ApprovalError(f"required check {name}: its conclusion is for different "
+                                "product content than the merged head (attestation paths "
+                                "excluded)")
+        return commit
+
     accepted = accepted_candidate_workflows(risk_acceptance)
     records = {(row["source"], row["id"]): row for row in value["records"]}
     expected = expected_checks(required_contract, builtin_version)
@@ -491,6 +524,7 @@ def verify_check_conclusions(
             raise ApprovalError(f"required check {name} did not pass ({record['status']})")
         if origin == "local" and record["exit_code"] != 0:
             raise ApprovalError(f"required check {name} did not exit 0")
+        commit = record_commit(record, name)
         if origin == "ci":
             ci = record["ci"]
             workflow = definition["ci"]["workflow"]
@@ -498,7 +532,7 @@ def verify_check_conclusions(
                     or [job["name"] for job in ci["jobs"]] != definition["ci"]["jobs"]):
                 raise ApprovalError(f"required check {name}: workflow or jobs differ from the "
                                     "trusted base definition")
-            actual = optional_blob_id(root, checked, workflow)
+            actual = optional_blob_id(root, commit, workflow)
             if actual is None or ci["workflow_blob"] != actual:
                 raise ApprovalError(f"required check {name}: the recorded workflow blob is not "
                                     f"{workflow} in the checked commit")
@@ -508,7 +542,7 @@ def verify_check_conclusions(
                         f"required check {name} ran under a changed {workflow}; the owner's "
                         "`keepsail policy accept --accept-candidate-workflows` is required")
                 candidate_workflows.append(workflow)
-        _verify_evidence(record, checked)
+        _verify_evidence(record, commit)
     return {"required_project_checks": sum(key[0] != "baseline" for key in expected),
             "required_total_checks": len(expected),
             "checked_commit": checked, "product_tree": checked_tree,
