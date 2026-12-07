@@ -322,6 +322,18 @@ def latest_conclusions(events: Sequence[Event], tree: str) -> tuple[Event, dict[
     return None
 
 
+def conclusions_by_tree(events: Sequence[Event]) -> dict[str, dict[str, Any]]:
+    """The latest conclusions per checked product tree, as kept in a Change's
+    derived summary: {tree: {"event_id", "check_conclusions"}}."""
+    out: dict[str, dict[str, Any]] = {}
+    for event in events:
+        value = event_conclusions(event)
+        if value is not None and isinstance(value.get("product_tree"), str):
+            out[value["product_tree"]] = {"event_id": event.event_id,
+                                          "check_conclusions": value}
+    return out
+
+
 def reusable_records(events: Sequence[Event], tree: str, *, origin: str
                      ) -> dict[tuple[str, str, str], dict[str, Any]]:
     """Settled records of ``origin`` for ``tree``, by ``(source, id, definition_digest)``.

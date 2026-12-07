@@ -366,8 +366,7 @@ def test_refresh_drops_index_entries_without_a_change_log(tmp_path: Path) -> Non
     (tmp_path / ".harness").mkdir()
     ghost = asdict(ChangeState(change_id="ghost", current_state="IMPLEMENTATION_IN_PROGRESS",
                                last_event_at="2999-01-01T00:00:00Z"))
-    write_state_index(state_path(tmp_path), {"ghost": ghost}, log_sizes={"ghost": 1},
-                      last_reduced_event_id="")
+    write_state_index(state_path(tmp_path), {"ghost": ghost}, last_reduced_event_id="")
     EventWriter(change_events_path(tmp_path, "x")).emit(_make_event("x"))
     refresh_state_after_emit(tmp_path)
     assert set(load_change_index(tmp_path)) == {"x"}

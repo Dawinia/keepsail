@@ -111,6 +111,9 @@ def _events_contain_type(demo_repo: Path, event_type: str) -> bool:
 def _derive_and_read(demo_repo: Path, slug: str) -> str:
     """Read state.yaml directly and return ``changes[slug].current_state``.
 
+    state.yaml carries unfinished Changes only (plan C1.2); a terminal Change's
+    state is read from its derived ``.harness/changes/<slug>/summary.json``.
+
     Does NOT spawn ``keepsail state rebuild`` — every shipped emit
     site already calls ``refresh_state_after_emit``, and so does
     ``_emit_via_writer`` below. A subprocess per assertion would add
@@ -121,6 +124,11 @@ def _derive_and_read(demo_repo: Path, slug: str) -> str:
     data = yaml.safe_load(state_file.read_text(encoding="utf-8")) or {}
     changes = data.get("changes") or {}
     entry = changes.get(slug)
+    summary_file = demo_repo / ".harness" / "changes" / slug / "summary.json"
+    if entry is None and summary_file.is_file():
+        entry = (json.loads(summary_file.read_text(encoding="utf-8")).get("state") or {})
+        if entry.get("current_state") not in {"ARCHIVED", "ABANDONED"}:
+            entry = None  # an unfinished Change must be in state.yaml
     assert entry is not None, (
         f"state.yaml has no entry for change {slug!r}; known changes: "
         f"{sorted(changes.keys())}"

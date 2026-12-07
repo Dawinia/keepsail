@@ -272,14 +272,32 @@ def _new_contract_blockers(
                 blockers.append(
                     f"attestation {slug}: code evidence is bound to another recognition policy"
                 )
+    blockers.extend(implementation_record_blockers(state, slug, code_subject))
+    blockers.extend(_review_reference_blockers(attestation_events, slug))
+    return blockers
+
+
+def implementation_record_blockers(state: Any, slug: str, code_subject: object) -> list[str]:
+    """An implementation assessment and actual coverage are recorded, and the
+    coverage names every path of the code subject.
+
+    Applies to every delivery, whatever the trusted base's recognition policy
+    (plan C4.2); the plan's declared scope never stands in for coverage.
+    """
+    blockers: list[str] = []
+    if not state.implementation_assessments:
+        blockers.append(f"attestation {slug}: missing implementation assessment")
     coverage = state.coverage_manifest
+    if not coverage:
+        blockers.append(f"attestation {slug}: implementation coverage omits a changed file "
+                        "(no actual coverage recorded)")
+        return blockers
     try:
         missing = missing_coverage(code_subject, coverage)
     except ApprovalError:
         missing = ["<invalid code subject>"]
     if missing:
         blockers.append(f"attestation {slug}: implementation coverage omits a changed file")
-    blockers.extend(_review_reference_blockers(attestation_events, slug))
     return blockers
 
 

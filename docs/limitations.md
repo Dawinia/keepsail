@@ -41,6 +41,10 @@ conclusions follow that host semantics. Whether branch protection requires
 those jobs is the host's responsibility. A candidate cannot upgrade an old
 trusted verifier.
 
+**Derived Change summaries:** Listing commands (`change list`, `status`,
+`report`) read each Change's derived `.harness/changes/<id>/summary.json`; a
+deleted or stale derived summary is rebuilt from its log once.
+
 **Framework adapters (v0.2+):**
 - Spec Kit framework adapter
 - BMAD framework adapter

@@ -51,11 +51,12 @@ from keepsail.core.attestation_replay import (
     derive_independence,
     events_from_replay,
     gate_bypass_disclosure,
+    implementation_record_blockers,
 )
 from keepsail.core.check_conclusions import validate_conclusions, verify_check_conclusions
 from keepsail.core.completion_transaction import wrap_derived_completion
 from keepsail.core.delivery_policy import verify_v2_review_evidence
-from keepsail.core.git_diff import DiffEntry, canonical_path, parse_name_status_z
+from keepsail.core.git_diff import DiffEntry, parse_name_status_z
 from keepsail.core.git_objects import regular_blob_bytes
 from keepsail.core.reducer import derive_state
 from keepsail.core.risk_boundary import (
@@ -329,6 +330,9 @@ def verify_v4_delivery(root: Path, value: object, *, base: str, head: str,
             blockers.extend(code_subject_blockers(
                 root, state, change, entries, approval_id=str(approval["approval_id"]),
                 base=base_sha, head=head_sha))
+            if isinstance(state.current_code_subject, dict):
+                blockers.extend(implementation_record_blockers(
+                    state, change, state.current_code_subject))
             blockers.extend(_review_reference_blockers(events, change))
         _knowledge_attestation(root, replay_path, state, base=base_sha, head=head_sha)
     disclosure = gate_bypass_disclosure(events)
@@ -356,10 +360,6 @@ def verify_v4_delivery(root: Path, value: object, *, base: str, head: str,
         raise ApprovalError("; ".join(blockers))
     coverage = [row["path"] for row in state.coverage_manifest
                 if isinstance(row, dict) and isinstance(row.get("path"), str)]
-    if side.state != "enabled" and not coverage:
-        # No review recognition and no recorded coverage: the plan's declared scope.
-        coverage = [canonical_path(path) for path in state.scope.get("files", [])
-                    if isinstance(path, str)]
     return {"change": change, "trusted_base": base_sha, "head": head_sha,
             "policy_version": record["policy"]["version"],
             "policy_digest": record["policy"]["policy_digest"],

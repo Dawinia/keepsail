@@ -346,8 +346,8 @@ def report_cmd(ctx: click.Context, since: str | None, until: str | None, brief: 
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    # A listing command: every Change's report summary comes from state.yaml
-    # (refreshed from the logs that changed); no Change log is read (plan C1.2).
+    # A listing command: every Change's report facts come from its derived
+    # summary.json; only a missing or stale summary's log is read (plan C1.2).
     records, summaries = load_index(root)
     r = build_value_report_from_summaries(
         summaries, since=since, until=until, workspace_root=root,

@@ -147,6 +147,29 @@ def test_situation_a_recomputes_the_code_subject(tmp_path):
     assert "code subject manifest does not cover the exact PR paths" in messages(envelope)
 
 
+@pytest.mark.parametrize("dropped", ["assessment", "record"])
+def test_situation_a_requires_the_implementation_record(tmp_path, dropped):
+    # Plan C4.2: the implementation assessment and actual coverage are required
+    # without a recognition policy at the trusted base too; the plan's declared
+    # scope never stands in for them.
+    repo, _, removed = situation_a(tmp_path)
+
+    def unrecorded(record):
+        lifecycle = record["lifecycle"]["lifecycle"]
+        if dropped == "record":
+            record["lifecycle"]["lifecycle"] = [
+                row for row in lifecycle if row["type"] != "implementation_recorded"]
+            return
+        for row in rows(record, "implementation_recorded"):
+            row["payload"].pop("assessment")
+    retain_tampered(repo, unrecorded)
+    code, envelope = verdict(repo, removed)
+    assert code == 2, envelope
+    assert "missing implementation assessment" in messages(envelope), envelope
+    if dropped == "record":
+        assert "no actual coverage recorded" in messages(envelope), envelope
+
+
 def test_situation_b_v1_policy(tmp_path):
     repo, record = situation_b(tmp_path)
     assert record["policy"]["version"] == "review-recognition/v1"

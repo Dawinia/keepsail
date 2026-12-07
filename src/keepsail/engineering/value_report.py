@@ -586,8 +586,8 @@ def build_value_report_from_summaries(
     until: str | None,
     workspace_root: Path,
 ) -> ValueReport:
-    """The report over the per-Change report summaries kept in state.yaml
-    (core.report_facts); no Change log is read (plan C1.2)."""
+    """The report over the per-Change report summaries kept in each Change's
+    derived summary.json (core.report_facts); no Change log is read (plan C1.2)."""
     events: list[Event] = []
     other: list[tuple[str, str]] = []
     for change_id in sorted(summaries):

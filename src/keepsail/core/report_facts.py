@@ -1,7 +1,7 @@
-"""Per-Change report facts kept in state.yaml (plan C1.2).
+"""Per-Change report facts kept in each Change's derived summary (plan C1.2).
 
 `keepsail report` is a listing command: it must not read every Change log. When
-a Change log is (re)folded into state.yaml (`core.post_emit`), its report
+a Change log is (re)folded into its summary.json (`core.post_emit`), its report
 summary is computed here from that log alone: the per-event facts
 `engineering.value_report` uses (timestamps, finding ids and dispositions,
 review cost rows, authorizations, reopens, bypass/disclosure order, skips and

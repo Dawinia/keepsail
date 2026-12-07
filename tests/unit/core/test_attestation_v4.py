@@ -49,7 +49,7 @@ def test_no_review_replay_checks_retained_failure_for_same_subject(
     approval = {"approval_id": "approval:one", "evidence_id": "missing"}
     state = SimpleNamespace(
         effective_approval=approval, evidence_references=[], current_code_subject=code,
-        coverage_manifest=[],
+        coverage_manifest=[], implementation_assessments=[],
     )
     actor = Actor(type="agent", identifier="test")
     events = [
