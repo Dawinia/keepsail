@@ -1062,7 +1062,7 @@ keepsail pr emit-opened [OPTIONS]
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `--pr` | integer | *required* | PR number (CI passes ${{ github.event.pull_request.number }}). |
-| `--change` | text | *required* | Slug (CI passes ${{ github.head_ref }} = branch = slug, VISION convention). |
+| `--change` | text | *required* | Change slug resolved by the caller. |
 
 **Exit codes:**
 
@@ -1070,6 +1070,27 @@ keepsail pr emit-opened [OPTIONS]
 - `1` generic error
 - `3` no `.harness/`
 - `4` `gh` CLI failure
+
+## keepsail pr resolve-slug
+
+Read the Change slug from PR metadata or bootstrap it from a PR plan.
+
+```
+keepsail pr resolve-slug [OPTIONS] PR_NUMBER
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `PR_NUMBER` | integer | *required* |  |
+| `--base` | text | — | Base commit SHA for initial PR plan lookup. |
+| `--head` | text | — | Head commit SHA for initial PR plan lookup. |
+
+**Exit codes:**
+
+- `0` slug resolved
+- `2` invalid metadata, arguments, or PR plan lookup
+- `3` no `.harness/` for PR plan lookup
+- `4` missing PR metadata or `gh` CLI failure
 
 ## keepsail pr validate
 

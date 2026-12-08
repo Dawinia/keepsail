@@ -16,7 +16,7 @@ _RAW_PATTERNS = ("${{ github.", "${{ steps.", "${{ inputs.")
 
 
 def _load_template() -> str:
-    return files("keepsail.templates").joinpath("keepsail_workflow.yml").read_text()
+    return files("keepsail.templates").joinpath("keepsail_workflow.yml").read_text(encoding="utf-8")
 
 
 def _assert_no_runblock_raw_interpolation(yaml_text: str) -> None:
@@ -99,8 +99,105 @@ def test_workflow_template_command_invocation_counts() -> None:
     assert text.count("keepsail pr validate") == 1
     # trailing space is defensive future-proofing (won't match "verify-" prefixed tokens)
     assert text.count("keepsail verify ") == 1
-    # appears twice: if/else slug-fallback in the on-merge job's Process step
-    assert text.count("keepsail on-merge") == 2
+    assert text.count("keepsail on-merge") == 1
+
+
+def _run_slug_step(
+    script: str, stubs: str, **env: str,
+) -> subprocess.CompletedProcess[str]:
+    bash = shutil.which("bash")
+    if os.name == "nt":
+        git = shutil.which("git")
+        candidate = Path(git).resolve().parents[1] / "bin/bash.exe" if git else None
+        bash = str(candidate) if candidate and candidate.is_file() else None
+    if bash is None:
+        pytest.skip("workflow execution requires bash")
+    return subprocess.run(
+        [bash, "-eo", "pipefail", "-c", stubs + "\n" + script],
+        env={**os.environ, **env}, capture_output=True, text=True, check=False,
+    )
+
+
+def test_opening_decoration_uses_plan_lookup_and_explicit_slug() -> None:
+    jobs = yaml.safe_load(_load_template())["jobs"]
+    steps = jobs["pr-decorate"]["steps"]
+    assert steps[0]["with"]["fetch-depth"] == 0
+    step = steps[-1]
+    assert "HEAD_REF" not in step["env"]
+    result = _run_slug_step(step["run"], """
+keepsail() {
+    if [ "$2" = resolve-slug ]; then
+        test "$*" = 'pr resolve-slug 42 --base base-sha --head head-sha' || return 90
+        echo 2026-01-01-x
+    else
+        printf '%s\n' "$*"
+    fi
+}
+""", PR_NUMBER="42", BASE_SHA="base-sha", HEAD_SHA="head-sha", HEAD_REF="feature/x")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "pr emit-opened --pr 42 --change 2026-01-01-x"
+
+
+def test_pr_checks_require_decoration_only_on_opening() -> None:
+    jobs = yaml.safe_load(_load_template())["jobs"]
+    assert jobs["pr-decorate"]["if"].endswith("github.event.action == 'opened'")
+    for name in ("pr-validate", "verification"):
+        job = jobs[name]
+        assert job["needs"] == "pr-decorate"
+        assert job["if"] == "${{ !cancelled() && github.event_name == 'pull_request' }}"
+        guard = job["steps"][0]
+        assert guard["if"] == "github.event.action == 'opened'"
+        assert guard["env"]["DECORATE_RESULT"] == "${{ needs.pr-decorate.result }}"
+        assert _run_slug_step(guard["run"], "", DECORATE_RESULT="failure").returncode == 1
+        assert _run_slug_step(guard["run"], "", DECORATE_RESULT="success").returncode == 0
+    verify = jobs["verification"]
+    assert verify["permissions"]["pull-requests"] == "read"
+    assert verify["steps"][-1]["env"]["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
+    assert verify["steps"][-1]["env"]["PR_NUMBER"] == "${{ github.event.pull_request.number }}"
+    assert verify["steps"][-1]["run"] == 'keepsail verify --pr "$PR_NUMBER"'
+
+
+@pytest.mark.parametrize(
+    ("rows", "api_exit", "slug_exit", "exit_code", "merged"),
+    [
+        ("other-sha\t41\nmerge-sha\t42", "0", "0", 0, True),
+        ("other-sha\t41", "0", "0", 0, False),
+        ("merge-sha\t41\nmerge-sha\t42", "0", "0", 1, False),
+        ("merge-sha\t42", "1", "0", 1, False),
+        ("merge-sha\t42", "0", "2", 2, False),
+    ],
+)
+def test_push_processes_only_unambiguous_merged_pr_slug(
+    rows: str, api_exit: str, slug_exit: str, exit_code: int, merged: bool,
+) -> None:
+    job = yaml.safe_load(_load_template())["jobs"]["on-merge"]
+    step = job["steps"][-1]
+    assert step["shell"] == "bash"
+    result = _run_slug_step(step["run"], """
+gh() {
+    test "$1" = api && test "$2" = --paginate &&
+        test "$3" = '/repos/{owner}/{repo}/commits/merge-sha/pulls' &&
+        test "$4" = --jq || return 90
+    case "$5" in
+        *'.merged_at != null and .base.ref == "main"'*'.merge_commit_sha, .number'*) ;;
+        *) return 91 ;;
+    esac
+    printf '%s\n' "$PR_ROWS"
+    return "$API_EXIT"
+}
+keepsail() {
+    if [ "$1" = pr ]; then
+        test "$*" = 'pr resolve-slug 42' || return 92
+        echo 2026-01-01-x
+        return "$SLUG_EXIT"
+    fi
+    printf '%s\n' "$*"
+}
+""", COMMIT_SHA="merge-sha", HEAD_REF="feature/x", PR_ROWS=rows,
+        API_EXIT=api_exit, SLUG_EXIT=slug_exit)
+    assert result.returncode == exit_code, result.stderr
+    calls = [line for line in result.stdout.splitlines() if line.startswith("on-merge")]
+    assert calls == (["on-merge --commit merge-sha --change 2026-01-01-x"] if merged else [])
 
 
 def test_workflow_template_no_stale_tokens() -> None:
