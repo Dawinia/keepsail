@@ -32,7 +32,10 @@ Exit codes (cli-command-surface §`pr validate` / §`pr emit-opened`):
 """
 from __future__ import annotations
 
+import re
+import subprocess
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -45,12 +48,14 @@ from keepsail.core.clock import utc_now_iso
 from keepsail.core.effective_policy import load_effective_v2
 from keepsail.core.emit_validation import find_mixed_policy_ordering_violations
 from keepsail.core.events import Actor, Event
+from keepsail.core.frontmatter import split_frontmatter
 from keepsail.core.git_objects import regular_blob_text
 from keepsail.core.paths import (
     HarnessNotInitialized,
     change_events_path,
     find_harness_root,
 )
+from keepsail.core.plan_paths import SLUG_PLACEHOLDER, load_plan_paths
 from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.scope_match import GitScopeError
@@ -61,7 +66,9 @@ from keepsail.core.writer import EmitPreconditionError, EventWriter
 from keepsail.engineering import gh
 from keepsail.engineering.pr_metadata import (
     REQUIRED_METADATA_KEYS,
+    PrSlugLookupError,
     parse_metadata_block,
+    resolve_slug_from_pr_body_strict,
 )
 from keepsail.exit_codes import (
     EXIT_EXTERNAL_TOOL,
@@ -76,7 +83,7 @@ from keepsail.sensors.dispatcher import (
     ONESHOT_DISPATCHER_TIMEOUT_S,
     SensorDispatcher,
 )
-from keepsail.sensors.pr_decorator import PRDecorator
+from keepsail.sensors.pr_decorator import PRDecorator, PRDecoratorError, decorate_pr
 
 # Frozen literal sensor list for `pr emit-opened` data envelope. Matches
 # on-merge's pattern: the dispatched-sensor LIST is the contract, not a
@@ -87,6 +94,87 @@ _SENSORS_TRIGGERED: list[str] = [PRDecorator.name]
 @click.group("pr")
 def pr_group() -> None:
     """PR-side helpers (validate PR metadata + lifecycle)."""
+
+
+def _slug_from_pr_plans(root: Path, base: str, head: str) -> str:
+    if any(not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in (base, head)):
+        raise ValueError("--base and --head must be full Git commit SHAs")
+    diff = subprocess.run(
+        ["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AMT",
+         f"{base}...{head}", "--"],
+        cwd=root, capture_output=True, check=True,
+    )
+    patterns = load_plan_paths(root)
+    candidates = set()
+    for path in diff.stdout.decode("utf-8").split("\0"):
+        if not any(fnmatchcase(path, p.replace(SLUG_PLACEHOLDER, "*")) for p in patterns):
+            continue
+        plan = split_frontmatter(regular_blob_text(root, head, path))
+        if plan is None:
+            continue
+        frontmatter, _ = plan
+        if frontmatter.get("stage", "plan") != "plan" or "change" not in frontmatter:
+            continue
+        slug = frontmatter["change"]
+        if not isinstance(slug, str) or slug != slug.strip():
+            raise ValueError(f"invalid change slug in plan {path!r}")
+        validate_slug(slug)
+        if any(fnmatchcase(path, p.replace(SLUG_PLACEHOLDER, slug)) for p in patterns):
+            candidates.add(slug)
+    if len(candidates) != 1:
+        raise ValueError(f"PR plan lookup needs one distinct change slug, found {len(candidates)}")
+    return candidates.pop()
+
+
+@pr_group.command("resolve-slug")
+@click.argument("pr_number", type=int)
+@click.option("--base", help="Base commit SHA for initial PR plan lookup.")
+@click.option("--head", help="Head commit SHA for initial PR plan lookup.")
+@click.pass_context
+def pr_resolve_slug(
+    ctx: click.Context, pr_number: int, base: str | None, head: str | None,
+) -> None:
+    """Read the Change slug from PR metadata or bootstrap it from a PR plan."""
+    command = "pr resolve-slug"
+    if (base is None) != (head is None):
+        raise click.UsageError("--base and --head must be passed together")
+    try:
+        body = gh.view_pr(pr_number, fields=["body"])["body"] or ""
+    except gh.GhError as exc:
+        click.echo(format_error(
+            subcommand=command, message=f"could not fetch PR #{pr_number}: {exc}",
+            hint="Check the PR number, GitHub authentication, and the current repo.",
+        ), err=True)
+        sys.exit(EXIT_EXTERNAL_TOOL)
+
+    try:
+        slug = resolve_slug_from_pr_body_strict(body, pr_number=pr_number)
+    except PrSlugLookupError as exc:
+        # The strict parser uses exit 4 only for an absent block or Change field.
+        if exc.exit_code != EXIT_EXTERNAL_TOOL or base is None or head is None:
+            click.echo(format_error(subcommand=command, message=exc.message, hint=exc.hint),
+                       err=True)
+            sys.exit(exc.exit_code)
+        try:
+            root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
+            slug = _slug_from_pr_plans(root, base, head)
+        except HarnessNotInitialized as problem:
+            click.echo(format_error(
+                subcommand=command, message=problem.message, hint=problem.hint,
+            ), err=True)
+            sys.exit(EXIT_NO_CONFIG)
+        except (ApprovalError, OSError, ValueError, subprocess.CalledProcessError) as problem:
+            click.echo(format_error(
+                subcommand=command, message=f"cannot resolve slug from PR #{pr_number}: {problem}",
+                hint="Include one eligible plan with a valid change field and the full PR history.",
+            ), err=True)
+            sys.exit(EXIT_VALIDATION)
+
+    if ctx.obj.get("json"):
+        click.echo(json_envelope(command=command, status="pass", exit_code=EXIT_OK,
+                                 data={"change_id": slug}, errors=[]))
+    else:
+        click.echo(slug)
 
 
 @pr_group.command("validate")
@@ -244,10 +332,17 @@ def pr_validate(ctx: click.Context, pr_number: int) -> None:
 @click.option(
     "--change",
     required=True,
-    help="Slug (CI passes ${{ github.head_ref }} = branch = slug, VISION convention).",
+    help="Change slug resolved by the caller.",
+)
+@click.option(
+    "--bootstrap-metadata",
+    is_flag=True,
+    help="Write metadata only when the local Change log is absent.",
 )
 @click.pass_context
-def pr_emit_opened(ctx: click.Context, pr_number: int, change: str) -> None:
+def pr_emit_opened(
+    ctx: click.Context, pr_number: int, change: str, bootstrap_metadata: bool,
+) -> None:
     """Emit a ``pr_opened`` event and dispatch PR-decorator to inject metadata.
 
     Internal / CI-only entry; humans should use ``pr create`` (which would
@@ -264,9 +359,7 @@ def pr_emit_opened(ctx: click.Context, pr_number: int, change: str) -> None:
         )
         sys.exit(EXIT_NO_CONFIG)
 
-    # Validate slug — CI may pass a head_ref that's syntactically a branch but
-    # not a valid slug (e.g. `feature/foo`). Mirror on-merge's validate_slug
-    # gate so both CI emitters reject invalid slugs identically.
+    # Validate explicit caller input at the emitter boundary.
     try:
         validate_slug(change)
     except SlugError as e:
@@ -274,17 +367,34 @@ def pr_emit_opened(ctx: click.Context, pr_number: int, change: str) -> None:
             format_error(
                 subcommand="pr emit-opened",
                 message=f"invalid change `{change}`: {e}",
-                hint=(
-                    "Slugs must be kebab-case (a-z, 0-9, hyphens). A branch "
-                    "like `feature/foo` is NOT a valid slug — rename the "
-                    "branch or pass a normalized --change."
-                ),
+                hint="Pass the Change slug in kebab-case (a-z, 0-9, hyphens).",
             ),
             err=True,
         )
         sys.exit(EXIT_GENERIC)
 
-    writer = EventWriter(change_events_path(root, change))
+    log = change_events_path(root, change)
+    if bootstrap_metadata and not log.exists():
+        try:
+            decorate_pr(root, pr_number, change)
+        except (gh.GhError, PRDecoratorError) as exc:
+            click.echo(format_error(
+                subcommand="pr emit-opened",
+                message=f"could not decorate PR #{pr_number}: {exc}",
+                hint="Check GitHub access and the PR's Keepsail metadata markers.",
+            ), err=True)
+            sys.exit(EXIT_EXTERNAL_TOOL)
+        if ctx.obj.get("json"):
+            click.echo(json_envelope(
+                command="pr emit-opened", status="pass", exit_code=EXIT_OK,
+                data={"pr_number": pr_number, "change_id": change,
+                      "events_emitted": [], "sensors_triggered": []},
+            ))
+        elif not ctx.obj.get("quiet"):
+            click.echo(f"PR #{pr_number}: bootstrapped metadata for {change}")
+        return
+
+    writer = EventWriter(log)
     pr_opened_event = Event(
         event_id=new_event_id(),
         type="pr_opened",

@@ -8,17 +8,10 @@ on:
     branches: [main]
 
 jobs:
-  # On `opened`, decorate the PR with the keepsail metadata block so
-  # downstream `pr validate` has something to check. Gated to `opened` only:
-  # re-running on synchronize/reopened would no-op (block already present)
-  # while burning CI minutes, and PR-decorator's idempotent merge would
-  # silently re-fold any manual edits inside the marker block — the
-  # AGENTS.md marker-fail-loud spirit (§3.2 / Phase 9 lessons) says we
-  # don't touch user-edited marker regions unless we have to.
-  # NOTE: do NOT add `pr-decorate` to branch-protection required-status-checks —
-  # it is skipped on synchronize/reopened events, and a skipped required check
-  # blocks merge forever depending on the branch-protection mode. Require only
-  # `pr-validate` + `verification` (both run on every PR event).
+  # On opening, use the PR's Change metadata or bootstrap it from a changed
+  # plan at the exact PR head. Later PR events already have their metadata.
+  # Require pr-validate and verification in branch protection. Those jobs
+  # also surface a failed decoration on opening.
   pr-decorate:
     if: github.event_name == 'pull_request' && github.event.action == 'opened'
     runs-on: ubuntu-latest
@@ -27,6 +20,7 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - name: Install keepsail
@@ -35,19 +29,26 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_REF: ${{ github.head_ref }}
-        run: keepsail pr emit-opened --pr "$PR_NUMBER" --change "$HEAD_REF"
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          slug=$(keepsail pr resolve-slug "$PR_NUMBER" --base "$BASE_SHA" --head "$HEAD_SHA")
+          keepsail pr emit-opened --pr "$PR_NUMBER" --change "$slug" --bootstrap-metadata
 
-  # Validate the metadata block + lifecycle ordering + READY_TO_MERGE state on
-  # every PR event (after `pr-decorate` injects on `opened`; subsequent events
-  # re-validate so a user who edits the title/description gets fresh feedback).
+  # Wait for decoration on opening and validate metadata on each PR event.
   pr-validate:
-    if: github.event_name == 'pull_request'
+    needs: pr-decorate
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
     steps:
+      - name: Require PR metadata decoration on opening
+        if: github.event.action == 'opened'
+        env:
+          DECORATE_RESULT: ${{ needs.pr-decorate.result }}
+        run: test "$DECORATE_RESULT" = success || { echo 'PR metadata decoration failed' >&2; exit 1; }
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
@@ -59,28 +60,22 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: keepsail pr validate "$PR_NUMBER"
 
-  # Run the LOCAL-source required checks (`command` entries of
-  # .harness/verification.yaml) and record their conclusions. CI-sourced checks
-  # (`source: {ci: {workflow, jobs}}`) are your own CI jobs: keepsail never runs
-  # them; once they finish on the candidate commit, `keepsail checks import
-  # <slug>` reads their GitHub check runs and records the conclusions. The merge
-  # gate needs a passing conclusion for every required check (`attest write`
-  # refuses otherwise). Uses head_ref as
-  # the positional slug (VISION convention: branch = slug). A6 slug-validation
-  # gate is applied in the `pr-decorate` job above (via `pr emit-opened --change`)
-  # and the `on-merge` job below (via `on-merge --change`), NOT here — `verify`
-  # takes the positional slug as-is. The defense-in-depth for non-kebab head_refs
-  # (`feature/foo`, `bugfix/123`) is: `pr-decorate` fails first with exit 1
-  # (A6 rejection in `pr emit-opened`), so `verify` is never reached with a
-  # non-conforming slug under normal flow. Projects using git-flow naming must
-  # switch to kebab branches; passing a git-flow branch will not produce a
-  # silent fail (the pipeline halts at pr-decorate).
+  # Run local-source required checks for the Change identified by PR metadata.
+  # Your own CI jobs run CI-sourced checks. Import their conclusions with
+  # `keepsail checks import <slug>` before writing the attestation.
   verification:
-    if: github.event_name == 'pull_request'
+    needs: pr-decorate
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     steps:
+      - name: Require PR metadata decoration on opening
+        if: github.event.action == 'opened'
+        env:
+          DECORATE_RESULT: ${{ needs.pr-decorate.result }}
+        run: test "$DECORATE_RESULT" = success || { echo 'PR metadata decoration failed' >&2; exit 1; }
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
@@ -88,8 +83,9 @@ jobs:
         run: pipx install keepsail==0.1.0
       - name: Run keepsail verification
         env:
-          HEAD_REF: ${{ github.head_ref }}
-        run: keepsail verify "$HEAD_REF"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: keepsail verify --pr "$PR_NUMBER"
 
   # Layer-2 merge gate (HG-DF C): re-derive from the PR diff + committed
   # attestation/v4 records (.harness/attestations/v4/<slug>.jsonl) whether every
@@ -198,17 +194,7 @@ jobs:
       - name: Run new-contract acceptance tests
         run: python -m pytest -q tests/unit/core/test_approval.py tests/integration/lifecycle/test_plan_authority.py
 
-  # On merge to main, look up the merged PR's head_ref from the commit sha
-  # (github.head_ref is empty on push events — it is a PR-event-only field)
-  # and feed it to on-merge as the explicit --change slug. Uses the canonical
-  # `gh api /repos/{owner}/{repo}/commits/<sha>/pulls` endpoint rather than
-  # `gh pr list --search <sha>` — the former is deterministic (commit→PR
-  # reverse index, no eventual-consistency lag); the latter is a text-search
-  # over the issues index with a few-second indexing window after merge.
-  # If lookup fails, on-merge's commit-message fallback runs (unreliable for
-  # squash-merges with --delete-branch — Phase 13 design, see cli-surface
-  # §`on-merge`) and may exit 1; recovery is local re-run with explicit
-  # --change. gh resolves `{owner}/{repo}` from the current git remote.
+  # Find the PR merged at the push SHA, then use its Change metadata.
   on-merge:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -226,26 +212,21 @@ jobs:
         with: { python-version: '3.12' }
       - name: Install keepsail
         run: pipx install keepsail==0.1.0
-      - name: Resolve change slug from merged PR
-        id: pr_lookup
+      - name: Process merged PR change
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
-          slug=$(gh api "/repos/{owner}/{repo}/commits/$COMMIT_SHA/pulls" \
-            --jq '.[0].head.ref // empty')
-          printf 'slug=%s\n' "$slug" >> "$GITHUB_OUTPUT"
-      - name: Process merged change
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          COMMIT_SHA: ${{ github.sha }}
-          RESOLVED_SLUG: ${{ steps.pr_lookup.outputs.slug }}
-        run: |
-          if [ -n "$RESOLVED_SLUG" ]; then
-            keepsail on-merge --commit "$COMMIT_SHA" --change "$RESOLVED_SLUG"
-          else
-            keepsail on-merge --commit "$COMMIT_SHA"
-          fi
+          associated=$(gh api --paginate "/repos/{owner}/{repo}/commits/$COMMIT_SHA/pulls" \
+            --jq '.[] | select(.merged_at != null and .base.ref == "main") | [.merge_commit_sha, .number] | @tsv')
+          prs=$(printf '%s\n' "$associated" | awk -v sha="$COMMIT_SHA" '$1 == sha {print $2}')
+          case "$prs" in
+            '') echo "No merged PR for $COMMIT_SHA"; exit 0 ;;
+            *$'\n'*) echo "Multiple merged PRs for $COMMIT_SHA" >&2; exit 1 ;;
+          esac
+          slug=$(keepsail pr resolve-slug "$prs")
+          keepsail on-merge --commit "$COMMIT_SHA" --change "$slug"
 
   # Decision-conformance dangling check (referential integrity): block anchors
   # that name no ratified decision; warn on ratified decisions with no code.
