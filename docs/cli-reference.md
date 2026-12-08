@@ -1063,6 +1063,7 @@ keepsail pr emit-opened [OPTIONS]
 |-------|------|---------|-------------|
 | `--pr` | integer | *required* | PR number (CI passes ${{ github.event.pull_request.number }}). |
 | `--change` | text | *required* | Change slug resolved by the caller. |
+| `--bootstrap-metadata` | flag | `False` | Write metadata only when the local Change log is absent. |
 
 **Exit codes:**
 

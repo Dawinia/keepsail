@@ -21,6 +21,7 @@ API stability: **experimental** (v0.1).
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import ClassVar
 
 from keepsail.core.events import Event
@@ -90,6 +91,13 @@ def _merge_metadata_block(body: str, block: str) -> str:
     return body.rstrip() + "\n\n" + block + "\n"
 
 
+def decorate_pr(root: Path, pr_number: int, change_id: str) -> None:
+    """Write the Change metadata block to a PR without emitting events."""
+    body = view_pr(pr_number, fields=["body"]).get("body") or ""
+    new_block = build_metadata(change_id, root)
+    edit_pr_body(pr_number, _merge_metadata_block(body, new_block))
+
+
 class PRDecorator(Sensor):
     """Injects the keepsail metadata block into a newly opened PR's body.
 
@@ -129,10 +137,7 @@ class PRDecorator(Sensor):
                 "PR-decorator: cannot resolve change_id from trigger or context"
             )
 
-        body = view_pr(pr_number, fields=["body"]).get("body") or ""
-        new_block = build_metadata(change_id, context.workspace_root)
-        merged = _merge_metadata_block(body, new_block)
-        edit_pr_body(pr_number, merged)
+        decorate_pr(context.workspace_root, pr_number, change_id)
 
         return SensorResult(
             status="pass",

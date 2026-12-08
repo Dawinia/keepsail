@@ -33,7 +33,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           slug=$(keepsail pr resolve-slug "$PR_NUMBER" --base "$BASE_SHA" --head "$HEAD_SHA")
-          keepsail pr emit-opened --pr "$PR_NUMBER" --change "$slug"
+          keepsail pr emit-opened --pr "$PR_NUMBER" --change "$slug" --bootstrap-metadata
 
   # Wait for decoration on opening and validate metadata on each PR event.
   pr-validate:

@@ -83,7 +83,7 @@ from keepsail.sensors.dispatcher import (
     ONESHOT_DISPATCHER_TIMEOUT_S,
     SensorDispatcher,
 )
-from keepsail.sensors.pr_decorator import PRDecorator
+from keepsail.sensors.pr_decorator import PRDecorator, PRDecoratorError, decorate_pr
 
 # Frozen literal sensor list for `pr emit-opened` data envelope. Matches
 # on-merge's pattern: the dispatched-sensor LIST is the contract, not a
@@ -334,8 +334,15 @@ def pr_validate(ctx: click.Context, pr_number: int) -> None:
     required=True,
     help="Change slug resolved by the caller.",
 )
+@click.option(
+    "--bootstrap-metadata",
+    is_flag=True,
+    help="Write metadata only when the local Change log is absent.",
+)
 @click.pass_context
-def pr_emit_opened(ctx: click.Context, pr_number: int, change: str) -> None:
+def pr_emit_opened(
+    ctx: click.Context, pr_number: int, change: str, bootstrap_metadata: bool,
+) -> None:
     """Emit a ``pr_opened`` event and dispatch PR-decorator to inject metadata.
 
     Internal / CI-only entry; humans should use ``pr create`` (which would
@@ -366,7 +373,28 @@ def pr_emit_opened(ctx: click.Context, pr_number: int, change: str) -> None:
         )
         sys.exit(EXIT_GENERIC)
 
-    writer = EventWriter(change_events_path(root, change))
+    log = change_events_path(root, change)
+    if bootstrap_metadata and not log.exists():
+        try:
+            decorate_pr(root, pr_number, change)
+        except (gh.GhError, PRDecoratorError) as exc:
+            click.echo(format_error(
+                subcommand="pr emit-opened",
+                message=f"could not decorate PR #{pr_number}: {exc}",
+                hint="Check GitHub access and the PR's Keepsail metadata markers.",
+            ), err=True)
+            sys.exit(EXIT_EXTERNAL_TOOL)
+        if ctx.obj.get("json"):
+            click.echo(json_envelope(
+                command="pr emit-opened", status="pass", exit_code=EXIT_OK,
+                data={"pr_number": pr_number, "change_id": change,
+                      "events_emitted": [], "sensors_triggered": []},
+            ))
+        elif not ctx.obj.get("quiet"):
+            click.echo(f"PR #{pr_number}: bootstrapped metadata for {change}")
+        return
+
+    writer = EventWriter(log)
     pr_opened_event = Event(
         event_id=new_event_id(),
         type="pr_opened",

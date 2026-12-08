@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from importlib.resources import files
 from pathlib import Path
@@ -11,7 +12,12 @@ import pytest
 from click.testing import CliRunner, Result
 
 from keepsail.cli import main
-from keepsail.engineering.pr_metadata import METADATA_BEGIN, METADATA_END
+from keepsail.core.paths import change_events_path
+from keepsail.engineering.pr_metadata import (
+    METADATA_BEGIN,
+    METADATA_END,
+    resolve_slug_from_pr_body_strict,
+)
 
 SLUG = "2026-01-01-x"
 
@@ -73,6 +79,33 @@ def test_empty_pr_template_bootstraps_from_committed_pr_plan(
     result = _resolve(root, body, "--base", base, "--head", head)
     assert result.exit_code == 0, result.output
     assert result.stdout.strip() == SLUG
+
+
+def test_clean_ci_checkout_can_decorate_without_a_local_change_log(
+    pr_repo: tuple[Path, str, str],
+) -> None:
+    root, base, head = pr_repo
+    body = files("keepsail.templates").joinpath("pull_request_template.md").read_text(
+        encoding="utf-8",
+    )
+    result = _resolve(root, body, "--base", base, "--head", head)
+    assert result.exit_code == 0, result.output
+    with (
+        patch("keepsail.sensors.pr_decorator.view_pr", return_value={"body": body}),
+        patch("keepsail.sensors.pr_decorator.edit_pr_body") as edit,
+    ):
+        decorated = CliRunner().invoke(main, [
+            "--workspace", str(root), "--json", "pr", "emit-opened", "--pr", "42",
+            "--change", result.stdout.strip(), "--bootstrap-metadata",
+        ])
+    assert decorated.exit_code == 0, decorated.output
+    assert json.loads(decorated.stdout)["data"]["events_emitted"] == []
+    edit.assert_called_once()
+    pr_number, updated = edit.call_args.args
+    assert pr_number == 42
+    assert "## Summary" in updated
+    assert resolve_slug_from_pr_body_strict(updated, pr_number=42) == SLUG
+    assert not change_events_path(root, SLUG).exists()
 
 
 @pytest.mark.parametrize("body", [

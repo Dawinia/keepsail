@@ -619,9 +619,10 @@ slugs, and invalid metadata fail the job.
 
 When the PR opens, the CI workflow runs eight jobs:
 
-1. **`pr-decorate`** — on opening, resolves the slug and calls
-   `keepsail pr emit-opened` to emit a `pr_opened` event and fill the
-   metadata block. The next two jobs wait for decoration on opening.
+1. **`pr-decorate`** — on opening, resolves the slug and fills the metadata
+   block. With a local Change log, `keepsail pr emit-opened` also records
+   `pr_opened`. A fresh checkout uses the metadata-only bootstrap. The next
+   two jobs wait for decoration on opening.
 2. **`pr-validate`** — calls `keepsail pr validate <PR>` to check the
    metadata block + lifecycle position.
 3. **`verification`** — runs `keepsail verify --pr <PR>` with the slug from

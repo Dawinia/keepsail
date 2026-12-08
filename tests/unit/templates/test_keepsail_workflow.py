@@ -135,7 +135,9 @@ keepsail() {
 }
 """, PR_NUMBER="42", BASE_SHA="base-sha", HEAD_SHA="head-sha", HEAD_REF="feature/x")
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "pr emit-opened --pr 42 --change 2026-01-01-x"
+    assert result.stdout.strip() == (
+        "pr emit-opened --pr 42 --change 2026-01-01-x --bootstrap-metadata"
+    )
 
 
 def test_pr_checks_require_decoration_only_on_opening() -> None:
