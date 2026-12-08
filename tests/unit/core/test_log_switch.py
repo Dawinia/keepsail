@@ -186,11 +186,21 @@ def _logs_opened_while_working_on(root: Path, monkeypatch: pytest.MonkeyPatch) -
         return real_open(file, *args, **kwargs)
 
     monkeypatch.setattr(io, "open", tracking_open)
+    # Python 3.10's pathlib bound io.open at import time; track Path.open too.
+    real_path_open = Path.open
+
+    def tracking_path_open(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if self.name == "events.jsonl":
+            opened.add(self.parent.name)
+        return real_path_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", tracking_path_open)
     try:
         EventWriter(change_events_path(root, "x")).emit(_make_event("x", "plan_ready"))
         refresh_state_after_emit(root, "x")
     finally:
         monkeypatch.setattr(io, "open", real_open)
+        monkeypatch.setattr(Path, "open", real_path_open)
     from keepsail.core.paths import state_path
     from keepsail.core.state_yaml import read_state_yaml
 
@@ -463,11 +473,21 @@ def test_status_of_one_change_reads_only_its_own_log(
         return real_open(file, *args, **kwargs)
 
     monkeypatch.setattr(io, "open", tracking_open)
+    # Python 3.10's pathlib bound io.open at import time; track Path.open too.
+    real_path_open = Path.open
+
+    def tracking_path_open(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if self.name == "events.jsonl":
+            opened.add(self.parent.name)
+        return real_path_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", tracking_path_open)
     try:
         result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "status", "x"])
         unknown = CliRunner().invoke(main, ["--workspace", str(tmp_path), "status", "nope"])
     finally:
         monkeypatch.setattr(io, "open", real_open)
+        monkeypatch.setattr(Path, "open", real_path_open)
     assert result.exit_code == 0, result.output
     assert unknown.exit_code == 2 and "unknown change slug" in unknown.output
     assert opened == {"x"}

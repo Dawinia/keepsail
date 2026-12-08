@@ -86,12 +86,17 @@ class GroupAwareCommand(click.Command):
     def invoke(self, ctx: click.Context) -> Any:
         """A workspace that has not switched to per-Change logs refuses every command
         that reads or writes a Change, with the same message (plan C1.4)."""
-        from keepsail.core.log_switch import LogSwitchError
+        import sys
 
         try:
             return super().invoke(ctx)
-        except LogSwitchError as exc:
-            import sys
+        except Exception as exc:
+            # Not imported eagerly: log_switch pulls in the file lock (fcntl), which
+            # the lazy root/init path must not load. A LogSwitchError can only have
+            # been raised if its module was imported.
+            log_switch = sys.modules.get("keepsail.core.log_switch")
+            if log_switch is None or not isinstance(exc, log_switch.LogSwitchError):
+                raise
 
             from keepsail.cli.errors import format_error
             from keepsail.exit_codes import EXIT_VALIDATION

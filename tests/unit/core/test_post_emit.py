@@ -90,12 +90,20 @@ def _track_opens(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[set[str],
             return real(file, *args, **kwargs)
         return _open
 
+    # Python 3.10's pathlib bound io.open at import time; track Path.open too.
+    real_path_open = Path.open
+
+    def path_open(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        return tracking(lambda _f, *a, **k: real_path_open(self, *a, **k))(self, *args, **kwargs)
+
     monkeypatch.setattr(io, "open", tracking(real_io))
     monkeypatch.setattr(builtins, "open", tracking(real_builtin))
+    monkeypatch.setattr(Path, "open", path_open)
 
     def stop() -> None:
         monkeypatch.setattr(io, "open", real_io)
         monkeypatch.setattr(builtins, "open", real_builtin)
+        monkeypatch.setattr(Path, "open", real_path_open)
 
     return opened, stop
 
