@@ -1,6 +1,6 @@
 """Integration tests for `keepsail status` (Phase 2 Task 2.4).
 
-Read-only command: replays events.jsonl through reducer and renders per-change
+Read-only command: replays per-Change logs through reducer and renders per-change
 state. No event emission, no post_emit_refresh wiring needed.
 
 Coverage map:
@@ -189,12 +189,12 @@ def test_status_shows_next_step_for_blocking_state(tmp_path: Path) -> None:
 
 def _seed_awaiting_plan_review(tmp_path: Path, slug: str) -> None:
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import events_path
+    from keepsail.core.paths import change_events_path
     from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
     from keepsail.core.writer import EventWriter
 
-    w = EventWriter(events_path(tmp_path))
+    w = EventWriter(change_events_path(tmp_path, slug))
     for t in ("intent_declared", "plan_ready"):
         w.emit(
             Event(
@@ -209,12 +209,12 @@ def _seed_awaiting_plan_review(tmp_path: Path, slug: str) -> None:
 
 def _seed_awaiting_code_review(tmp_path: Path, slug: str) -> None:
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import events_path
+    from keepsail.core.paths import change_events_path
     from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
     from keepsail.core.writer import EventWriter
 
-    w = EventWriter(events_path(tmp_path))
+    w = EventWriter(change_events_path(tmp_path, slug))
     for t in (
         "intent_declared",
         "plan_ready",
@@ -295,14 +295,14 @@ def _set_code_review_independent_policy(tmp_path: Path) -> None:
 
 def _record_partial_review(tmp_path: Path, slug: str, source: str) -> None:
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import events_path
+    from keepsail.core.paths import change_events_path
     from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
     from keepsail.core.writer import EventWriter
 
-    events = read_change_events(events_path(tmp_path), slug)
+    events = read_change_events(change_events_path(tmp_path, slug), slug)
     epoch_id = next(event.event_id for event in reversed(events) if event.type == "plan_ready")
-    writer = EventWriter(events_path(tmp_path))
+    writer = EventWriter(change_events_path(tmp_path, slug))
     writer.emit(
         Event(
             event_id=new_event_id(),
@@ -364,16 +364,16 @@ def _record_partial_review(tmp_path: Path, slug: str, source: str) -> None:
 
 def _record_code_review_partial(tmp_path: Path, slug: str, source: str, digest: str) -> None:
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import events_path
+    from keepsail.core.paths import change_events_path
     from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
     from keepsail.core.writer import EventWriter
 
-    events = read_change_events(events_path(tmp_path), slug)
+    events = read_change_events(change_events_path(tmp_path, slug), slug)
     epoch_id = next(
         event.event_id for event in reversed(events) if event.type == "implementation_complete"
     )
-    writer = EventWriter(events_path(tmp_path))
+    writer = EventWriter(change_events_path(tmp_path, slug))
     writer.emit(
         Event(
             event_id=new_event_id(),
@@ -647,16 +647,16 @@ def _record_review_round(
     include_failed_claude: bool,
 ) -> None:
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import events_path
+    from keepsail.core.paths import change_events_path
     from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
     from keepsail.core.writer import EventWriter
 
-    events = read_change_events(events_path(tmp_path), slug)
+    events = read_change_events(change_events_path(tmp_path, slug), slug)
     epoch_id = next(
         event.event_id for event in reversed(events) if event.type == "implementation_complete"
     )
-    writer = EventWriter(events_path(tmp_path))
+    writer = EventWriter(change_events_path(tmp_path, slug))
     runs = [
         {
             "run_id": f"{round_id}-codex",
@@ -971,12 +971,12 @@ def test_status_exhaustion_recommends_human_path_only_for_role_participant(
 
 def _emit(tmp_path: Path, slug: str, event_type: str, payload: dict) -> None:
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import events_path
+    from keepsail.core.paths import change_events_path
     from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
     from keepsail.core.writer import EventWriter
 
-    EventWriter(events_path(tmp_path)).emit(
+    EventWriter(change_events_path(tmp_path, slug)).emit(
         Event(
             event_id=new_event_id(), type=event_type, change_id=slug,
             timestamp="2026-06-02T00:00:00Z",
@@ -1022,3 +1022,23 @@ def test_status_remaining_rounds_uses_the_per_change_count(tmp_path: Path) -> No
     progress = json.loads(r.output)["data"]["changes"][0]["review_progress"]
     assert progress["automatic_rounds_used"] == 3
     assert progress["automatic_rounds_remaining"] == 3
+
+
+def test_status_all_json_shows_only_the_summary_of_terminal_changes(tmp_path: Path) -> None:
+    """`--all` reads terminal Changes from the index summary (plan C1.2): it emits
+    only the summary fields and says so, never defaults standing in for log facts."""
+    from keepsail.core.post_emit import SUMMARY_FIELDS
+
+    _init(tmp_path)
+    _start(tmp_path, "ch-active")
+    _start(tmp_path, "ch-doomed")
+    _abandon(tmp_path, "ch-doomed")
+    r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "status", "--all"])
+    assert r.exit_code == 0, r.output
+    by_id = {c["change_id"]: c for c in json.loads(r.output)["data"]["changes"]}
+    doomed = by_id["ch-doomed"]
+    assert doomed["shape"] == "summary"
+    assert set(doomed) == {"shape", *SUMMARY_FIELDS}
+    assert "effective_approval" not in doomed and "event_counts" not in doomed
+    assert by_id["ch-active"]["shape"] == "full"
+    assert "effective_approval" in by_id["ch-active"]

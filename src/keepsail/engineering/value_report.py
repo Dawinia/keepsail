@@ -14,15 +14,17 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.events import Event, EventSchemaError, effective_event_lines, parse_event_line
+from keepsail.core.events import Event, effective_event_lines
 from keepsail.core.gate_blocks import GateBlockRecord, read_blocks
 from keepsail.core.parse_ts import parse_ts
 from keepsail.core.paths import gate_blocks_path
+from keepsail.core.report_facts import read_log_events, summary_events
 
 # A bare `YYYY-MM-DD` upper bound means "through the end of that day" — parse_ts
 # gives midnight, which would silently drop the rest of the day (CODX-008).
@@ -152,59 +154,36 @@ class ReopenRecord:
     actor: str
 
 
-def _read_all_events(events_file: Path) -> list[Event]:
-    """Parse every event tolerantly (skip malformed), across all changes, in
-    append (file) order — order is load-bearing for bypass-disclosure causality."""
-    if not events_file.exists():
-        return []
-    out: list[Event] = []
-    seen: set[tuple[str, ...]] = set()
-    lines = events_file.read_bytes().decode("utf-8").splitlines(keepends=True)
-    for line in effective_event_lines(lines):
-        if not line.strip():
-            continue
-        try:
-            event = parse_event_line(line)
-        except EventSchemaError:
-            continue
-        keys = [(event.change_id, "event", event.event_id)]
-        payload = event.payload or {}
-        identity = None
-        if event.type in {"review_result_imported", "review_run_failed"}:
-            receipt = payload.get("receipt")
-            identity = payload.get("run_id") or (
-                receipt.get("run_id") if isinstance(receipt, dict) else None
-            )
-        elif event.type == "review_evidence_imported":
-            evidence = payload.get("evidence")
-            identity = evidence.get("evidence_id") if isinstance(evidence, dict) else None
-        elif event.type in {"review_round_started", "review_round_closed"}:
-            identity = payload.get("round_id")
-            if event.type == "review_round_closed" and isinstance(identity, str):
-                identity += ":" + str(payload.get("outcome"))
-        if isinstance(identity, str) and identity:
-            keys.append((event.change_id, event.type, identity))
-        if any(key in seen for key in keys):
-            continue
-        seen.update(keys)
-        out.append(event)
-    return out
+def _read_all_events(events_files: Path | Sequence[Path]) -> list[Event]:
+    """Parse every event tolerantly (skip malformed), one Change log after another,
+    each in append order — order within a Change is load-bearing for
+    bypass-disclosure causality; no fact relates events of different Changes."""
+    files = [events_files] if isinstance(events_files, Path) else list(events_files)
+    lines: list[str] = []
+    for events_file in files:
+        if events_file.exists():
+            # Expanded per log: an event id is unique within one Change's log
+            # only (plan C1.3), so completion transactions of different logs
+            # must not be checked against each other.
+            lines.extend(effective_event_lines(
+                events_file.read_bytes().decode("utf-8").splitlines(keepends=True)))
+    return read_log_events(lines)
+
+
+def _ts_in_window(timestamp: str, lo: datetime | None, hi: datetime | None) -> bool:
+    if lo is None and hi is None:
+        return True
+    ts = parse_ts(timestamp)
+    if ts is None:
+        return False
+    return not ((lo is not None and ts < lo) or (hi is not None and ts > hi))
 
 
 def _in_window(ev: Event, lo: datetime | None, hi: datetime | None) -> bool:
     """True if the event's timestamp is within [lo, hi]. With no bounds, always
     true. With a bound set, an unparseable timestamp cannot be placed -> excluded.
     """
-    if lo is None and hi is None:
-        return True
-    ts = parse_ts(ev.timestamp)
-    if ts is None:
-        return False
-    if lo is not None and ts < lo:
-        return False
-    if hi is not None and ts > hi:
-        return False
-    return True
+    return _ts_in_window(ev.timestamp, lo, hi)
 
 
 def _is_code_verdict(ev: Event) -> bool:
@@ -282,14 +261,14 @@ def _undisclosed_bypasses(windowed: list[Event], all_events: list[Event]) -> int
     """Order-aware count: a `gate_bypassed` in the window is undisclosed when no
     `gate_bypass_disclosed` follows it on the same change (disclosure only covers
     bypasses BEFORE it)."""
-    windowed_ids = {e.event_id for e in windowed}
+    windowed_ids = {(e.change_id, e.event_id) for e in windowed}
     last_disclosure: dict[str, int] = {}
     for i, ev in enumerate(all_events):
         if ev.type == "gate_bypass_disclosed":
             last_disclosure[ev.change_id] = i
     count = 0
     for i, ev in enumerate(all_events):
-        if ev.type != "gate_bypassed" or ev.event_id not in windowed_ids:
+        if ev.type != "gate_bypassed" or (ev.change_id, ev.event_id) not in windowed_ids:
             continue
         if i > last_disclosure.get(ev.change_id, -1):  # no disclosure after this bypass
             count += 1
@@ -589,7 +568,38 @@ def _armed_decisions(workspace_root: Path) -> int:
 
 
 def build_value_report(
-    events_file: Path,
+    events_file: Path | Sequence[Path],
+    *,
+    since: str | None,
+    until: str | None,
+    workspace_root: Path,
+) -> ValueReport:
+    """The report over event log files (read in full)."""
+    return _build(_read_all_events(events_file), [], since=since, until=until,
+                  workspace_root=workspace_root)
+
+
+def build_value_report_from_summaries(
+    summaries: Mapping[str, object],
+    *,
+    since: str | None,
+    until: str | None,
+    workspace_root: Path,
+) -> ValueReport:
+    """The report over the per-Change report summaries kept in each Change's
+    derived summary.json (core.report_facts); no Change log is read (plan C1.2)."""
+    events: list[Event] = []
+    other: list[tuple[str, str]] = []
+    for change_id in sorted(summaries):
+        rebuilt, timestamps = summary_events(change_id, summaries[change_id])
+        events.extend(rebuilt)
+        other.extend(timestamps)
+    return _build(events, other, since=since, until=until, workspace_root=workspace_root)
+
+
+def _build(
+    all_events: list[Event],
+    other_timestamps: list[tuple[str, str]],
     *,
     since: str | None,
     until: str | None,
@@ -601,8 +611,9 @@ def build_value_report(
         # Date-only upper bound is inclusive of the whole day (the CLI/docs promise
         # events "on/before this ISO date"); extend midnight to end-of-day (CODX-008).
         hi = hi.replace(hour=23, minute=59, second=59, microsecond=999999)
-    all_events = _read_all_events(events_file)          # full stream (causality)
     windowed = [e for e in all_events if _in_window(e, lo, hi)]
+    touched = {e.change_id for e in windowed} | {
+        change_id for change_id, ts in other_timestamps if _ts_in_window(ts, lo, hi)}
     block_records = read_blocks(gate_blocks_path(workspace_root))
     findings_resolved, findings_wontfix, findings_open_undisposed = _finding_counts(
         windowed, all_events
@@ -616,7 +627,7 @@ def build_value_report(
     return ValueReport(
         since=since,
         until=until,
-        changes_touched=len({e.change_id for e in windowed}),
+        changes_touched=len(touched),
         findings_resolved=findings_resolved,
         findings_open_undisposed=findings_open_undisposed,
         undisclosed_bypasses=_undisclosed_bypasses(windowed, all_events),

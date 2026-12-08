@@ -16,6 +16,7 @@ from typing import ClassVar
 import pytest
 
 from keepsail.core.events import Actor, Event
+from keepsail.core.paths import change_events_path
 from keepsail.core.writer import EventWriter
 from keepsail.sensors import (
     Activity,
@@ -51,7 +52,7 @@ def _setup_harness(tmp_path: Path) -> tuple[EventWriter, WorkspaceContext, Path]
     """Create `.harness/` so refresh_state_after_emit can write state.yaml."""
     harness = tmp_path / ".harness"
     harness.mkdir()
-    events_file = harness / "events.jsonl"
+    events_file = change_events_path(tmp_path, "c1")
     writer = EventWriter(events_file)
     ctx = WorkspaceContext(workspace_root=tmp_path)
     return writer, ctx, events_file
@@ -388,7 +389,7 @@ def test_dispatcher_handles_emit_precondition_error_gracefully(
         d.on_event_emit(_mk_event(etype="plan_ready", change_id="c1"))
 
     lines = _read_events(events_file)
-    # The rejected event must NOT appear in events.jsonl.
+    # The rejected event must NOT appear in the Change's events.jsonl.
     assert not any('"type":"merged"' in line for line in lines)
     # A WARNING about the rejected emit should have been logged.
     assert any(

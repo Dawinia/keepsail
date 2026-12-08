@@ -58,10 +58,10 @@ from keepsail.core.events import (
 from keepsail.core.identity import resolve_identity
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
+    change_events_path,
     find_harness_root,
 )
-from keepsail.core.post_emit import refresh_state_after_emit
+from keepsail.core.post_emit import load_change_index, refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.slug import SlugError, validate_slug
 from keepsail.core.state import STATES, ChangeState
@@ -88,9 +88,9 @@ def recover_completion(ctx: click.Context, slug: str) -> None:
     try:
         validate_slug(slug)
         root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
-        recovered = EventWriter(events_path(root)).recover_completion(change=slug)
+        recovered = EventWriter(change_events_path(root, slug)).recover_completion(change=slug)
         if recovered:
-            refresh_state_after_emit(root)
+            refresh_state_after_emit(root, slug)
         data = {"change_id": slug, "recovered": recovered}
         if ctx.obj.get("json"):
             click.echo(json_envelope(command="change recover-completion", status="pass",
@@ -99,54 +99,6 @@ def recover_completion(ctx: click.Context, slug: str) -> None:
             click.echo(f"completion recovery {'finished' if recovered else 'not needed'}: {slug}")
     except (ValueError, OSError, HarnessNotInitialized) as exc:
         click.echo(format_error(subcommand="change recover-completion", message=str(exc)), err=True)
-        raise SystemExit(EXIT_VALIDATION) from exc
-
-
-@change_group.command("recover")
-@click.argument("slug")
-@click.option("--source-commit", required=True,
-              help="Actual merged Git object retaining attestation.")
-@click.option("--pr", required=True, type=click.IntRange(min=1))
-@click.option("--apply", is_flag=True, help="Append after successful dry-run and revision check.")
-@click.option("--expected-revision", default=None, help="Exact dry-run physical ledger SHA256.")
-@click.pass_context
-def recover(ctx: click.Context, slug: str, source_commit: str, pr: int,
-            apply: bool, expected_revision: str | None) -> None:
-    """Recover retained evidence of an already verified historical merge."""
-    import subprocess
-
-    from keepsail.core.recovery import prepare_recovery, recovery_event
-    from keepsail.core.scope_match import GitScopeError, resolve_commit
-
-    try:
-        validate_slug(slug)
-        root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
-        source_commit = resolve_commit(root, source_commit)
-        pending = events_path(root).with_name(".events.recovery-pending.json").exists()
-        if apply and not expected_revision:
-            raise ValueError("--apply requires the dry-run --expected-revision")
-        if pending:
-            if not apply:
-                raise ValueError("pending append; resume with the original --apply revision")
-            EventWriter(events_path(root)).recover(
-                None, expected_revision=str(expected_revision), change=slug,
-                source_commit=source_commit, pr=pr)
-            data = {"change_id": slug, "merge_commit_sha": source_commit, "resumed": True}
-        else:
-            data = prepare_recovery(root, slug, source_commit, pr)
-            if apply and not data["idempotent_replay"]:
-                EventWriter(events_path(root)).recover(
-                    recovery_event(data), expected_revision=str(expected_revision),
-                    change=slug, source_commit=source_commit, pr=pr)
-            data.pop("event", None)
-        if apply:
-            refresh_state_after_emit(root)
-        data["applied"] = apply
-        click.echo(json_envelope(command="change recover", status="pass", exit_code=0, data=data)
-                   if ctx.obj.get("json") else str(data))
-    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError,
-            HarnessNotInitialized, GitScopeError) as exc:
-        click.echo(format_error(subcommand="change recover", message=str(exc)), err=True)
         raise SystemExit(EXIT_VALIDATION) from exc
 
 
@@ -206,7 +158,7 @@ def start(
         payload={"description": description or slug},
     )
     try:
-        EventWriter(events_path(root)).emit(ev)
+        EventWriter(change_events_path(root, ev.change_id)).emit(ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(subcommand="change start", message=str(e)),
@@ -215,7 +167,7 @@ def start(
         sys.exit(EXIT_VALIDATION)
     # B-3 wiring (Task 1.9): keep state.yaml current after every emit so
     # downstream gate decisions don't read a lagged cache.
-    refresh_state_after_emit(root)
+    refresh_state_after_emit(root, slug)
     click.echo(f"started change {slug}")
     sys.exit(EXIT_OK)
 
@@ -259,7 +211,7 @@ def abandon(ctx: click.Context, slug: str, reason: str) -> None:
         payload={"reason": reason},
     )
     try:
-        EventWriter(events_path(root)).emit(ev)
+        EventWriter(change_events_path(root, ev.change_id)).emit(ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(subcommand="change abandon", message=str(e)),
@@ -267,7 +219,7 @@ def abandon(ctx: click.Context, slug: str, reason: str) -> None:
         )
         sys.exit(EXIT_VALIDATION)
     # B-3 wiring (Task 1.9): same rationale as `change start`.
-    refresh_state_after_emit(root)
+    refresh_state_after_emit(root, slug)
     click.echo(f"abandoned {slug}")
     sys.exit(EXIT_OK)
 
@@ -318,7 +270,7 @@ def list_cmd(
         sys.exit(EXIT_NO_CONFIG)
     # v0.1: always recompute from events.jsonl for read-after-write consistency.
     # Phase 8 daemon hot path should consume state.yaml instead (O(1) vs O(N)).
-    derived = derive_state(events_path(root))
+    derived = load_change_index(root)
     rows = []
     for _cid, cs in derived.items():
         if state_filter and cs.current_state != state_filter:
@@ -445,7 +397,8 @@ def _render_resume_markdown(cs: ChangeState, recent: list[Event]) -> str:
     return "\n".join(lines)
 
 
-def _resume_inputs(root: Path) -> tuple[Any, dict[str, ChangeState], Exception | None]:
+def _resume_inputs(root: Path, slug: str
+                   ) -> tuple[Any, dict[str, ChangeState], Exception | None]:
     """One read and one expansion serve the state, the knowledge report and the tail.
 
     ``knowledge.read_inputs`` replays the ledger and derives state from the same
@@ -455,9 +408,9 @@ def _resume_inputs(root: Path) -> tuple[Any, dict[str, ChangeState], Exception |
     from keepsail.core.knowledge import KnowledgeError, read_inputs
 
     try:
-        inputs = read_inputs(root)
+        inputs = read_inputs(root, slug)
     except (KnowledgeError, OSError, UnicodeError) as exc:
-        return None, derive_state(events_path(root)), exc
+        return None, derive_state(change_events_path(root, slug)), exc
     return inputs, inputs.states, None
 
 
@@ -483,7 +436,7 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
             click.echo(format_error(subcommand="change resume", message=str(exc)), err=True)
         sys.exit(code)
     recent = _tail_events_for_change(
-        events_path(root), slug, limit=_RESUME_RECENT_EVENT_LIMIT,
+        change_events_path(root, slug), slug, limit=_RESUME_RECENT_EVENT_LIMIT,
         lines=inputs.effective_lines if inputs is not None else None,
     )
     if ctx.obj.get("json"):
@@ -627,7 +580,7 @@ def resume(ctx: click.Context, slug: str | None) -> None:
             # still bind any work this session starts; otherwise nothing to inject.
             _emit_global_knowledge(ctx, root)
             sys.exit(EXIT_OK)
-        inputs, derived, failure = _resume_inputs(root)
+        inputs, derived, failure = _resume_inputs(root, active)
         cs = derived.get(active)
         if cs is None:
             # state.yaml named an active change that derived state no longer
@@ -637,7 +590,7 @@ def resume(ctx: click.Context, slug: str | None) -> None:
         _emit_resume(ctx, root, active, cs, inputs, failure)
         sys.exit(EXIT_OK)
 
-    inputs, derived, failure = _resume_inputs(root)
+    inputs, derived, failure = _resume_inputs(root, slug)
     if slug not in derived:
         # Wording aligned with `status <unknown>` (more precise — "unknown
         # change slug" vs "unknown change") so the two identifier-query

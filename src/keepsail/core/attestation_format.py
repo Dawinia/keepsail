@@ -1,8 +1,10 @@
-"""A derived v2 lifecycle snapshot, with explicit current-subject references.
+"""The derived lifecycle snapshot carried by an ``attestation/v4`` record.
 
 Native history is not rewritten. The exported rows use new deterministic IDs
 and retain their source event identities/digests; they do not claim original
-event bytes. Historical obligations are reduced only by reviewed continuation.
+event bytes. The merge gate replays the expanded rows through the unchanged
+reducer and transition table. Required-check conclusions are carried by the
+attestation envelope itself, not by a lifecycle row.
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ from keepsail.core.approval import (
 )
 from keepsail.core.events import Event, parse_event_line, serialize_event
 
-SCHEMA = "attestation/v2"
+SCHEMA = "lifecycle-snapshot/v4"
 TRACE_SCHEMA = "knowledge-trace/v1"
 REPRESENTATION = "derived-not-original-event-bytes"
 
@@ -71,14 +73,15 @@ def _validate_historical_review_failures(
 
 
 def knowledge_trace(records_commit: str) -> dict[str, str]:
-    """The knowledge part of a v2/v3 snapshot: records are read from Git at this
-    commit; the Change's own knowledge events are lifecycle rows."""
+    """The knowledge part of a snapshot: records are read from Git at this commit;
+    the Change's own knowledge events are lifecycle rows."""
     body = {"schema_version": TRACE_SCHEMA, "records_commit": records_commit}
     return {**body, "digest": digest_record(body)}
 
 
-def make_attestation(change: str, inputs: Any, checkpoint: dict[str, Any],
-                     lineage: list[dict[str, Any]], *, for_v3: bool = False) -> dict[str, Any]:
+def make_snapshot(change: str, inputs: Any, checkpoint: dict[str, Any],
+                  lineage: list[dict[str, Any]]) -> dict[str, Any]:
+    """Derive the compact lifecycle of one Change and check that it restores its authority."""
     state = inputs.states[change]
     approval = validate_approval(state.effective_approval, change_id=change)
     _require(not has_unresolved_candidate(state), "cannot compact an unresolved plan revision")
@@ -104,17 +107,14 @@ def make_attestation(change: str, inputs: Any, checkpoint: dict[str, Any],
         })
 
     def add_evidence_history(target: dict[str, Any], source: Event) -> None:
-        candidates = [source]
-        if for_v3:
-            candidates = [event for event in originals[:originals.index(source) + 1]
-                          if event.type == "review_evidence_imported"
-                          and isinstance(event.payload.get("evidence"), dict)
-                          and event.payload["evidence"].get("subject_id") == target["subject_id"]]
+        candidates = [event for event in originals[:originals.index(source) + 1]
+                      if event.type == "review_evidence_imported"
+                      and isinstance(event.payload.get("evidence"), dict)
+                      and event.payload["evidence"].get("subject_id") == target["subject_id"]]
         for event in candidates:
             retained = event.payload["evidence"]
-            if for_v3:
-                _require(event.payload.get("evidence_digest") == evidence_digest(retained),
-                         "retained review evidence digest does not match")
+            _require(event.payload.get("evidence_digest") == evidence_digest(retained),
+                     "retained review evidence digest does not match")
             add("review_evidence_imported", {"evidence": retained,
                                             "evidence_digest": evidence_digest(retained),
                                             "subject_id": retained["subject_id"]}, event)
@@ -144,16 +144,6 @@ def make_attestation(change: str, inputs: Any, checkpoint: dict[str, Any],
                 "assessment": event.payload["assessment"],
                 "coverage": state.coverage_manifest if i == len(assessments) - 1 else [],
             }, event)
-    verification = state.current_verification
-    if verification is not None:
-        _require(code is not None, "verification without a current code subject")
-        kind = ("verification_passed" if verification["outcome"] == "passed"
-                else "verification_failed")
-        value = deepcopy(verification)
-        value.pop("code_subject", None)
-        value["code_subject_ref"] = "current"
-        add(kind, {"verification": value}, last(kind, lambda e: e.payload.get("verification", {})
-                                               .get("subject_id") == code["subject_id"]))
     if code is not None and state.current_state in {
         "AWAITING_CODE_REVIEW", "CODE_REVIEW_REJECTED", "READY_TO_MERGE", "ARCHIVED",
     }:
@@ -167,7 +157,6 @@ def make_attestation(change: str, inputs: Any, checkpoint: dict[str, Any],
                 and e.payload.get("subject_id") == code["subject_id"])
         )), None)
         if review is not None and review.type == "code_review_not_required":
-            _require(for_v3, "no-review completion requires a v3 attestation")
             add(review.type, review.payload, review)
         elif review is not None:
             conclusion = evidence[review.payload["evidence_id"]]
@@ -197,7 +186,7 @@ def make_attestation(change: str, inputs: Any, checkpoint: dict[str, Any],
             {"source_event_id": e.event_id, "type": e.type,
              "source_event_digest": digest_record(json.loads(serialize_event(e))),
              **({"source_event": json.loads(serialize_event(e))}
-                if for_v3 and e.type == "code_review_failed" else {})}
+                if e.type == "code_review_failed" else {})}
             for e in originals if e.type not in {"knowledge_checkpointed"}
             and not e.type.startswith("knowledge_")
         ],
@@ -205,14 +194,14 @@ def make_attestation(change: str, inputs: Any, checkpoint: dict[str, Any],
     result = {**record, "digest": digest_record(record)}
     # Round-trip validation includes the unchanged transition table and subject
     # predicates, before a writer can publish the derived artifact.
-    expanded = expand_attestation(result, for_v3=for_v3)
+    expanded = expand_snapshot(result)
     from keepsail.core.reducer import derive_state_from_lines
     restored = derive_state_from_lines(expanded, _effective=True)[change]
     _require(restored.current_state == state.current_state
              and restored.effective_approval == approval
              and restored.current_code_subject == code
              and restored.coverage_manifest == state.coverage_manifest,
-             "compact lifecycle does not restore current authority and coverage")
+             "lifecycle snapshot does not restore current authority and coverage")
     return result
 
 
@@ -221,47 +210,44 @@ def inactive_knowledge_checkpoint() -> dict[str, str]:
     return {**body, "digest": digest_record(body)}
 
 
-def expand_attestation(raw: object, *, for_v3: bool = False) -> list[str]:
+def expand_snapshot(raw: object) -> list[str]:
     """Reject malformed external records through the domain validation boundary."""
     if not isinstance(raw, dict):
-        raise ApprovalError("compact attestation must be an object")
+        raise ApprovalError("lifecycle snapshot must be an object")
     try:
-        return _expand_attestation(raw, for_v3=for_v3)
+        return _expand_snapshot(raw)
     except ApprovalError:
         raise
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
-        raise ApprovalError("invalid compact attestation structure") from exc
+        raise ApprovalError("invalid lifecycle snapshot structure") from exc
 
 
-def _expand_attestation(raw: dict[str, Any], *, for_v3: bool = False) -> list[str]:
+def _expand_snapshot(raw: dict[str, Any]) -> list[str]:
     _require(set(raw) == {"schema_version", "representation", "change_id", "approval",
                           "code_subject",
                           "authorization_lineage", "lifecycle", "knowledge_checkpoint",
                           "expected_state", "historical_lifecycle_index", "digest"}
              and raw["schema_version"] == SCHEMA and raw["representation"] == REPRESENTATION,
-             "invalid compact attestation format")
+             "invalid lifecycle snapshot format")
     _require(raw["digest"] == digest_record({k: v for k, v in raw.items() if k != "digest"}),
-             "compact attestation digest mismatch")
+             "lifecycle snapshot digest mismatch")
     _require(isinstance(raw["change_id"], str) and raw["change_id"]
-             and isinstance(raw["expected_state"], str), "invalid compact attestation identity")
+             and isinstance(raw["expected_state"], str), "invalid lifecycle snapshot identity")
     _require(isinstance(raw["lifecycle"], list) and raw["lifecycle"],
-             "compact attestation needs a non-empty lifecycle")
-    _require(isinstance(raw["knowledge_checkpoint"], dict)
-             and isinstance(raw["knowledge_checkpoint"].get("digest"), str),
-             "invalid compact knowledge checkpoint")
-    inactive_knowledge = raw["knowledge_checkpoint"] == inactive_knowledge_checkpoint()
-    trace = raw["knowledge_checkpoint"].get("schema_version") == TRACE_SCHEMA
-    if trace:
-        _require(set(raw["knowledge_checkpoint"]) == {"schema_version", "records_commit", "digest"}
-                 and raw["knowledge_checkpoint"] == knowledge_trace(
-                     raw["knowledge_checkpoint"]["records_commit"]),
-                 "invalid knowledge trace reference")
-    _require(for_v3 or not inactive_knowledge,
-             "inactive knowledge sentinel is only permitted inside v3")
+             "lifecycle snapshot needs a non-empty lifecycle")
+    checkpoint = raw["knowledge_checkpoint"]
+    _require(isinstance(checkpoint, dict) and (
+        checkpoint == inactive_knowledge_checkpoint()
+        or (checkpoint.get("schema_version") == TRACE_SCHEMA
+            and set(checkpoint) == {"schema_version", "records_commit", "digest"}
+            and isinstance(checkpoint["records_commit"], str)
+            and checkpoint == knowledge_trace(checkpoint["records_commit"]))),
+        "invalid knowledge trace reference (only knowledge-trace/v1 or the inactive "
+        "sentinel is carried)")
     index_keys = {"source_event_id", "type", "source_event_digest"}
     _require(isinstance(raw["historical_lifecycle_index"], list)
              and all(isinstance(row, dict)
-                 and (set(row) == index_keys or (for_v3 and row.get("type") == "code_review_failed"
+                 and (set(row) == index_keys or (row.get("type") == "code_review_failed"
                                                 and set(row) == index_keys | {"source_event"}))
                  and all(isinstance(row[key], str) and row[key] for key in index_keys)
                  for row in raw["historical_lifecycle_index"]),
@@ -270,13 +256,12 @@ def _expand_attestation(raw: dict[str, Any], *, for_v3: bool = False) -> list[st
     validate_retained_lineage(approval, raw["authorization_lineage"])
     code = validate_code_subject(raw["code_subject"], change_id=raw["change_id"]) if (
         raw["code_subject"] is not None) else None
-    if for_v3:
-        _validate_evidence_chain(raw["lifecycle"], raw["change_id"])
-        if code is not None and any(isinstance(row, dict)
-                and row.get("type") == "code_review_not_required" for row in raw["lifecycle"]):
-            _validate_historical_review_failures(
-                raw["historical_lifecycle_index"], raw["change_id"], code["subject_id"]
-            )
+    _validate_evidence_chain(raw["lifecycle"], raw["change_id"])
+    if code is not None and any(isinstance(row, dict)
+            and row.get("type") == "code_review_not_required" for row in raw["lifecycle"]):
+        _validate_historical_review_failures(
+            raw["historical_lifecycle_index"], raw["change_id"], code["subject_id"]
+        )
     result = []
     for index, row in enumerate(raw["lifecycle"]):
         _require(isinstance(row, dict) and set(row) == {
@@ -285,13 +270,9 @@ def _expand_attestation(raw: dict[str, Any], *, for_v3: bool = False) -> list[st
                               "source_event_id",
                               "source_event_digest"}, "invalid derived lifecycle row")
         _require(isinstance(row["payload"], dict), "invalid derived lifecycle payload")
-        _require(for_v3 or row["type"] != "code_review_not_required",
-                 "no-review completion requires a v3 attestation")
         payload = deepcopy(row["payload"])
         targets = [(payload, "plan_subject", approval["subject"]),
                    (payload, "approval", approval), (payload, "code_subject", code)]
-        if isinstance(payload.get("verification"), dict):
-            targets.append((payload["verification"], "code_subject", code))
         for target, key, value in targets:
             ref = key + "_ref"
             if ref in target:
@@ -309,20 +290,9 @@ def _expand_attestation(raw: dict[str, Any], *, for_v3: bool = False) -> list[st
             "payload": payload,
         }
         result.append(serialize_event(parse_event_line(json.dumps(record))))
-    if not inactive_knowledge and not trace:
-        # A retired knowledge-checkpoint representation: expanded only so that the
-        # current verifier can name and refuse it in a new attestation.
-        from keepsail.core.events import Actor
-        result.append(serialize_event(Event(
-            event_id="derived-checkpoint-" + raw["knowledge_checkpoint"]["digest"],
-            type="knowledge_checkpointed", change_id=raw["change_id"],
-            timestamp=raw["lifecycle"][-1]["timestamp"],
-            actor=Actor("agent", "attestation-export/v2"),
-            framework="plain", payload=raw["knowledge_checkpoint"],
-        )))
     from keepsail.core.reducer import derive_state_from_lines
     restored = derive_state_from_lines(result, _effective=True).get(raw["change_id"])
     _require(restored is not None and restored.current_state == raw["expected_state"]
              and restored.effective_approval == approval and restored.current_code_subject == code,
-             "compact attestation expected state or current subject mismatch")
+             "lifecycle snapshot expected state or current subject mismatch")
     return result

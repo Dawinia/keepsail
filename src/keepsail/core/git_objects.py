@@ -3,13 +3,14 @@
 Within one CLI operation (``git_fact_scope``) immutable Git facts are reused:
 object-id keyed tree listings and blob bytes, a commit's ``.harness/`` listing,
 full-OID ``resolve_commit`` and OID ``is_ancestor``/``merge_base`` results.
-Mutable refs (``HEAD``, branch names, ``for-each-ref``) are never cached,
+Mutable refs (``HEAD``, branch names) are never cached (the trusted base refs
+are resolved once per operation and pinned: ``approval._contract_base_candidates``),
 failed Git calls are never cached, and structural checks (regular file, UTF-8)
 are redone on every read.  Outside a scope nothing is cached.
 
-Assumption (docs/limitations.md): no ``fetch --unshallow``, replace or graft
-rewrites the repository during one operation.  The existing code already
-queried Git several times per operation under the same assumption.
+Nothing is cached for a repository whose object interpretation is not fixed
+(replace refs, grafts, a shallow boundary: ``git_facts.object_interpretation_stable``).
+Assumption (docs/limitations.md): none of these change during one operation.
 """
 
 from __future__ import annotations
@@ -28,7 +29,8 @@ from keepsail.core.git_facts import (
     root_key,
 )
 
-__all__ = ["git_fact_scope", "optional_regular_blob_bytes", "optional_regular_blob_text",
+__all__ = ["git_fact_scope", "optional_blob_id", "optional_regular_blob_bytes",
+           "optional_regular_blob_text",
            "regular_blob_bytes", "regular_blob_text", "regular_blob_texts"]
 _HARNESS = ".harness/"
 
@@ -96,12 +98,12 @@ def _ls_tree(root: Path, commit: str, path: str) -> bytes:
     cacheable = is_object_id(commit) and active_cache() is not None
     if cacheable and path.startswith(_HARNESS) and "/" not in path[len(_HARNESS):]:
         listing = memoized(("harness-tree", root_key(root), commit),
-                           lambda: run(_HARNESS), cacheable=True)
+                           lambda: run(_HARNESS), cacheable=True, root=root)
         encoded = path.encode("utf-8")
         return b"".join(entry + b"\0" for entry in listing.split(b"\0")
                         if entry and entry.split(b"\t", 1)[-1] == encoded)
     return memoized(("ls-tree", root_key(root), commit, path), lambda: run(path),
-                    cacheable=cacheable)
+                    cacheable=cacheable, root=root)
 
 
 def _blob(root: Path, oid: str) -> bytes:
@@ -116,7 +118,7 @@ def _blob(root: Path, oid: str) -> bytes:
             raise ApprovalError(f"committed object is not a blob: {oid}")
         return data
 
-    return memoized(("blob", root_key(root), oid), read, cacheable=True)
+    return memoized(("blob", root_key(root), oid), read, cacheable=True, root=root)
 
 
 def optional_regular_blob_bytes(root: Path, commit: str, path: str) -> bytes | None:
@@ -137,6 +139,26 @@ def optional_regular_blob_bytes(root: Path, commit: str, path: str) -> bytes | N
         if isinstance(exc, ApprovalError):
             raise
         raise ApprovalError(f"cannot read committed policy input {path}: {exc}") from exc
+
+
+def optional_blob_id(root: Path, commit: str, path: str) -> str | None:
+    """The blob id of a regular file at ``commit``, or ``None`` when the path is absent."""
+    try:
+        stdout = _ls_tree(root, commit, path)
+        if not stdout:
+            return None
+        entries = stdout.split(b"\0")
+        header, name = entries[0].split(b"\t", 1)
+        fields = header.split()
+        if (len(entries) != 2 or entries[1] != b"" or name != path.encode("utf-8")
+                or len(fields) != 3 or fields[0] not in {b"100644", b"100755"}
+                or fields[1] != b"blob"):
+            raise ApprovalError(f"committed file is not a regular blob: {path}")
+        return fields[2].decode("ascii")
+    except (OSError, subprocess.CalledProcessError, UnicodeError, ValueError) as exc:
+        if isinstance(exc, ApprovalError):
+            raise
+        raise ApprovalError(f"cannot read committed file {path}: {exc}") from exc
 
 
 def optional_regular_blob_text(root: Path, commit: str, path: str) -> str | None:

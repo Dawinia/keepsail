@@ -20,6 +20,19 @@ class DiffEntry:
     paths: tuple[str, ...]
 
 
+def canonical_path(raw: str) -> str:
+    """Normalize to POSIX form: forward slashes, no leading './', collapsed
+    intra-path '.'/'..' segments (via ``posixpath.normpath``).
+
+    Applied to BOTH git-diff output and stored ``scope.files`` so set membership
+    is spelling-independent (``./src/x`` == ``src/x``). A leading ``..`` or an
+    absolute path is preserved as-is; a non-canonical scope entry that fails to
+    match simply fails closed (uncovered).
+    """
+    p = posixpath.normpath(raw.replace("\\", "/").strip())
+    return "" if p == "." else p
+
+
 def parse_name_status_z(raw: str) -> list[DiffEntry]:
     """Parse Git's NUL protocol without trimming or unquoting path bytes."""
     if not raw:

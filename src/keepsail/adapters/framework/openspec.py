@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -16,7 +16,7 @@ from keepsail.core.events import (
     effective_event_lines,
     parse_event_line,
 )
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path
 from keepsail.core.ulid import new_event_id
 
 # Adapter-emitted events carry a synthetic actor (verified against the CLI emit
@@ -76,7 +76,7 @@ def _description_from_proposal(proposal: Path, fallback: str) -> str:
     return fallback
 
 
-def scan_changes(workspace: Path, seen: set[tuple[str, str]]) -> list[Event]:
+def scan_changes(workspace: Path, seen: Container[tuple[str, str]]) -> list[Event]:
     """Pure parse-and-emit core: scan openspec changes, return unseen events.
 
     `seen` is the set of already-emitted `(change_id, type)` pairs (computed by
@@ -148,25 +148,43 @@ def scan_changes(workspace: Path, seen: set[tuple[str, str]]) -> list[Event]:
     return events
 
 
-def _seen_from_events(workspace: Path) -> set[tuple[str, str]]:
-    """Read `(change_id, type)` pairs already in the workspace's events.jsonl.
+class _SeenInChangeLogs:
+    """`(change_id, type) in seen`, reading only the asked Change's own log (once)."""
 
-    Absent file -> empty set. Malformed lines are skipped (reducer warn+skip
+    def __init__(self, workspace: Path) -> None:
+        self._workspace = workspace
+        self._types: dict[str, set[str]] = {}
+
+    def __contains__(self, item: object) -> bool:
+        if not (isinstance(item, tuple) and len(item) == 2):
+            return False
+        change_id, event_type = item
+        if change_id not in self._types:
+            types: set[str] = set()
+            try:
+                path = change_events_path(self._workspace, str(change_id))
+            except ValueError:
+                path = None
+            if path is not None and path.exists():
+                for line in effective_event_lines(
+                        path.read_bytes().decode("utf-8").splitlines(keepends=True)):
+                    if not line.strip():
+                        continue
+                    try:
+                        types.add(parse_event_line(line).type)
+                    except EventSchemaError:
+                        continue
+            self._types[str(change_id)] = types
+        return event_type in self._types[str(change_id)]
+
+
+def _seen_from_events(workspace: Path) -> _SeenInChangeLogs:
+    """Already-emitted `(change_id, type)` pairs, looked up per Change on demand.
+
+    Absent log -> nothing seen. Malformed lines are skipped (reducer warn+skip
     policy, lifecycle §3.8.1): a corrupt line must not crash the read-only scan.
     """
-    path = events_path(workspace)
-    if not path.exists():
-        return set()
-    seen: set[tuple[str, str]] = set()
-    for line in effective_event_lines(path.read_bytes().decode("utf-8").splitlines(keepends=True)):
-        if not line.strip():
-            continue
-        try:
-            ev = parse_event_line(line)
-        except EventSchemaError:
-            continue
-        seen.add((ev.change_id, ev.type))
-    return seen
+    return _SeenInChangeLogs(workspace)
 
 
 class OpenSpecAdapter(FrameworkAdapter):

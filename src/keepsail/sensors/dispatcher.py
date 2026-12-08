@@ -257,7 +257,7 @@ class SensorDispatcher:
         sensor: Sensor,
         trigger: Event | Activity,
     ) -> None:
-        emitted_any = False
+        emitted: list[str] = []
         for ev in result.emit_events:
             stamped = Event(
                 event_id=ev.event_id or new_event_id(),
@@ -274,7 +274,8 @@ class SensorDispatcher:
             )
             try:
                 self.writer.emit(stamped)
-                emitted_any = True
+                if stamped.change_id not in emitted:
+                    emitted.append(stamped.change_id)
             except EmitPreconditionError as err:
                 # Reject the sensor's bad emit but keep the dispatcher
                 # alive — one misbehaving sensor must not poison the batch.
@@ -283,12 +284,12 @@ class SensorDispatcher:
                     stamped.type,
                     err,
                 )
-        if emitted_any:
+        for change_id in emitted:
             # B-3 wiring: refresh state.yaml after sensor-emitted events.
             # Caller must serialize on_event_emit / on_activity calls (v0.1
             # daemon is single-threaded; v0.2 multi-daemon requires an
             # external mutex on state.yaml).
-            refresh_state_after_emit(self.context.workspace_root)
+            refresh_state_after_emit(self.context.workspace_root, change_id)
 
     def _emit_lifecycle(
         self,

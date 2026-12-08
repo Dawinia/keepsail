@@ -1,13 +1,26 @@
-"""Operation-scoped reuse of immutable Git facts (no keepsail imports: low layer).
+"""Operation-scoped reuse of Git facts (no keepsail imports: low layer).
 
-A ``git_fact_scope`` covers one CLI operation.  Facts are cached only under a
-scope, only when keyed by full object ids, and only after a successful Git
-call; the scope's end discards them and closes scoped resources (the
+A ``git_fact_scope`` covers one CLI or hook operation.  Facts are cached only
+under a scope, only when keyed by full object ids, and only after a successful
+Git call; the scope's end discards them and closes scoped resources (the
 persistent ``git cat-file --batch`` reader).
+
+Pins: a value the operation must see exactly once (the trusted base refs) is
+pinned for the whole scope with ``GitFactCache.pinned``.  Pins are kept apart
+from the LRU so they are never evicted; a pin is not an immutable fact, so a
+ref that moves during the operation is seen by the next operation.
+
+Object interpretation: an object id names fixed content only while Git does
+not replace objects.  The first cached lookup for a repository in a scope
+checks for replace refs, grafts, a shallow boundary and replace-ref
+environment overrides; when any is present nothing is cached for that
+repository in this scope.  Changing them *during* one operation is outside the
+guarantee (docs/limitations.md).
 """
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 from collections import OrderedDict
@@ -46,6 +59,8 @@ class GitFactCache:
         self._entries: OrderedDict[tuple[Any, ...], tuple[object, int]] = OrderedDict()
         self._bytes = 0
         self._resource: tuple[str, _Closable] | None = None
+        self._stable: dict[str, bool] = {}
+        self._pins: dict[tuple[Any, ...], object] = {}
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -75,6 +90,29 @@ class GitFactCache:
             while len(self._entries) > self.max_entries or self._bytes > self.max_bytes:
                 _, (_, evicted) = self._entries.popitem(last=False)
                 self._bytes -= evicted
+
+    def stable(self, root: Path) -> bool:
+        """Whether object ids have a fixed meaning in ``root`` (checked once per scope)."""
+        key = root_key(root)
+        with self._lock:
+            known = self._stable.get(key)
+        if known is None:
+            known = object_interpretation_stable(root)
+            with self._lock:
+                self._stable[key] = known
+        return known
+
+    def pinned(self, key: tuple[Any, ...], compute: Callable[[], _T]) -> _T:
+        """The value first computed for ``key`` in this scope (never evicted).
+
+        A failed computation is not pinned, so the next call asks again.
+        """
+        with self._lock:
+            if key in self._pins:
+                return cast(_T, self._pins[key])
+        value = compute()
+        with self._lock:
+            return cast(_T, self._pins.setdefault(key, value))
 
     def resource(self, key: str, factory: Callable[[], _T]) -> _T | None:
         """At most one scoped resource (the batch reader), for the first key requested."""
@@ -114,10 +152,11 @@ def active_cache() -> GitFactCache | None:
     return _scope.get()
 
 
-def memoized(key: tuple[Any, ...], compute: Callable[[], _T], *, cacheable: bool) -> _T:
+def memoized(key: tuple[Any, ...], compute: Callable[[], _T], *, cacheable: bool,
+             root: Path) -> _T:
     """Return a cached fact, or compute it and cache it only if the call succeeds."""
     cache = _scope.get()
-    if cache is None or not cacheable:
+    if cache is None or not cacheable or not cache.stable(root):
         return compute()
     hit = cache.get(key)
     if hit is not _MISSING:
@@ -125,3 +164,71 @@ def memoized(key: tuple[Any, ...], compute: Callable[[], _T], *, cacheable: bool
     value = compute()
     cache.put(key, value)
     return value
+
+
+# --- Repository layout ---------------------------------------------------------
+
+_GIT_DIR_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+_INTERPRETATION_ENV = ("GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE")
+
+
+def git_common_dir(root: Path) -> Path | None:
+    """The common Git directory of a standard layout at ``root``, or None if unsure.
+
+    Only the plain layouts are recognized without running Git: ``root/.git`` as a
+    directory, or a ``gitdir:`` file (linked worktree) whose directory may name a
+    ``commondir``.  Environment overrides and anything else return None, and
+    callers then do not cache.
+    """
+    if any(os.environ.get(name) for name in _GIT_DIR_ENV):
+        return None
+    dot = root / ".git"
+    try:
+        if dot.is_dir():
+            git_dir = dot
+        elif dot.is_file():
+            text = dot.read_text(encoding="utf-8").strip()
+            if not text.startswith("gitdir:"):
+                return None
+            target = Path(text[len("gitdir:"):].strip())
+            git_dir = target if target.is_absolute() else (root / target)
+        else:
+            return None
+        common_file = git_dir / "commondir"
+        if common_file.is_file():
+            target = Path(common_file.read_text(encoding="utf-8").strip())
+            common = target if target.is_absolute() else (git_dir / target)
+        else:
+            common = git_dir
+        common = common.resolve()
+        if not (common / "objects").is_dir() or not (common / "refs").is_dir():
+            return None
+        return common
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def object_interpretation_stable(root: Path) -> bool:
+    """True when nothing can make one object id mean different content or history.
+
+    False (do not cache) when the layout is not recognized, or when replace refs,
+    grafts, a shallow boundary or the matching environment overrides exist.
+    """
+    if any(os.environ.get(name) for name in _INTERPRETATION_ENV):
+        return False
+    common = git_common_dir(root)
+    if common is None:
+        return False
+    try:
+        if (common / "info" / "grafts").exists() or (common / "shallow").exists():
+            return False
+        replace = common / "refs" / "replace"
+        if replace.exists() and any(p.is_file() for p in replace.rglob("*")):
+            return False
+        packed = common / "packed-refs"
+        if packed.exists() and b" refs/replace/" in packed.read_bytes():
+            return False
+    except OSError:
+        return False
+    return True

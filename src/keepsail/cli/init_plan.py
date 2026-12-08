@@ -324,7 +324,8 @@ def inspect_workspace(
     harness = root / ".harness"
     if not harness.exists():
         harness_state = HarnessState.ABSENT
-    elif harness.is_dir() and (harness / "events.jsonl").is_file():
+    elif harness.is_dir() and ((harness / "events.jsonl").is_file()
+                               or (harness / "changes").is_dir()):
         harness_state = HarnessState.INITIALIZED
     else:
         harness_state = HarnessState.PARTIAL

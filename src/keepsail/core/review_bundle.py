@@ -16,7 +16,7 @@ from typing import Any
 import yaml
 
 from keepsail.core.frontmatter import split_frontmatter
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path
 from keepsail.core.reducer import derive_state
 from keepsail.core.review_checklist import resolve_checklist
 from keepsail.core.scope_match import (
@@ -109,7 +109,7 @@ def assemble_bundle(
     Raises `BundleError` on a dirty in-scope tree or any git failure (fail-closed).
     """
     resolved_base = base or load_base_branch(root)
-    cs = derive_state(events_path(root)).get(change_id)
+    cs = derive_state(change_events_path(root, change_id)).get(change_id)
     declared = list(cs.scope.get("files", [])) if cs is not None else []
     framework = cs.framework if cs is not None else None
 

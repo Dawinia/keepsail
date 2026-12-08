@@ -1,11 +1,16 @@
 """Detect and verify risk-boundary changes: plan declaration plus owner record.
 
 A risk-boundary change alters the effective recognition policy of an *enabled*
-trusted baseline, or the required-check contract.  The Change making it still
-delivers under the baseline's obligations; the change itself must be declared
-by the frozen plan (``RISK-BOUNDARY`` commitment) and accepted by the owner's
-recorded ``policy accept``.  Nothing here is a signature or replay: the record
-makes the change visible and owner-authorized, it is not cryptographic identity.
+trusted baseline, the required-check contract, the `.harness/verification.yaml`
+file itself (any byte change, even one that leaves the normalized contract
+unchanged), or a workflow file that a CI-sourced required check of the trusted
+base is concluded by.  The last three hold also when the trusted base has no
+enabled policy (`delivery_risk_boundary`).
+The Change making it still delivers under the baseline's obligations; the change
+itself must be declared by the frozen plan (``RISK-BOUNDARY`` commitment) and
+accepted by the owner's recorded ``policy accept``.  Nothing here is a signature
+or replay: the record makes the change visible and owner-authorized, it is not
+cryptographic identity.
 """
 
 from __future__ import annotations
@@ -26,14 +31,21 @@ from keepsail.core.delivery_policy import (
     reject_signed_plan_policy,
     require_activatable_policy,
 )
-from keepsail.core.git_objects import optional_regular_blob_text, regular_blob_text
+from keepsail.core.git_objects import (
+    optional_blob_id,
+    optional_regular_blob_text,
+    regular_blob_text,
+)
 from keepsail.core.policy_obligations import (
+    ci_workflows,
+    file_differences,
     inactive_obligations,
     obligation_differences,
     semantic_labels,
     v1_obligations,
     v2_obligations,
     validate_differences,
+    workflow_differences,
 )
 from keepsail.core.strict_yaml import parse_unique_yaml
 from keepsail.core.verification_config import parse_verification_config, required_check_contract
@@ -48,6 +60,10 @@ _ACCEPTANCE_FIELDS = frozenset({
     "target_policy_digest", "target_policy_state", "predecessor_checks_digest",
     "target_checks_digest", "obligation_changes",
 })
+# Present exactly when the boundary changes a workflow file that a trusted CI-sourced
+# check is concluded by: whether the owner accepts that this delivery's CI checks run
+# under the candidate's workflow definition (plan C2.1).
+CANDIDATE_WORKFLOWS_FIELD = "candidate_workflows_accepted"
 _LEGACY_SIGNED_KINDS = frozenset({"transition", "recovery", "rotate_key"})
 
 
@@ -105,15 +121,25 @@ class RiskBoundary:
     def labels(self) -> list[str]:
         return semantic_labels(self.base.obligations, self.target.obligations, self.differences)
 
-    def acceptance(self, *, change_id: str, plan_subject_id: str) -> dict[str, Any]:
-        return {"version": ACCEPTANCE_VERSION, "change_id": change_id,
-                "plan_subject_id": plan_subject_id,
-                "predecessor_policy_digest": self.base.digest,
-                "target_policy_digest": self.target.digest,
-                "target_policy_state": self.target.state,
-                "predecessor_checks_digest": self.base_checks["digest"],
-                "target_checks_digest": self.target_checks["digest"],
-                "obligation_changes": self.differences}
+    @property
+    def workflow_changes(self) -> list[dict[str, Any]]:
+        """Changes to workflow files listed by the trusted base's CI-sourced checks."""
+        return [row for row in self.differences if row["object"] == "workflows"]
+
+    def acceptance(self, *, change_id: str, plan_subject_id: str,
+                   accept_candidate_workflows: bool = False) -> dict[str, Any]:
+        value: dict[str, Any] = {
+            "version": ACCEPTANCE_VERSION, "change_id": change_id,
+            "plan_subject_id": plan_subject_id,
+            "predecessor_policy_digest": self.base.digest,
+            "target_policy_digest": self.target.digest,
+            "target_policy_state": self.target.state,
+            "predecessor_checks_digest": self.base_checks["digest"],
+            "target_checks_digest": self.target_checks["digest"],
+            "obligation_changes": self.differences}
+        if self.workflow_changes:
+            value[CANDIDATE_WORKFLOWS_FIELD] = accept_candidate_workflows
+        return value
 
 
 def compare_risk_boundary(root: Path, *, base: str, head: str) -> RiskBoundary | None:
@@ -140,13 +166,63 @@ def compare_risk_boundary(root: Path, *, base: str, head: str) -> RiskBoundary |
             require_activatable_policy(target.v2)
     differences = obligation_differences(base_side.obligations, target.obligations,
                                          base_checks, target_checks)
+    # Workflow files are compared against the TRUSTED BASE's list of CI-sourced checks.
+    files_changed = _file_level_differences(root, base=base, head=head,
+                                            base_checks=base_checks, differences=differences)
     result = RiskBoundary(base_side, target, base_checks, target_checks, differences)
     digests_differ = (base_side.digest != target.digest or base_side.state != target.state
-                      or base_checks["digest"] != target_checks["digest"])
+                      or base_checks["digest"] != target_checks["digest"] or files_changed)
     if digests_differ != bool(differences):
         raise ApprovalError("internal error: policy digests and their obligation difference "
                             "disagree; refusing to record an incomplete change")
     return result
+
+
+def _file_level_differences(root: Path, *, base: str, head: str, base_checks: dict[str, Any],
+                            differences: list[dict[str, Any]]) -> bool:
+    """Append the file-level rows (plan C2.1); returns whether any file differs.
+
+    `.harness/verification.yaml` is compared byte for byte (blob id), so a change
+    the normalized required-check contract does not see (an optional check,
+    execution settings, comments) is still a risk-boundary change. Workflow files
+    are compared against the TRUSTED BASE's list of CI-sourced checks.
+    """
+    config_before = {VERIFICATION_PATH: optional_blob_id(root, base, VERIFICATION_PATH)}
+    config_after = {VERIFICATION_PATH: optional_blob_id(root, head, VERIFICATION_PATH)}
+    differences.extend(file_differences(config_before, config_after, obj="files"))
+    workflows = ci_workflows(base_checks)
+    before = {path: optional_blob_id(root, base, path) for path in workflows}
+    after = {path: optional_blob_id(root, head, path) for path in workflows}
+    differences.extend(workflow_differences(before, after))
+    return config_before != config_after or before != after
+
+
+def delivery_risk_boundary(root: Path, *, base: str, head: str) -> RiskBoundary:
+    """The risk boundary a delivery from `base` to `head` crosses (plan C2.1).
+
+    With an enabled policy at the trusted base this is `compare_risk_boundary`.
+    Without one there is no policy to compare (a first enabled policy is the
+    owner's adoption), but the required-check contract and the workflow files
+    its CI-sourced checks are concluded by (and the verification.yaml file
+    itself) still are the risk boundary: a change to them needs the plan's
+    RISK-BOUNDARY declaration and the owner's `policy accept` all the same.
+    Both sides then carry the base's inactive policy state, so only check,
+    verification-file and workflow differences are recorded.
+    """
+    boundary = compare_risk_boundary(root, base=base, head=head)
+    if boundary is not None:
+        return boundary
+    base_side = read_policy_side(root, base)
+    base_checks = read_checks(root, base, strict=False)
+    target_checks = read_checks(root, head, strict=False)
+    differences = obligation_differences(base_side.obligations, base_side.obligations,
+                                         base_checks, target_checks)
+    files_changed = _file_level_differences(root, base=base, head=head,
+                                            base_checks=base_checks, differences=differences)
+    if (base_checks["digest"] != target_checks["digest"] or files_changed) != bool(differences):
+        raise ApprovalError("internal error: check digests and their obligation difference "
+                            "disagree; refusing to record an incomplete change")
+    return RiskBoundary(base_side, base_side, base_checks, target_checks, differences)
 
 
 def require_risk_boundary_declaration(subject: object, *, change_id: str) -> None:
@@ -162,8 +238,11 @@ def require_risk_boundary_declaration(subject: object, *, change_id: str) -> Non
 
 
 def validate_acceptance_payload(value: object) -> dict[str, Any]:
-    if not isinstance(value, dict) or set(value) != _ACCEPTANCE_FIELDS:
+    if not isinstance(value, dict) or set(value) not in (
+            _ACCEPTANCE_FIELDS, _ACCEPTANCE_FIELDS | {CANDIDATE_WORKFLOWS_FIELD}):
         raise ApprovalError("policy acceptance has missing or unknown fields")
+    if CANDIDATE_WORKFLOWS_FIELD in value and type(value[CANDIDATE_WORKFLOWS_FIELD]) is not bool:
+        raise ApprovalError(f"policy acceptance {CANDIDATE_WORKFLOWS_FIELD} must be a boolean")
     if value["version"] != ACCEPTANCE_VERSION:
         raise ApprovalError("unsupported policy acceptance version")
     if value["target_policy_state"] not in {"enabled", "disabled", "removed"}:
@@ -171,10 +250,14 @@ def validate_acceptance_payload(value: object) -> dict[str, Any]:
     if (value["target_policy_state"] == "enabled") != isinstance(
             value["target_policy_digest"], str):
         raise ApprovalError("target policy digest must be null exactly when the policy is inactive")
-    for key in ("change_id", "plan_subject_id", "predecessor_policy_digest",
-                "predecessor_checks_digest", "target_checks_digest"):
+    for key in ("change_id", "plan_subject_id", "predecessor_checks_digest",
+                "target_checks_digest"):
         if not isinstance(value[key], str) or not value[key]:
             raise ApprovalError(f"policy acceptance needs {key}")
+    # Null when the trusted base has no enabled policy (a required-check change).
+    predecessor = value["predecessor_policy_digest"]
+    if predecessor is not None and (not isinstance(predecessor, str) or not predecessor):
+        raise ApprovalError("policy acceptance needs predecessor_policy_digest")
     validate_differences(value["obligation_changes"])
     return value
 
@@ -201,8 +284,11 @@ def validate_authorization_record(value: object) -> dict[str, Any]:
 def require_matching_acceptance(
     boundary: RiskBoundary, acceptance: object, *, change_id: str, plan_subject_id: str,
 ) -> None:
-    expected = boundary.acceptance(change_id=change_id, plan_subject_id=plan_subject_id)
-    if validate_acceptance_payload(acceptance) != expected:
+    payload = validate_acceptance_payload(acceptance)
+    expected = boundary.acceptance(
+        change_id=change_id, plan_subject_id=plan_subject_id,
+        accept_candidate_workflows=payload.get(CANDIDATE_WORKFLOWS_FIELD) is True)
+    if payload != expected:
         raise ApprovalError(
             "the recorded policy acceptance does not match the recomputed change (target "
             "policy, check definitions, obligation changes or the approved plan differ); run "

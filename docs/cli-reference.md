@@ -117,7 +117,7 @@ keepsail attest COMMAND [ARGS...]
 
 ## keepsail attest verify
 
-Fail if any changed file lacks a complete, ordered, scope-covering attestation.
+Fail if any changed file lacks a verified attestation/v4 delivery record.
 
 ```
 keepsail attest verify [OPTIONS]
@@ -127,8 +127,8 @@ keepsail attest verify [OPTIONS]
 |-------|------|---------|-------------|
 | `--base` | text | *required* | Base ref/SHA (e.g. PR base.sha). |
 | `--head` | text | *required* | Head ref/SHA (e.g. PR head.sha). |
-| `--repository-id` | text | — | Trusted host repository identity for v3 evidence. |
-| `--target-ref` | text | — | Trusted host's full target branch ref for v3 evidence. |
+| `--repository-id` | text | — | Trusted host repository identity, reported as given. |
+| `--target-ref` | text | — | Trusted host's full target branch ref, reported as given. |
 
 **Exit codes:**
 
@@ -139,7 +139,7 @@ keepsail attest verify [OPTIONS]
 
 ## keepsail attest write
 
-Snapshot the per-change event slice to .harness/attestations/<slug>.jsonl.
+Write the delivery record .harness/attestations/v4/<slug>.jsonl (attestation/v4).
 
 ```
 keepsail attest write [OPTIONS] SLUG
@@ -148,7 +148,6 @@ keepsail attest write [OPTIONS] SLUG
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `SLUG` | text | *required* |  |
-| `--format` | {v2\|v3} | — | Output version; an activated delivery policy selects v3 by default. Otherwise the knowledge policy selects v2 or v1. Explicit formats never fall back. |
 | `--disclose-gate-bypass` | text | — | Disclose+justify that the gate was bypassed during this change (clears the merge-gate blocker). |
 
 **Exit codes:**
@@ -229,27 +228,6 @@ keepsail change list [OPTIONS]
 - `1` generic error
 - `3` no `.harness/`
 
-## keepsail change recover
-
-Recover retained evidence of an already verified historical merge.
-
-```
-keepsail change recover [OPTIONS] SLUG
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `SLUG` | text | *required* |  |
-| `--source-commit` | text | *required* | Actual merged Git object retaining attestation. |
-| `--pr` | integer range | *required* |  |
-| `--apply` | flag | `False` | Append after successful dry-run and revision check. |
-| `--expected-revision` | text | — | Exact dry-run physical ledger SHA256. |
-
-**Exit codes:**
-
-- `0` success
-- `1` generic error
-
 ## keepsail change recover-completion
 
 Resume an interrupted no-review completion without rewriting history.
@@ -310,6 +288,32 @@ keepsail change start [OPTIONS] SLUG
 - `3` no `.harness/` (run `init` first)
 - `5` `state.yaml` lock contention
 
+## keepsail checks
+
+Import required-check conclusions concluded by the host CI.
+
+```
+keepsail checks COMMAND [ARGS...]
+```
+
+## keepsail checks import
+
+Record the host CI's conclusions of CHANGE's CI-sourced required checks.
+
+```
+keepsail checks import [OPTIONS] CHANGE
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `CHANGE` | text | *required* |  |
+| `--commit` | text | — | Commit whose check runs to import (default: HEAD). |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
 ## keepsail doc
 
 Check that derivable docs match their generators.
@@ -356,7 +360,7 @@ keepsail doc refs [OPTIONS]
 
 ## keepsail done
 
-Verify a change and emit implementation_complete on a pass.
+Freeze the implementation as the code-review candidate (implementation_complete).
 
 ```
 keepsail done [OPTIONS] [SLUG]
@@ -365,7 +369,6 @@ keepsail done [OPTIONS] [SLUG]
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `[SLUG]` | text | — |  |
-| `--skip-verify` | flag | `False` | Skip verification; emit a synthetic verification_passed then complete. |
 | `--pr` | text | — | PR number — when no positional <slug> is given, resolves the slug from the PR body's keepsail metadata block. The raw --pr value is ALSO recorded on implementation_complete as pr_url. |
 
 **Exit codes:**
@@ -1011,6 +1014,7 @@ keepsail policy accept [OPTIONS] CHANGE
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `CHANGE` | text | *required* |  |
+| `--accept-candidate-workflows` | flag | `False` | When CHANGE modifies a workflow file of a CI-sourced required check: accept that this delivery's CI checks run under the candidate's workflow definition (without it the merge gate refuses those CI conclusions). |
 
 **Exit codes:**
 
@@ -1392,6 +1396,23 @@ keepsail state rebuild [OPTIONS]
 - `1` generic error
 - `3` no `.harness/`
 
+## keepsail state switch
+
+Switch this workspace to per-Change logs (plan C1.4).
+
+```
+keepsail state switch [OPTIONS]
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `--abandon-open` | flag | `False` | Owner only: leave the former log's unfinished Changes behind (recorded). |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
 ## keepsail state verify
 
 Validate events.jsonl invariants and reducer determinism.
@@ -1478,7 +1499,7 @@ keepsail verification register [OPTIONS] ADAPTER_NAME YAML_FILE
 
 ## keepsail verify
 
-Run verification checks for a change and report the verdict.
+Run the local verification checks for a change and record their conclusions.
 
 ```
 keepsail verify [OPTIONS] [SLUG]
@@ -1490,6 +1511,7 @@ keepsail verify [OPTIONS] [SLUG]
 | `--pr` | text | — | PR number — when no positional <slug> is given, resolves the slug from the PR body's keepsail metadata block. |
 | `--layer` | {baseline\|adapter\|user} | — | Restrict the run to a single verification layer. |
 | `--check` | text (repeatable) | — | Run only checks with this id (repeatable). |
+| `--rerun` | flag | `False` | Run every local check even when a passing conclusion for the same product content and check definition is already recorded. |
 
 **Exit codes:**
 

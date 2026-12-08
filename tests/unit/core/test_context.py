@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 
+from keepsail.core.paths import change_events_path
+
 
 def test_reviewed_continuation_requires_exact_frozen_bindings(tmp_path, context_workspace):
     from copy import deepcopy
@@ -13,7 +15,8 @@ def test_reviewed_continuation_requires_exact_frozen_bindings(tmp_path, context_
     )
     from keepsail.core.reducer import derive_state
 
-    prior = derive_state(tmp_path / ".harness/events.jsonl")["change-a"].effective_approval
+    prior = derive_state(
+        change_events_path(tmp_path, "change-a"))["change-a"].effective_approval
     declaration = {
         "schema_version": "obligation-continuation/v1", "current_artifact": "revision.md",
         "scope": "all-current-obligations-with-explicit-historical-replacements",
@@ -170,7 +173,7 @@ def test_same_entry_keeps_exact_acquisition_after_mechanical_coverage_update(
         "tool_response": {"stdout": result.stdout, "stderr": "", "interrupted": False}})
     assert entry_readiness(tmp_path, "change-a", identity["session_id"])["ready"]
     original = read_manifest(tmp_path, entry)
-    ledger, _ = load_ledger(tmp_path / ".harness/events.jsonl", load_policy(tmp_path))
+    ledger, _ = load_ledger(change_events_path(tmp_path, "change-a"), load_policy(tmp_path))
     acquisitions = len(ledger["observations"])
     (tmp_path / "implementation.txt").write_text("PostgreSQL\n", encoding="utf-8")
     fixtures.git(tmp_path, "add", "implementation.txt")
@@ -186,7 +189,7 @@ def test_same_entry_keeps_exact_acquisition_after_mechanical_coverage_update(
     supplied = w.deliver()
     assert entry_readiness(tmp_path, "change-a", identity["session_id"])["ready"]
     assert read_manifest(tmp_path, entry)["manifest_id"] == original["manifest_id"]
-    ledger, _ = load_ledger(tmp_path / ".harness/events.jsonl", load_policy(tmp_path))
+    ledger, _ = load_ledger(change_events_path(tmp_path, "change-a"), load_policy(tmp_path))
     assert len(ledger["observations"]) == acquisitions
     assert not any(o["delivery_id"] == supplied["delivery_id"] for o in ledger["observations"])
     w.recognize(fixtures.version(body="Changed constraint", previous=supplied["constraints"][0][
@@ -199,7 +202,7 @@ def test_preview_restores_frozen_approval_without_recording_supply(
 ):
     workspace = context_workspace
     (tmp_path / "plan.md").write_text("Changed candidate, not approved\n", encoding="utf-8")
-    events = tmp_path / ".harness/events.jsonl"
+    events = change_events_path(tmp_path, "change-a")
     before = events.read_bytes()
     data = workspace.cli("change", "context", "change-a", "--preview")["data"]
     assert data["identity"]["change_id"] == "change-a"
@@ -229,7 +232,7 @@ def test_revision_restores_referenced_frozen_approval_and_unreplaced_restriction
     (tmp_path / "revision.md").write_text("Change entry; preserve prior restrictions.\n")
     workspace.cli("plan", "redeclare", "change-a", "--plan", "revision.md",
                    "--commitment", "db=Use PostgreSQL")
-    pending = derive_state(tmp_path / ".harness/events.jsonl")["change-a"].pending_revision
+    pending = derive_state(change_events_path(tmp_path, "change-a"))["change-a"].pending_revision
     subject = pending["subject"]
     evidence = {"version": "review-evidence/v1", "evidence_id": "revision-review-1",
                 "kind": "plan", "subject_id": subject["subject_id"], "decision": "approve",
@@ -410,7 +413,7 @@ def test_supply_command_uses_this_changes_revision_when_another_change_has_knowl
 
     w = context_workspace
     branch = fixtures.git(tmp_path, "branch", "--show-current")
-    w.change = "change-b"  # a second Change with its own knowledge trace in the same log
+    w.change = "change-b"  # a second Change with its own knowledge trace in its own log
     w._approve()
     w.deliver()
     fixtures.git(tmp_path, "switch", "-q", branch)
@@ -430,18 +433,23 @@ def test_supply_command_uses_this_changes_revision_when_another_change_has_knowl
     assert entry_readiness(tmp_path, "change-a", identity["session_id"])["ready"]
     # Make the retained delivery no longer current (as after a basis change) while the
     # entry's acquisition stays complete: readiness must offer a supply command.
-    replay = read_inputs(tmp_path)
+    replay = read_inputs(tmp_path, "change-a")
     for delivery in replay.ledger["deliveries"].values():
         if delivery["change_id"] == "change-a":
             delivery["basis_digest"] = "0" * 64
     readiness = entry_readiness(tmp_path, "change-a", identity["session_id"], inputs=replay)
     assert not readiness["ready"]
     command = readiness["next_command"] or ""
-    ledger, global_revision = load_ledger(tmp_path / ".harness/events.jsonl", load_policy(tmp_path))
+    policy = load_policy(tmp_path)
+    ledger, log_revision = load_ledger(change_events_path(tmp_path, "change-a"), policy)
+    other_ledger, other_revision = load_ledger(change_events_path(tmp_path, "change-b"), policy)
     own = change_revision(ledger, "change-a")
-    assert own != global_revision
+    # Each Change has its own log, so the revision is that Change's alone (C1).
+    assert own == log_revision
+    assert change_revision(other_ledger, "change-b") == other_revision
+    assert own != other_revision
     assert "knowledge deliver" in command and own in command, command
-    assert global_revision not in command
+    assert other_revision not in command
     # The revision it names is accepted by deliver (a new operation; the content is current).
     w.cli("knowledge", "deliver", "change-a", "--operation-id", "after-supply-hint",
           "--expected-revision", own)

@@ -1,8 +1,8 @@
 # .harness/state.yaml
-# AUTO-GENERATED from events.jsonl. DO NOT EDIT.
-# Regenerate: `super-harness state rebuild`.
+# AUTO-GENERATED from .harness/changes/*/events.jsonl. DO NOT EDIT.
+# Regenerate: `keepsail state rebuild`.
 last_reduced_event_id: ev_01KSWMNJ7NSH83CQPZ8YXGZMC8
-last_reduced_at: '2026-05-30T14:30:16.284203Z'
+last_reduced_at: '2026-12-07T08:03:11.425984Z'
 changes:
   demo-add-greeter:
     change_id: demo-add-greeter
@@ -19,7 +19,23 @@ changes:
     description: Add a greet() helper to demonstrate the super-harness lifecycle
     tier: null
     scope: {}
-    affected_anchors: []
     pr_url: null
     merge_commit_sha: null
     redeclaration_history: []
+    plan_artifacts: []
+    effective_approval: null
+    legacy_plan_approval:
+      event_id: ev_01KSWMNJ7NSH83CQPZ8YXGZMC7
+      reviewer: null
+      reason: null
+      skipped: false
+      override: false
+    pending_revision: null
+    implementation_assessments: []
+    coverage_manifest: []
+    current_code_subject: null
+    current_verification: null
+    no_review_decision: null
+    evidence_references: []
+log_sizes:
+  demo-add-greeter: 2100

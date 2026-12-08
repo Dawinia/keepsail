@@ -12,7 +12,7 @@ gh is ALWAYS mocked here — never the real binary, never the network. We patch
 Exit codes (cli-command-surface §`pr validate`):
 - 0 — no blockers
 - 2 — one or more blockers (EXIT_VALIDATION)
-- 3 — no `.harness/` (EXIT_NO_CONFIG; reads events.jsonl for the lifecycle checks)
+- 3 — no `.harness/` (EXIT_NO_CONFIG; reads the Change logs for the lifecycle checks)
 - 4 — gh failure (EXIT_EXTERNAL_TOOL)
 
 The exit-3 / exit-4 ("couldn't run") branches print `format_error` to stderr and
@@ -43,7 +43,7 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path
 from keepsail.core.ulid import new_event_id
 from keepsail.core.writer import EventWriter
 
@@ -77,12 +77,12 @@ def _evt(change_id: str, evt_type: str) -> Event:
 
 
 def _seed(root: Path, change_id: str, types: list[str], *, skip: bool = False) -> None:
-    """Append a stream to `.harness/events.jsonl`.
+    """Append a stream to the Change's own log.
 
     `skip=True` bypasses emit-time validation so an illegal sequence can land
     on disk (used to exercise the lifecycle-violation blocker).
     """
-    w = EventWriter(events_path(root))
+    w = EventWriter(change_events_path(root, change_id))
     for t in types:
         w.emit(_evt(change_id, t), skip_validation=skip, historical_replay=skip)
 

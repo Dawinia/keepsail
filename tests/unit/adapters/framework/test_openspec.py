@@ -5,6 +5,7 @@ from pathlib import Path
 
 from keepsail.adapters.framework.openspec import OpenSpecAdapter, scan_changes
 from keepsail.core.events import Event, serialize_event
+from keepsail.core.paths import change_events_path, change_log_paths, legacy_events_path
 
 
 def _make_change(
@@ -210,7 +211,7 @@ def test_scan_multiple_changes(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# observe — synchronous scan that computes `seen` from events.jsonl
+# observe — synchronous scan that computes `seen` from each Change's own log
 # ---------------------------------------------------------------------------
 
 
@@ -228,7 +229,7 @@ def test_observe_dedups_against_events_file(tmp_path: Path) -> None:
     _make_change(
         tmp_path, "add-widget", proposal="# Add widget\n", tasks="- [ ] step\n"
     )
-    # Pre-seed events.jsonl with the intent_declared so only plan_ready is new.
+    # Pre-seed the Change's log with the intent_declared so only plan_ready is new.
     harness = tmp_path / ".harness"
     harness.mkdir()
     from keepsail.core.events import Actor
@@ -241,7 +242,9 @@ def test_observe_dedups_against_events_file(tmp_path: Path) -> None:
         actor=Actor(type="adapter", identifier="openspec-adapter"),
         framework="openspec",
     )
-    (harness / "events.jsonl").write_text(serialize_event(prior) + "\n")
+    log = change_events_path(tmp_path, "add-widget")
+    log.parent.mkdir(parents=True)
+    log.write_text(serialize_event(prior) + "\n")
     events = list(OpenSpecAdapter().observe(tmp_path))
     assert [e.type for e in events] == ["plan_ready"]
 
@@ -251,7 +254,9 @@ def test_observe_tolerates_malformed_events_line(tmp_path: Path) -> None:
     _make_change(tmp_path, "add-widget", proposal="# Add widget\n")
     harness = tmp_path / ".harness"
     harness.mkdir()
-    (harness / "events.jsonl").write_text("not json\n{bad\n")
+    log = change_events_path(tmp_path, "add-widget")
+    log.parent.mkdir(parents=True)
+    log.write_text("not json\n{bad\n")
     # Malformed lines are skipped (warn+skip, reducer policy) -> seen stays empty.
     events = list(OpenSpecAdapter().observe(tmp_path))
     assert [e.type for e in events] == ["intent_declared"]
@@ -261,8 +266,9 @@ def test_observe_does_not_write_events(tmp_path: Path) -> None:
     (tmp_path / "openspec" / "specs").mkdir(parents=True)
     _make_change(tmp_path, "add-widget", proposal="# Add widget\n")
     list(OpenSpecAdapter().observe(tmp_path))
-    # observe is read-only: it must NOT create/append events.jsonl.
-    assert not (tmp_path / ".harness" / "events.jsonl").exists()
+    # observe is read-only: it must NOT create/append any event log.
+    assert change_log_paths(tmp_path) == []
+    assert not legacy_events_path(tmp_path).exists()
 
 
 def test_observe_emitted_events_are_schema_valid(tmp_path: Path) -> None:

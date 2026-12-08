@@ -79,6 +79,15 @@ def _format_block(reason: str, suggested: str | None) -> str:
 
 
 def main() -> None:  # console_script entry
+    # One hook invocation is one operation: reuse immutable Git facts within it,
+    # exactly as every CLI subcommand does (``cli.__init__``).
+    from keepsail.core.git_facts import git_fact_scope
+
+    with git_fact_scope():
+        _main()
+
+
+def _main() -> None:
     argv = sys.argv[1:]
     # Optional `--event <name>` selects the hook event (default: pre-tool-use). Strip it
     # first so the existing `--agent` dispatch is unchanged when it is absent.
@@ -391,7 +400,7 @@ def _record_bypass(root: Path, *, tool: str, file: str | None) -> None:
 
         from keepsail.core.clock import utc_now_iso
         from keepsail.core.events import Actor, Event
-        from keepsail.core.paths import events_path
+        from keepsail.core.paths import change_events_path
         from keepsail.core.ulid import new_event_id
         from keepsail.core.writer import EventWriter
 
@@ -407,7 +416,7 @@ def _record_bypass(root: Path, *, tool: str, file: str | None) -> None:
             framework="plain",
             payload={"tool": tool, "file": file or ""},
         )
-        EventWriter(events_path(root)).emit(ev, skip_validation=True)
+        EventWriter(change_events_path(root, ev.change_id)).emit(ev, skip_validation=True)
     except Exception:
         pass
 

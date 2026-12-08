@@ -17,8 +17,8 @@ from keepsail.core.approval import (
     digest_record,
     recognition_policy_digest,
 )
-from keepsail.core.attestation_v3_verify import verify_v3_delivery, verify_v3_transition
-from keepsail.core.paths import events_path
+from keepsail.core.attestation_v4 import verify_v4_delivery
+from keepsail.core.paths import change_events_path
 from keepsail.core.review_verdict import read_change_events
 from keepsail.engineering.pr_metadata import build_metadata
 from tests.integration.lifecycle.policy_repo import (
@@ -39,9 +39,9 @@ RISK = "Switch plan review to the owner's json conclusions and stop requiring co
 
 def test_risk_boundary_change_sequence_reaches_the_installed_verifier(tmp_path):
     old = v1_policy()
-    repo = PolicyRepo(tmp_path / "repo", old, copy_source=True)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", old, "switch", OLD_PROCESS,
+                                  risk_boundary=RISK, copy_source=True)
     target = v2_policy(plan=OWNER_PROCESS, code_review="off")
-    repo.approve("switch", OLD_PROCESS, old, risk_boundary=RISK)
     repo.write_policy(target)
     repo.commit("propose the owner-json policy")
     # The candidate is the committed HEAD: uncommitted policy edits are refused.
@@ -65,7 +65,7 @@ def test_risk_boundary_change_sequence_reaches_the_installed_verifier(tmp_path):
     repo.code_review("switch", OLD_PROCESS, old)
     assert repo.state("switch").current_state == "READY_TO_MERGE"
     record = repo.attest("switch")
-    event = next(e for e in read_change_events(events_path(repo.root), "switch")
+    event = next(e for e in read_change_events(change_events_path(repo.root, "switch"), "switch")
                  if e.type == "policy_change_accepted")
     assert record["authorization"] == {
         "acceptance": event.payload, "event_id": event.event_id,
@@ -102,18 +102,17 @@ def test_risk_boundary_change_sequence_reaches_the_installed_verifier(tmp_path):
     tampered["authorization"]["acceptance"]["obligation_changes"] = []
     tampered["digest"] = digest_record({k: v for k, v in tampered.items() if k != "digest"})
     git(repo.root, "switch", "-qc", "tampered")
-    path = repo.harness / "attestations/v3/switch.jsonl"
+    path = repo.harness / "attestations/v4/switch.jsonl"
     path.write_bytes((canonical_json(tampered) + "\n").encode("utf-8"))
     repo.commit("tamper with the recorded acceptance")
     with pytest.raises(ApprovalError, match="does not match the recomputed change"):
-        verify_v3_transition(repo.root, tampered, base=repo.base, head="HEAD")
+        verify_v4_delivery(repo.root, tampered, base=repo.base, head="HEAD")
     assert repo.verify(repo.base).exit_code == 2
 
 
 def test_ordinary_delivery_under_an_adopted_policy_needs_no_acceptance(tmp_path):
     policy = v2_policy(plan=OWNER_PROCESS, code_review="off")
-    repo = PolicyRepo(tmp_path / "repo", policy)
-    repo.approve("ordinary", OWNER_PROCESS, policy)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "ordinary", OWNER_PROCESS)
     (repo.root / "ordinary.txt").write_text("ordinary\n", encoding="utf-8")
     repo.commit("ordinary change")
     repo.record("ordinary", ["ordinary.txt"])
@@ -126,15 +125,15 @@ def test_ordinary_delivery_under_an_adopted_policy_needs_no_acceptance(tmp_path)
     assert verified.exit_code == 0, verified.output
     decision = json.loads(verified.output)["data"]["delivery_decisions"]["ordinary"]
     assert decision["risk_boundary"] is None and decision["code_review_required"] is False
-    assert verify_v3_delivery(repo.root, record, base=repo.base, head="HEAD")[
+    assert verify_v4_delivery(repo.root, record, base=repo.base, head="HEAD")[
         "target_policy_digest"] == policy_digest(policy)
 
 
 def test_next_change_from_v2_strengthens_review_and_keeps_the_old_obligations(tmp_path):
     policy = v2_policy(plan=OWNER_PROCESS, code_review="off")
-    repo = PolicyRepo(tmp_path / "repo", policy)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "strengthen", OWNER_PROCESS,
+                                  risk_boundary="Require code review")
     target = v2_policy(plan=OWNER_PROCESS, code_review="full")
-    repo.approve("strengthen", OWNER_PROCESS, policy, risk_boundary="Require code review")
     repo.write_policy(target)
     repo.commit("require code review")
     repo.record("strengthen", [".harness/review-recognition.yaml"])
@@ -154,8 +153,7 @@ def test_next_change_from_v2_strengthens_review_and_keeps_the_old_obligations(tm
 
 def test_in_flight_change_needs_a_new_approval_after_the_policy_changes(tmp_path):
     old = v1_policy()
-    repo = PolicyRepo(tmp_path / "repo", old)
-    subject = repo.approve("inflight", OLD_PROCESS, old)
+    repo, subject = PolicyRepo.approved(tmp_path / "repo", old, "inflight", OLD_PROCESS)
     (repo.root / "feature.txt").write_text("feature\n", encoding="utf-8")
     repo.commit("in-flight work")
     repo.record("inflight", ["feature.txt"])
@@ -187,8 +185,8 @@ def test_deactivation_is_a_recorded_change_delivered_under_the_old_obligations(t
     old = v1_policy() if case == "v1-disabled" else v2_policy(plan=OWNER_PROCESS,
                                                              code_review="full")
     process = OLD_PROCESS if case == "v1-disabled" else OWNER_PROCESS
-    repo = PolicyRepo(tmp_path / "repo", old)
-    repo.approve("deactivate", process, old, risk_boundary="Stop using keepsail recognition")
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", old, "deactivate", process,
+                                  risk_boundary="Stop using keepsail recognition")
     repo.write_policy(None if case == "v2-removed" else v1_policy(enabled=False))
     repo.commit("deactivate the policy")
     repo.record("deactivate", [".harness/review-recognition.yaml"])
@@ -215,10 +213,10 @@ def test_deactivation_is_a_recorded_change_delivered_under_the_old_obligations(t
     assert "missing" not in verified.output
 
 
-def test_checks_only_change_under_a_v1_base_is_accepted_and_delivered_as_v3(tmp_path):
+def test_checks_only_change_under_a_v1_base_is_accepted_and_delivered(tmp_path):
     old = v1_policy()
-    repo = PolicyRepo(tmp_path / "repo", old)
-    repo.approve("checks", OLD_PROCESS, old, risk_boundary="Add a required lint check")
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", old, "checks", OLD_PROCESS,
+                                  risk_boundary="Add a required lint check")
     added = deepcopy(VERIFICATION)
     added["checks"].append({"id": "lint", "command": VERIFICATION["checks"][0]["command"]})
     repo.write_verification(added)
@@ -234,15 +232,14 @@ def test_checks_only_change_under_a_v1_base_is_accepted_and_delivered_as_v3(tmp_
     repo.ok("done", "checks")
     repo.code_review("checks", OLD_PROCESS, old)
     record = repo.attest("checks")
-    assert record["schema_version"] == "attestation/v3"
+    assert record["schema_version"] == "attestation/v4"
     assert repo.verify(repo.base).exit_code == 0
 
 
 def test_acceptance_binds_the_effective_plan_and_the_recomputed_change(tmp_path):
     old = v2_policy(plan=OWNER_PROCESS, code_review="off")
-    repo = PolicyRepo(tmp_path / "repo", old)
     # Without the RISK-BOUNDARY commitment neither accept nor done proceeds.
-    repo.approve("bind", OWNER_PROCESS, old)
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", old, "bind", OWNER_PROCESS)
     target = v2_policy(plan=OWNER_PROCESS, code_review="full")
     repo.write_policy(target)
     repo.commit("require review")
@@ -380,9 +377,8 @@ def test_trusted_signed_plan_policy_is_refused_everywhere_with_migration_guidanc
     assert "previous keepsail version" in repo.cli("policy", "accept", "signed").output
     assert "previous keepsail version" in repo.cli("change", "start", "other").output
     assert "previous keepsail version" in repo.cli("done", "working").output
-    # The gate reads the trusted policy on the path of the evidence it verifies:
-    # v3 under a v2 base, the flat attestation under a v1 base.
-    folder = repo.harness / ("attestations/v3" if version == "v2" else "attestations")
+    # The gate reads the trusted policy before it verifies any record.
+    folder = repo.harness / "attestations/v4"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "signed.jsonl").write_text("{}\n", encoding="utf-8")
     repo.commit("any delivery")

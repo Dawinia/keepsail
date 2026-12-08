@@ -95,7 +95,6 @@ EXTENSION_EVENT_TYPES: frozenset[str] = _ALL_KNOWLEDGE | frozenset(
         "plan_withdrawn",
         "policy_authorization_imported",
         "policy_change_accepted",
-        "historical_change_recovered",
     }
 )
 
@@ -135,7 +134,7 @@ class Actor:
     identifier: str
 
 
-# @knowledge:d-events-append-only
+# @knowledge:d-events-per-change-append-only
 @dataclass(frozen=True)
 class Event:
     """A single event in events.jsonl. Frozen — events are immutable.
@@ -238,12 +237,13 @@ def serialize_event(event: Event) -> str:
 
 
 def effective_event_lines(lines: Iterable[str]) -> Iterator[str]:
-    """One offline lifecycle view; physical knowledge-prefix hashing is unchanged.
+    """One lifecycle view of a Change log: completion transactions are expanded.
 
-    Malformed legacy lines retain existing caller-specific tolerance. A malformed
-    recovery envelope fails closed rather than exposing partial restored authority.
+    Malformed legacy lines retain existing caller-specific tolerance. A
+    completion transaction expands to its events; a malformed one fails closed
+    rather than exposing a partial completion. Attestation records are not
+    event lines and are refused.
     """
-    history: dict[str, list[str]] = {}
     identifiers: set[str] = set()
     for physical_line in lines:
         line = physical_line.rstrip("\r\n")
@@ -259,32 +259,10 @@ def effective_event_lines(lines: Iterable[str]) -> Iterator[str]:
                 raise EventSchemaError("completion transaction has a conflicting event ID")
             for completed in pair:
                 identifiers.add(completed.event_id)
-                expanded = serialize_event(completed)
-                history.setdefault(completed.change_id, []).append(expanded)
-                yield expanded
-            continue
-        if isinstance(raw, dict) and raw.get("schema_version") == "attestation/v2":
-            from keepsail.core.attestation_format import expand_attestation
-
-            def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-                value: dict[str, Any] = {}
-                for key, item in pairs:
-                    if key in value:
-                        raise EventSchemaError(f"duplicate compact attestation key: {key}")
-                    value[key] = item
-                return value
-
-            raw = json.loads(line, object_pairs_hook=unique_object)
-            for expanded in expand_attestation(raw):
-                event = parse_event_line(expanded)
-                if event.event_id in identifiers:
-                    raise EventSchemaError("compact attestation has a conflicting derived event ID")
-                identifiers.add(event.event_id)
-                history.setdefault(event.change_id, []).append(expanded)
-                yield expanded
+                yield serialize_event(completed)
             continue
         if isinstance(raw, dict) and str(raw.get("schema_version", "")).startswith("attestation/"):
-            raise EventSchemaError("unsupported attestation format")
+            raise EventSchemaError("an attestation record is not an event line")
         try:
             event = _event_from_object(raw)
         except EventSchemaError:
@@ -292,33 +270,5 @@ def effective_event_lines(lines: Iterable[str]) -> Iterator[str]:
             continue
         if event.type == "code_review_not_required":
             raise EventSchemaError("no-review completion requires a completion transaction")
-        if event.type != "historical_change_recovered":
-            history.setdefault(event.change_id, []).append(line)
-            identifiers.add(event.event_id)
-            yield line
-            continue
-        from keepsail.core.recovery import (
-            retained_history,
-            strict_events,
-            validate_recovery_record,
-        )
-
-        record = line if line.endswith("\n") else line + "\n"
-        event = validate_recovery_record(record.encode("utf-8"))
-        restored_events = retained_history(event.payload, event.change_id)
-        source = strict_events(event.payload["source_text"], event.change_id)
-        expected = [serialize_event(e) for e in source[:event.payload["prefix_count"]]]
-        preceding = [serialize_event(parse_event_line(raw))
-                     for raw in history.get(event.change_id, [])]
-        if preceding != expected:
-            raise EventSchemaError("recovery envelope does not extend its exact source prefix")
-        source_ids = {e.event_id for e in source}
-        restored_ids = {e.event_id for e in restored_events}
-        if (event.event_id in identifiers | source_ids | restored_ids or
-                any(e.event_id in identifiers for e in restored_events)):
-            raise EventSchemaError("recovery envelope has a conflicting event ID")
         identifiers.add(event.event_id)
-        for restored in restored_events:
-            history.setdefault(event.change_id, []).append(serialize_event(restored))
-            identifiers.add(restored.event_id)
-            yield serialize_event(restored)
+        yield line

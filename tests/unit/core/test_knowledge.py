@@ -32,6 +32,7 @@ from keepsail.core.knowledge import (
     report,
     validate_policy,
 )
+from keepsail.core.paths import change_events_path
 from keepsail.core.reducer import derive_state
 
 
@@ -161,7 +162,7 @@ class Workspace:
         )
         (root / "plan.md").write_text("# Persist with PostgreSQL\n", encoding="utf-8")
         (root / ".gitignore").write_text(
-            ".harness/events.jsonl\n.harness/state.yaml\n.harness/.*.lock\ninput*.json\n",
+            ".harness/events.jsonl\n.harness/changes/\n.harness/state.yaml\n.harness/.*.lock\ninput*.json\n",
             encoding="utf-8",
         )
         git(root, "init", "-q", "-b", "main")
@@ -186,7 +187,7 @@ class Workspace:
             "--commitment",
             "db=Use PostgreSQL",
         )
-        state = derive_state(root / ".harness/events.jsonl")[self.change]
+        state = derive_state(change_events_path(root, self.change))[self.change]
         evidence = {
             "version": "review-evidence/v1",
             "evidence_id": f"plan-{self.change}",
@@ -217,8 +218,9 @@ class Workspace:
     def revision(self, change: str | None = None) -> str:
         from keepsail.core.knowledge import change_revision
 
-        ledger, _ = load_ledger(self.root / ".harness/events.jsonl", load_policy(self.root))
-        return change_revision(ledger, change or self.change)
+        change = change or self.change
+        ledger, _ = load_ledger(change_events_path(self.root, change), load_policy(self.root))
+        return change_revision(ledger, change)
 
     def operation(self, **payload) -> dict:
         self.counter += 1
@@ -272,11 +274,11 @@ class Workspace:
 
 def test_review_conclusion_is_stored_once_with_exact_preceding_reference(workspace):
     from keepsail.core.approval import ApprovalError, resolve_review_reference
+    from keepsail.core.attestation_replay import _review_reference_blockers
     from keepsail.core.events import parse_event_line
-    from keepsail.engineering.attestation import _review_reference_blockers
 
-    events = [parse_event_line(line) for line in (
-        workspace.root / ".harness/events.jsonl").read_text(encoding="utf-8").splitlines()]
+    log_text = change_events_path(workspace.root, workspace.change).read_text(encoding="utf-8")
+    events = [parse_event_line(line) for line in log_text.splitlines()]
     imported = next(e for e in events if e.type == "review_evidence_imported")
     milestone = next(e for e in events if e.type == "plan_approved")
     evidence = imported.payload["evidence"]
@@ -305,7 +307,7 @@ def test_structured_cli_stdin_retains_native_facts_without_input_files(workspace
     if command == "review":
         w.cli("plan", "redeclare", "change-a", "--plan", "plan.md",
               "--commitment", "db=Use PostgreSQL")
-        state = derive_state(w.root / ".harness/events.jsonl")["change-a"]
+        state = derive_state(change_events_path(w.root, "change-a"))["change-a"]
         value = {**state.evidence_references[0], "evidence_id": "stdin-plan",
                  "subject_id": state.pending_revision["candidate_id"]}
         args = ["review", "import", "change-a", "--evidence", "-"]
@@ -339,7 +341,7 @@ def test_structured_cli_stdin_retains_native_facts_without_input_files(workspace
     assert result.exit_code == 0, (result.output, result.exception)
     assert set(w.root.glob("input*.json")) == before
     if command in {"import", "record"}:
-        ledger, _ = load_ledger(w.root / ".harness/events.jsonl", load_policy(w.root))
+        ledger, _ = load_ledger(change_events_path(w.root, w.change), load_policy(w.root))
         assert ledger["operations"][value["operation_id"]]["request"]["_input_digest"] == (
             sha256(raw).hexdigest()
         )
@@ -361,7 +363,7 @@ def test_stdin_duplicate_keys_fail_without_writing_native_events(workspace, comm
         w.cli("change", "context", "change-a", "--entry", entry["entry_id"])
         args[command] = ["change", "context", "change-a", "--entry", entry["entry_id"],
                          "--statement", "-"]
-    path = w.root / ".harness/events.jsonl"
+    path = change_events_path(w.root, w.change)
     before = path.read_bytes()
     result = w.runner.invoke(main, ["--workspace", str(w.root), "--json", *args[command]],
                              input=b'{"duplicate":1,"duplicate":2}')
@@ -397,7 +399,7 @@ def test_ratified_global_record_is_supplied_with_its_text_and_recognition(worksp
     delivery = w.deliver()
     assert delivery["constraints"][0]["body"] == "持久化统一 PostgreSQL"
     assert delivery["constraints"][0]["recognition"]["by"] == "owner"
-    inputs = read_inputs(w.root)
+    inputs = read_inputs(w.root, "change-a")
     assert current_delivery(inputs.ledger, "change-a", report(w.root, "change-a",
                                                               inputs=inputs))
 
@@ -518,7 +520,7 @@ def test_historical_knowledge_events_are_kept_ignored_and_never_written(workspac
     from keepsail.core.writer import EmitPreconditionError, EventWriter
 
     w = workspace
-    path = w.root / ".harness/events.jsonl"
+    path = change_events_path(w.root, w.change)
     old = {"event_id": new_event_id(), "type": "knowledge_checkpointed", "change_id": "old",
            "timestamp": utc_now_iso(), "actor": {"type": "agent", "identifier": "x"},
            "framework": "plain", "payload": {"anything": "historical"}}
@@ -691,10 +693,10 @@ def test_a_source_only_edit_keeps_the_delivery_current(workspace: Workspace):
     w.recognize(version())
     w.deliver()
     w.recognize({**version(), "source": ["owner: Use PostgreSQL", "later note"]})
-    inputs = read_inputs(w.root)
+    inputs = read_inputs(w.root, "change-a")
     assert current_delivery(inputs.ledger, "change-a", report(w.root, "change-a", inputs=inputs))
     w.recognize(version(body="持久化统一 PostgreSQL 16"))
-    inputs = read_inputs(w.root)
+    inputs = read_inputs(w.root, "change-a")
     view = report(w.root, "change-a", inputs=inputs)
     assert current_delivery(inputs.ledger, "change-a", view) is None
     assert "changed: database-choice" in stale_detail(inputs.ledger, "change-a", view)

@@ -33,6 +33,7 @@ from keepsail.core.events import (
     _event_from_object,
     effective_event_lines,
 )
+from keepsail.core.paths import change_events_path, workspace_of_log
 from keepsail.core.reconcile import RECONCILE_KIND, validate_reconcile_note
 from keepsail.core.scope_match import GitScopeError, covered_by_scope, file_text_at_commit
 
@@ -599,18 +600,13 @@ def _validate_capture_note(record: dict[str, Any]) -> None:
 
 
 def _read_ledger_content(path: Path, policy: dict[str, Any] | None) -> bytes:
-    if path.exists():
-        return path.read_bytes()
-    if policy:
-        raise KnowledgeError(
-            "knowledge_corrupt: activated event ledger is missing", code="knowledge_corrupt"
-        )
-    return b""
+    """One Change's log; a Change with no events yet has an empty trace."""
+    return path.read_bytes() if path.exists() else b""
 
 
 def load_ledger(path: Path, policy: dict[str, Any] | None, *,
                 _content: bytes | None = None) -> tuple[dict[str, Any], str]:
-    """Replay the knowledge trace of every Change in the log.
+    """Replay the knowledge trace in one Change's log.
 
     Historical knowledge event types (the former ledger-wide protocol) are kept
     in the log untouched and are not read. The revision is the digest of the
@@ -837,9 +833,16 @@ class KnowledgeInputs:
     versions: dict[str, list[dict[str, Any]]] | None = None
 
 
-def read_inputs(root: Path, *, events_file: Path | None = None,
+def read_inputs(root: Path, change: str | None = None, *, events_file: Path | None = None,
                 snapshot: tuple[bytes, Sequence[str]] | None = None) -> KnowledgeInputs:
-    path = events_file or root / ".harness/events.jsonl"
+    """One Change's inputs: its log (or the given file) plus the trusted policy."""
+    if events_file is None:
+        if change is None:
+            raise ValueError("read_inputs needs a Change or an events file")
+        from keepsail.core.paths import change_events_path
+
+        events_file = change_events_path(root, change)
+    path = events_file
     policy, candidate = policy_configuration(root)
     if snapshot is not None:
         held, effective = snapshot
@@ -890,7 +893,7 @@ def _versions(root: Path, inputs: KnowledgeInputs, change: str) -> list[dict[str
 def report(root: Path, change: str, *, events_file: Path | None = None,
            extra_paths: list[str] | None = None, scope: list[str] | None = None,
            inputs: KnowledgeInputs | None = None) -> dict[str, Any]:
-    replay = inputs or read_inputs(root, events_file=events_file)
+    replay = inputs or read_inputs(root, change, events_file=events_file)
     policy, candidate = replay.policy, replay.candidate
     if policy is None:
         view: dict[str, Any] = {"coverage": "not_recorded", "revision": replay.revision}
@@ -913,7 +916,7 @@ def prepare(
     snapshot: tuple[bytes, Sequence[str]] | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """The exact payload for a new knowledge operation, or the original one on replay."""
-    path = events_file or root / ".harness/events.jsonl"
+    path = events_file or change_events_path(root, str(request.get("change_id")))
     policy = load_policy(root)
     _need(policy is not None, "no owner-activated knowledge policy")
     assert policy is not None
@@ -971,7 +974,7 @@ def validate_event(events_file: Path, event: Event, *,
     """Strict-writer check: knowledge operations and the delivery prerequisites."""
     from keepsail.core.events import HISTORICAL_KNOWLEDGE_EVENT_TYPES
 
-    root = events_file.parent.parent
+    root = workspace_of_log(events_file)
     if event.type in HISTORICAL_KNOWLEDGE_EVENT_TYPES:
         raise KnowledgeError(f"{event.type} belongs to the retired ledger-wide knowledge "
                              "protocol and is no longer written")
@@ -1199,7 +1202,7 @@ def plan_ready_scope(event: Event) -> list[str] | None:
 
 def check(root: Path, change: str, *, paths: list[str] | None = None,
           inputs: KnowledgeInputs | None = None) -> dict[str, Any]:
-    replay = inputs or read_inputs(root)
+    replay = inputs or read_inputs(root, change)
     view = report(root, change, inputs=replay)
     if view["coverage"] == "not_recorded":
         return view
@@ -1252,7 +1255,7 @@ def export_for_review(root: Path, change: str, kind: str, *,
     from keepsail.core.decisions import compute_body_hash
 
     _need(kind in EXPORT_KINDS, "export is for a plan or a code subject")
-    replay = inputs or read_inputs(root)
+    replay = inputs or read_inputs(root, change)
     if replay.policy is None:
         raise KnowledgeError("no owner-activated knowledge policy: no delivery obligation, "
                              "nothing to export", exit_code=3)

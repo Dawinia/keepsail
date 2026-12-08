@@ -1,0 +1,106 @@
+{
+  "event_id": "ev_01M5YGDS8ZHVS8T6PCCZZ2KX2Z",
+  "type": "historical_change_recovered",
+  "change_id": "2026-09-04-product-baseline",
+  "timestamp": "2026-10-27T11:02:46.303366Z",
+  "actor": {
+    "type": "agent",
+    "identifier": "change-recover"
+  },
+  "framework": "plain",
+  "framework_state": null,
+  "payload": {
+    "version": "historical-merge-recovery/v1",
+    "repository": "Dawinia/keepsail",
+    "source_commit": "60e2ecdcb22f4ce443aa29d65b7b23faa52a0cdf",
+    "pr": 126,
+    "source_sha256": "a1fd02cc9f6c81aad2fbfe1436fcfbd0379a2d844f9e0d179c9b6dafa9085109",
+    "source_path": ".harness/attestations/2026-09-04-product-baseline.jsonl",
+    "prefix_count": 10,
+    "merge_fact": {
+      "baseRefName": "main",
+      "body": "This records the owner-confirmed product architecture as the normative account and keeps the dated implementation coverage audit separate. Contributors can distinguish long-lived product commitments, knowledge authority and evolution, bounded delivery and traceability obligations from the capabilities currently implemented.\r\n\r\nThe architecture governs implementation discrepancies. The coverage report preserves partial coverage, missing evidence and conflicts rather than narrowing the product to fit existing code. This PR changes documentation and generated lifecycle evidence only; it does not implement the knowledge-control capabilities or claim architecture acceptance.\r\n\r\nThe branch includes the merged attestation repair from PR #125. Independent plan and exact-subject document review evidence are retained in the generated attestation. Fresh configured verification: 2321 passed, 22 skipped, 3 warnings; Ruff and mypy passed. Document/reference checks and decision checks including the merge-boundary reconcile check passed. The legacy initial scope estimate remains a nonmandatory advisory; approval commitments and recorded actual coverage govern the four document paths.\r\n\r\nChange: 2026-09-04-product-baseline\r\n\r\nThe owner subsequently authorized PR preparation after the documentation-only publication plan. No automatic merge or release is requested.\r\n\r\n<!-- super-harness:metadata -->\r\nChange: 2026-09-04-product-baseline\r\nTier: Normal\r\nVerification: passed\r\nImplementation started: 2026-10-21T06:52:38.266541Z\r\nsuper-harness version: v0.1.0\r\n<!-- /super-harness:metadata -->\r\n",
+      "headRefOid": "7002d6d0c9902ff8a0c247f0ad593fad46474314",
+      "mergeCommit": {
+        "oid": "60e2ecdcb22f4ce443aa29d65b7b23faa52a0cdf"
+      },
+      "mergedAt": "2026-10-22T09:30:11Z",
+      "state": "MERGED",
+      "url": "https://github.com/Dawinia/keepsail/pull/126"
+    },
+    "historical_recognition_digest": "41e290b360e52e83f5fd6e4538c4c465cbb758871e47c05972b28c8e251d41b4",
+    "historical_recognition": {
+      "version": "review-recognition/v1",
+      "enabled": true,
+      "process": {
+        "id": "codex-subagent-review",
+        "version": "codex-subagent-review/v1",
+        "kinds": [
+          "plan",
+          "code"
+        ],
+        "issuers": [
+          "codex-subagent"
+        ],
+        "evidence_forms": [
+          "json"
+        ],
+        "requirements": {
+          "execution": {
+            "boundary": "outside-super-harness-core",
+            "invoker": "implementation-agent",
+            "reviewer": "independent-codex-subagent"
+          },
+          "subject": "exact-frozen-plan-or-code-subject",
+          "retention": {
+            "object_identifier": "required",
+            "original_evidence": "required",
+            "provenance": "required",
+            "explicit_decision": [
+              "approve",
+              "reject"
+            ]
+          },
+          "non_approval": {
+            "execution_failure": true,
+            "empty_result": true,
+            "skip": true
+          },
+          "retry": {
+            "blocking_finding": "fix-and-re-review",
+            "per_review_confirmation": "not_required"
+          },
+          "owner_recognition": {
+            "id": "owner-recognition-2026-09-14-plan-authority",
+            "source": "owner-authorization-in-current-delivery-task",
+            "recorded_on": "2026-09-14",
+            "decision": "recognize",
+            "scope": [
+              "plan-review",
+              "code-review"
+            ],
+            "historical_effect": "no-retroactive-change-to-prior-skips",
+            "scope_boundary": "no-expansion-beyond-this-process"
+          }
+        },
+        "policy_digest": "41e290b360e52e83f5fd6e4538c4c465cbb758871e47c05972b28c8e251d41b4"
+      }
+    },
+    "expected_revision": "60d2bf380af3797755028c7b6602dc13beb452a781fe9ae865049bada8678fbf",
+    "merged_event": {
+      "event_id": "ev_01M5YGDS3AQW33N0XMREKD75NQ",
+      "type": "merged",
+      "change_id": "2026-09-04-product-baseline",
+      "timestamp": "2026-10-22T09:30:11Z",
+      "actor": {
+        "type": "ci",
+        "identifier": "historical-merge-recovery"
+      },
+      "framework": "plain",
+      "framework_state": null,
+      "payload": {
+        "merge_commit_sha": "60e2ecdcb22f4ce443aa29d65b7b23faa52a0cdf"
+      }
+    }
+  }
+}

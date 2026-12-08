@@ -42,7 +42,9 @@ def test_installed_entrypoint_drives_first_lifecycle_transitions(tmp_path: Path)
 
     event_objects = [
         json.loads(line)
-        for line in (workspace / ".harness" / "events.jsonl").read_text(
+        for line in (
+            workspace / ".harness" / "changes" / "windows-lifecycle-smoke" / "events.jsonl"
+        ).read_text(
             encoding="utf-8"
         ).splitlines()
         if line.strip()

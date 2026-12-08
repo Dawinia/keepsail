@@ -1,85 +1,64 @@
-"""Layer-2 CI merge gate (HG-DF item C) — attestation write + verify logic.
+"""Layer-2 CI merge gate -- attestation write + verify logic.
 
-The CLI calls this layer to write and verify committed evidence. Verification
-may read local Git objects and replay evidence; it does not fetch trust or review
-conclusions from the network.
+The CLI calls this layer to write and verify the one delivery record format,
+``attestation/v4`` (``keepsail.core.attestation_v4``). Verification reads
+local Git objects and replays retained evidence; it does not fetch trust,
+review or check conclusions from the network.
 
-What this proves (per design §2): for every changed file in a PR, there EXISTS
-a committed attestation declaring that file in scope, encoding a complete,
-correctly-ordered lifecycle reaching READY_TO_MERGE. Applicable policy requires
-either a genuine `code_review_passed` or a validated no-review decision. It does
-NOT prove the file was edited through the gated
-path (an actor who bypasses the editor but also runs a trivial covering
-lifecycle passes — deferred forgery-resistance, HG-12/B).
+What this proves: for every changed file in a PR, a newly added, committed
+attestation of a complete, correctly ordered lifecycle reaching READY_TO_MERGE
+covers it, and that delivery meets the obligations of the trusted base (plan
+and code review recognition or the no-review decision, required checks,
+knowledge, risk-boundary acceptance, disclosure). It does NOT prove the file was
+edited through the gated path, nor that a local history was not forged by its
+owner (``p-owner-env-not-adversary``).
+
+Attestation files of the retired formats (v1 event slices, v2/v3 records)
+already committed in a repository are left untouched and are not verified; a
+diff that adds or modifies one is refused.
 """
 
 from __future__ import annotations
 
-import json
 import posixpath
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import (
-    ApprovalError,
-    Recognition,
-    is_attestation_path,
-    load_recognition,
+from keepsail.core.approval import ApprovalError, is_attestation_path
+from keepsail.core.attestation_replay import (
+    derive_independence as derive_independence,
 )
 from keepsail.core.attestation_replay import (
-    _knowledge_attestation,
-    _new_contract_blockers,
-    _review_reference_blockers,
-    derive_independence,
-    gate_bypass_disclosure,
+    gate_bypass_disclosure as gate_bypass_disclosure,
 )
-from keepsail.core.attestation_replay import (
-    events_from_stateful_attestation as events_from_stateful_attestation,
+from keepsail.core.attestation_v4 import (
+    DIRECTORY,
+    attestation_path,
+    parse_v4_line,
+    serialize_v4,
+    verify_v4_delivery,
 )
-from keepsail.core.emit_validation import find_ordering_violations
-from keepsail.core.events import Event, EventSchemaError, effective_event_lines, parse_event_line
 from keepsail.core.git_diff import DiffEntry, parse_name_status_z
-from keepsail.core.reducer import derive_state
-from keepsail.core.scope_match import GitScopeError, resolve_commit, tracked_files_at_commit
+from keepsail.core.git_diff import canonical_path as canonical_path
+from keepsail.core.scope_match import GitScopeError
 
 ATTESTATIONS_DIRNAME = ".harness/attestations"
-# Reader-only rollout keeps this at v1 until the decoder is in the trusted base.
-# The subsequent producer release enables v2 without changing verifier selection.
-ATTESTATION_FORMAT = "v2"
-PLACEHOLDER_IDENTITY = "cli"
-MILESTONE_EVENTS: frozenset[str] = frozenset(
-    {"plan_approved", "implementation_complete", "code_review_passed"}
-)
 REQUIRED_STATE = "READY_TO_MERGE"
-
-
-def canonical_path(raw: str) -> str:
-    """Normalize to POSIX form: forward slashes, no leading './', collapsed
-    intra-path '.'/'..' segments (via ``posixpath.normpath``).
-
-    Applied to BOTH git-diff output and stored ``scope.files`` so set membership
-    is spelling-independent (``./src/x`` == ``src/x``). Note: a leading ``..`` or
-    an absolute path is preserved as-is (``normpath`` cannot resolve it without a
-    base) — git never emits such paths for tracked files, and a non-canonical
-    scope entry that fails to match simply fails closed (uncovered → FAIL).
-    """
-    p = raw.replace("\\", "/").strip()
-    p = posixpath.normpath(p)
-    return "" if p == "." else p
+OLD_FORMAT_MESSAGE = (
+    "attestation formats v1-v3 are no longer written or verified; write the delivery "
+    "record with `keepsail attest write <change>` (attestation/v4)")
 
 
 # --------------------------------------------------------------------------- #
 # git --name-status parsing
 # --------------------------------------------------------------------------- #
-
-
 def parse_name_status(raw: str) -> list[DiffEntry]:
-    """Parse ``git diff --name-status`` output into ``DiffEntry`` list.
+    """Parse ``git diff --name-status`` output into a ``DiffEntry`` list.
 
-    Each non-blank line is tab-separated: ``STATUS<TAB>PATH`` (A/M/D) or
-    ``R<score><TAB>OLD<TAB>NEW`` (rename/copy — two path columns). Paths are
-    canonicalized; blank lines and status-only lines are skipped.
+    NUL-delimited output uses the strict parser. Otherwise each non-blank line
+    is tab-separated: ``STATUS<TAB>PATH`` (A/M/D) or ``R<score><TAB>OLD<TAB>NEW``
+    (rename/copy). Paths are canonicalized; blank and status-only lines are skipped.
     """
     if "\0" in raw:
         return parse_name_status_z(raw)
@@ -97,246 +76,144 @@ def parse_name_status(raw: str) -> list[DiffEntry]:
 
 
 # --------------------------------------------------------------------------- #
-# Attestation extraction + write
+# Write
 # --------------------------------------------------------------------------- #
-def extract_change_events(events_file: Path, slug: str) -> list[str]:
-    """Return verbatim events.jsonl lines whose ``change_id == slug``, in append
-    order.
+def build_attestation(root: Path, change: str) -> dict[str, Any]:
+    """Freeze a completed Change's retained evidence into one ``attestation/v4`` record.
 
-    Raises ``ValueError`` if the file is missing or no line matches — a
-    silent-empty attestation would be a useless / misleading artifact.
+    Refuses (``ApprovalError``) whatever the merge gate would refuse that can
+    be known locally: an incomplete lifecycle, an unrecognized review, unmet
+    delivery or knowledge obligations, and required checks that have not all
+    passed for the frozen code subject's content.
     """
+    from keepsail.core.approval import resolve_contract_base
+    from keepsail.core.attestation_format import (
+        inactive_knowledge_checkpoint,
+        knowledge_trace,
+        make_snapshot,
+    )
+    from keepsail.core.attestation_v4 import make_v4, policy_identity
+    from keepsail.core.check_conclusions import (
+        latest_conclusions,
+        product_tree,
+        verify_check_conclusions,
+    )
+    from keepsail.core.context import _approval_lineage
+    from keepsail.core.knowledge import check, read_inputs
+    from keepsail.core.paths import change_events_path
+    from keepsail.core.review_basis import resolve_local_review_basis
+    from keepsail.core.review_verdict import read_change_events
+    from keepsail.core.risk_boundary import read_checks, read_policy_side
+    from keepsail.core.scope_match import resolve_commit
+    from keepsail.core.transition_guard import (
+        require_owner_acceptance,
+        validate_delivery_obligations,
+    )
+
+    events_file = change_events_path(root, change)
     if not events_file.exists():
-        raise ValueError(f"events file not found: {events_file}")
-    out: list[str] = []
-    for raw in events_file.read_text(encoding="utf-8").splitlines():
-        s = raw.strip()
-        if not s:
-            continue
-        try:
-            obj = json.loads(s)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict) and obj.get("change_id") == slug:
-            out.append(raw)
-    if not out:
-        raise ValueError(f"no events for change {slug!r} in {events_file}")
-    return out
-
-
-def write_attestation(events_file: Path, attestations_dir: Path, slug: str, *,
-                      format_version: str | None = None) -> Path:
-    """Snapshot the per-change event slice to ``<attestations_dir>/<slug>.jsonl``
-    (idempotent overwrite)."""
-    from keepsail.core.knowledge import load_policy, read_inputs
-    selected = format_version or ATTESTATION_FORMAT
-    if selected not in {"v1", "v2", "v3"}:
-        raise ValueError("unsupported attestation output format")
-    root = events_file.parent.parent
-    if format_version != "v3":
-        from keepsail.core.approval import (
-            ApprovalError,
-            recognition_contract_active,
-            resolve_contract_base,
-        )
-        from keepsail.core.git_objects import optional_regular_blob_text
-        from keepsail.core.strict_yaml import parse_unique_yaml
-
-        try:
-            base = resolve_contract_base(root)
-        except ApprovalError:
-            if recognition_contract_active(root):
-                raise
+        raise ApprovalError(f"no events for change {change!r}")
+    inputs = read_inputs(root, events_file=events_file)
+    state = inputs.states.get(change)
+    if state is None or state.current_state != REQUIRED_STATE:
+        raise ApprovalError("an attestation requires a completed Change (READY_TO_MERGE); "
+                            f"{change!r} is {state.current_state if state else 'unknown'}")
+    approval = state.effective_approval
+    code = state.current_code_subject
+    if not isinstance(approval, dict) or not isinstance(code, dict):
+        raise ApprovalError("an attestation requires an effective plan approval and a frozen "
+                            "code subject")
+    base = resolve_contract_base(root)
+    side = read_policy_side(root, base)
+    events = read_change_events(events_file, change)
+    evidence = {item["evidence_id"]: item for item in state.evidence_references}
+    plan_evidence = evidence.get(approval["evidence_id"])
+    if not isinstance(plan_evidence, dict):
+        raise ApprovalError("the attestation needs the retained plan review evidence")
+    bases: dict[str, Any] = {"plan": None, "code": None}
+    authorization: dict[str, Any] | None = None
+    builtin_version = "keepsail-baseline/v1"
+    if side.state == "enabled":
+        basis = validate_delivery_obligations(root, events_file, state, code)
+        builtin_version = basis.get("builtin_version", builtin_version)
+        plan_basis = resolve_local_review_basis(root, events_file, state, plan_evidence,
+                                                expected_base=base)
+        bases["plan"] = {k: v for k, v in plan_basis.items() if k != "trusted_base"}
+        if basis.get("code_review_required", True):
+            review = next((event for event in reversed(events)
+                           if event.type == "code_review_passed"
+                           and event.payload.get("code_subject", {}).get("subject_id")
+                           == code["subject_id"]), None)
+            code_evidence = evidence.get(review.payload.get("evidence_id")) if review else None
+            if not isinstance(code_evidence, dict):
+                raise ApprovalError("the attestation needs the retained code review evidence")
+            code_basis = resolve_local_review_basis(root, events_file, state, code_evidence,
+                                                    expected_base=base)
+            bases["code"] = {k: v for k, v in code_basis.items() if k != "trusted_base"}
         else:
-            trusted = optional_regular_blob_text(root, base, ".harness/review-recognition.yaml")
-            raw = parse_unique_yaml(trusted) if trusted is not None else None
-            if (isinstance(raw, dict) and raw.get("enabled") is True
-                    and raw.get("version") == "review-recognition/v2"):
-                from keepsail.core.effective_policy import load_effective_v2
+            from keepsail.core.no_review import verify_no_review_binding
 
-                load_effective_v2(root, base)
-                if format_version is not None:
-                    raise ValueError("active delivery policy requires v3 attestation")
-                selected = "v3"
-            elif (isinstance(raw, dict) and raw.get("enabled") is True
-                  and raw.get("version") == "review-recognition/v1"):
-                state = read_inputs(root, events_file=events_file).states.get(slug)
-                if (state is not None and isinstance(state.effective_approval, dict)
-                        and isinstance(state.current_code_subject, dict)):
-                    from keepsail.core.transition_guard import validate_delivery_obligations
+            no_review = next((event for event in reversed(events)
+                              if event.type == "code_review_not_required"
+                              and event.payload.get("subject_id") == code["subject_id"]), None)
+            if no_review is None or no_review.payload.get("trusted_base") != base:
+                raise ApprovalError("the attestation lacks the current no-review decision")
+            verify_no_review_binding(root, no_review, code)
+        accepted = None
+        if basis["mode"] == "accepted":
+            accepted = next((event for event in reversed(events)
+                             if event.event_id == basis.get("acceptance_event_id")), None)
+            if accepted is None:
+                raise ApprovalError("the policy acceptance used by this delivery is not retained")
+    else:
+        # No enabled policy at the trusted base: a change to the required checks or
+        # a listed workflow file still needs the declaration and the owner's
+        # acceptance (plan C2.1).
+        from keepsail.core.risk_boundary import delivery_risk_boundary
 
-                    basis = validate_delivery_obligations(
-                        root, events_file, state, state.current_code_subject,
-                    )
-                    if basis["mode"] == "accepted":
-                        if format_version is not None:
-                            raise ValueError("a risk-boundary change requires v3 attestation")
-                        selected = "v3"
-    if ATTESTATION_FORMAT == "v1" and selected in {"v2", "v3"}:
-        raise ValueError("reader-only release cannot produce v2/v3; upgrade the producer first")
-    policy = load_policy(root)
-    if selected == "v3":
-        from keepsail.core.approval import canonical_json
-        from keepsail.engineering.attestation_v3 import build_v3_attestation
+        boundary = delivery_risk_boundary(root, base=base, head=resolve_commit(root))
+        accepted = (require_owner_acceptance(boundary, state, events_file)
+                    if boundary.changed else None)
+    if accepted is not None:
+        # Actor and time live on the event envelope, not in the payload.
+        authorization = {"acceptance": accepted.payload, "event_id": accepted.event_id,
+                         "actor": {"type": accepted.actor.type,
+                                   "identifier": accepted.actor.identifier},
+                         "ts": accepted.timestamp}
+    contract = read_checks(root, base, strict=side.v2 is not None)
+    found = latest_conclusions(events, product_tree(root, code["head"]))
+    conclusions = found[1] if found is not None else None
+    verify_check_conclusions(root, conclusions, trusted_base=base, head=resolve_commit(root),
+                             required_contract=contract, builtin_version=builtin_version,
+                             risk_acceptance=(authorization or {}).get("acceptance"))
+    assert conclusions is not None
+    if inputs.policy is not None:
+        check(root, change, inputs=inputs)  # unmet obligations fail before anything is written
+        checkpoint = knowledge_trace(resolve_commit(root))
+    else:
+        checkpoint = inactive_knowledge_checkpoint()
+    lineage = _approval_lineage(root, change, approval, lines=inputs.effective_lines,
+                                effective=True)
+    snapshot = make_snapshot(change, inputs, checkpoint, lineage)
+    return make_v4(change_id=change, trusted_base=base, policy=policy_identity(side),
+                   recognition_basis=bases, authorization=authorization,
+                   check_conclusions=conclusions, lifecycle=snapshot)
 
-        record = build_v3_attestation(root, events_file, slug)
-        out_path = attestations_dir / "v3" / f"{slug}.jsonl"
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        content = canonical_json(record) + "\n"
-        if not out_path.exists() or out_path.read_text(encoding="utf-8") != content:
-            out_path.write_text(content, encoding="utf-8", newline="\n")
-        return out_path
-    if format_version == "v2" and policy is None:
-        raise ValueError("v2 requires an activated knowledge policy")
-    if policy is not None and selected == "v2":
-        from keepsail.core.attestation_format import knowledge_trace, make_attestation
-        from keepsail.core.context import _approval_lineage
-        from keepsail.core.knowledge import check
-        from keepsail.core.scope_match import resolve_commit
-        inputs = read_inputs(root, events_file=events_file)
-        state = inputs.states[slug]
-        check(root, slug, inputs=inputs)  # unmet obligations fail before anything is written
-        record = make_attestation(slug, inputs, knowledge_trace(resolve_commit(root)),
-                                  _approval_lineage(root, slug, state.effective_approval,
-                                                    lines=inputs.effective_lines, effective=True))
-        out_path = attestations_dir / "v2" / f"{slug}.jsonl"
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        content = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
-        if not out_path.exists() or out_path.read_text(encoding="utf-8") != content:
-            out_path.write_text(content, encoding="utf-8")
-        return out_path
-    lines = extract_change_events(events_file, slug)
-    attestations_dir.mkdir(parents=True, exist_ok=True)
-    out_path = attestations_dir / f"{slug}.jsonl"
-    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+def write_attestation(root: Path, change: str) -> Path:
+    """Write ``.harness/attestations/v4/<change>.jsonl`` (idempotent)."""
+    record = build_attestation(root, change)
+    out_path = root / attestation_path(change)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    content = serialize_v4(record)
+    if not out_path.exists() or out_path.read_bytes() != content:
+        out_path.write_bytes(content)
     return out_path
 
 
 # --------------------------------------------------------------------------- #
 # Verification
 # --------------------------------------------------------------------------- #
-def check_attestation(
-    attestation_path: Path, slug: str, *, recognition: Recognition | None = None
-) -> list[str]:
-    """Return blocker strings for one attestation file (empty list = OK).
-
-    The filename↔content binding is checked FIRST (and short-circuits) so a slug
-    mismatch FAILs cleanly rather than ``KeyError``-ing on the state lookup.
-    Reuses ``derive_state`` + ``find_ordering_violations`` unchanged.
-    A trusted recognition contract delegates review authority checks to
-    ``verify_attestations``' mandatory new-contract validation. Without that
-    context, direct callers retain legacy receipt enforcement.
-    """
-    blockers: list[str] = []
-    try:
-        states = derive_state(attestation_path)
-    except (ApprovalError, EventSchemaError) as exc:
-        return [f"attestation {slug}: invalid lifecycle evidence: {exc}"]
-    if set(states.keys()) != {slug}:
-        blockers.append(
-            f"attestation {attestation_path.name}: filename slug {slug!r} does "
-            f"not match contained change_id(s) {sorted(states.keys())}"
-        )
-        return blockers
-    violations = find_ordering_violations(attestation_path, slug)
-    if violations:
-        blockers.append(
-            f"attestation {slug}: lifecycle ordering invalid "
-            f"({len(violations)} violation(s); first: {violations[0].reason})"
-        )
-    cs = states[slug]
-    if cs.current_state != REQUIRED_STATE:
-        blockers.append(f"attestation {slug}: state is {cs.current_state}, not {REQUIRED_STATE}")
-    missing = sorted(MILESTONE_EVENTS - set(cs.event_counts.keys()))
-    if missing:
-        blockers.append(f"attestation {slug}: missing milestone event(s) {missing}")
-    events: list[Event] = []
-    for raw in effective_event_lines(
-        attestation_path.read_bytes().decode("utf-8").splitlines(keepends=True)
-    ):
-        try:
-            event = parse_event_line(raw)
-        except EventSchemaError:
-            continue
-        if event.change_id == slug:
-            events.append(event)
-    if recognition is None:
-        blockers.extend(_review_receipt_blockers(events, slug))
-        blockers.extend(_review_reference_blockers(events, slug))
-    return blockers
-
-
-def _review_receipt_blockers(events: list[Event], slug: str) -> list[str]:
-    """Require imported receipts once a stream opts into the new run protocol."""
-
-    if not any(event.type == "review_round_started" for event in events):
-        return []  # Historical lifecycle events remain readable and verifiable.
-    milestone = next(
-        (event for event in reversed(events) if event.type == "code_review_passed"),
-        None,
-    )
-    if milestone is None or milestone.payload.get("skipped") is True:
-        return []
-    receipt_ids = milestone.payload.get("receipt_ids")
-    if (
-        not isinstance(receipt_ids, list)
-        or not receipt_ids
-        or any(not isinstance(receipt_id, str) or not receipt_id for receipt_id in receipt_ids)
-    ):
-        return [f"attestation {slug}: protocol code review approval has no imported receipt_ids"]
-    imported: dict[str, str] = {}
-    for event in events:
-        if event.type != "review_result_imported":
-            continue
-        receipt = event.payload.get("receipt")
-        if not isinstance(receipt, dict):
-            continue
-        receipt_id = receipt.get("receipt_id")
-        source = receipt.get("source")
-        if isinstance(receipt_id, str) and isinstance(source, str):
-            imported[receipt_id] = source
-    missing_receipts = [receipt_id for receipt_id in receipt_ids if receipt_id not in imported]
-    if missing_receipts:
-        return [
-            f"attestation {slug}: code review references missing imported receipt(s) "
-            f"{missing_receipts}"
-        ]
-    expected_sources = milestone.payload.get("independent_sources")
-    if isinstance(expected_sources, list) and set(expected_sources) != {
-        imported[receipt_id] for receipt_id in receipt_ids
-    }:
-        return [f"attestation {slug}: imported receipt sources do not match independent_sources"]
-    return []
-
-
-def _trusted_recognition(root: Path, *, base: str | None) -> Recognition | None:
-    """Load the trusted-base contract, or identify the legacy first-cutover case."""
-    if base is not None:
-        # The CLI has already failed closed if Git cannot resolve the merge
-        # base.  Keep the pure verifier's legacy/unit-test path tolerant of a
-        # synthetic base ref while preserving strict policy parsing whenever
-        # the trusted commit is reachable.
-        try:
-            commit = resolve_commit(root, base)
-        except GitScopeError:
-            return None
-        try:
-            tracked = tracked_files_at_commit(root, commit)
-        except GitScopeError:
-            return None
-        if ".harness/review-recognition.yaml" not in tracked:
-            return None
-    try:
-        return load_recognition(root, ref=base) if base is not None else load_recognition(root)
-    except ApprovalError as exc:
-        if str(exc) in {
-            "review recognition policy is not configured",
-            "no review process is enabled by user recognition",
-        }:
-            return None
-        raise
-
-
 @dataclass
 class AttestationVerdict:
     ok: bool
@@ -354,238 +231,129 @@ class AttestationVerdict:
 def _is_attestation_path(canonical: str) -> bool:
     # Only actual attestation EVIDENCE (.jsonl) is exempt from the subject set.
     # A non-.jsonl file committed under the dir (e.g. .harness/attestations/x.py)
-    # must stay a subject requiring coverage — otherwise it would be neither
-    # subject nor evidence and escape the gate entirely (fail-OPEN, B1 / §5).
+    # must stay a subject requiring coverage -- otherwise it would be neither
+    # subject nor evidence and escape the gate entirely (fail-OPEN).
     return is_attestation_path(canonical)
+
+
+def _v4_slug(path: str) -> str | None:
+    if posixpath.dirname(path) != DIRECTORY or not path.endswith(".jsonl"):
+        return None
+    return posixpath.basename(path)[: -len(".jsonl")]
+
+
+def _policy_basis(root: Path, base: str, *, repository_id: str | None,
+                  target_ref: str | None) -> dict[str, Any]:
+    from keepsail.core.attestation_v4 import policy_identity
+    from keepsail.core.risk_boundary import read_checks, read_policy_side
+    from keepsail.core.scope_match import resolve_commit
+
+    commit = resolve_commit(root, base)
+    side = read_policy_side(root, commit)
+    if side.v2 is not None:
+        from keepsail.core.effective_policy import load_effective_v2
+
+        checks_digest = load_effective_v2(root, commit).checks["digest"]
+    else:
+        checks_digest = read_checks(root, commit, strict=False)["digest"]
+    # The committed base is the effective policy; identities, when supplied by
+    # the host workflow, are reported as given.
+    return {"trusted_base": commit, **policy_identity(side),
+            "required_checks_digest": checks_digest, "source": "committed-trusted-base",
+            "repository_id": repository_id, "target_ref": target_ref}
 
 
 def verify_attestations(
     root: Path,
     diff_entries: list[DiffEntry],
     *,
-    base: str | None = None,
-    head: str | None = None,
+    base: str,
+    head: str,
     repository_id: str | None = None,
     target_ref: str | None = None,
 ) -> AttestationVerdict:
-    """Core merge-gate verdict (design §4.2). Fail-closed: any blocker → not ok.
+    """Core merge-gate verdict. Fail-closed: any blocker -> not ok.
 
-    A subject file (every changed path that is NOT under the attestations dir)
-    passes only if it is in the validated actual coverage (legacy: ``scope.files``)
-    of a complete, ordered,
-    READY_TO_MERGE attestation that is newly ADDED in this diff and covers at
-    least one subject of this diff.
+    A subject file (every changed path that is not attestation evidence) passes
+    only if it is in the validated coverage of an ``attestation/v4`` record
+    newly ADDED in this diff that covers at least one subject of this diff.
     """
+    from keepsail.core.git_objects import regular_blob_bytes
+
     blockers: list[str] = []
     subjects: set[str] = set()
-    attestation_entries: list[DiffEntry] = []
-
+    added: list[tuple[str, str]] = []
+    touches_evidence = False
     for e in diff_entries:
-        if any(_is_attestation_path(p) for p in e.paths):
-            attestation_entries.append(e)
         for p in e.paths:
             if not _is_attestation_path(p):
                 subjects.add(p)
-
-    # Attestation files must be ADD-only (closes the "edit a trusted attestation
-    # to fabricate" vector). Collect the slugs of newly-added attestations.
-    added_attestations: list[tuple[str, str]] = []
-    for e in attestation_entries:
-        if e.status != "A":
-            blockers.append(
-                f"attestation file changed with status {e.status!r} (only "
-                f"newly-ADDED attestations are allowed): {list(e.paths)}"
-            )
-            continue
-        for p in e.paths:
-            if _is_attestation_path(p) and p.endswith(".jsonl"):
-                added_attestations.append((posixpath.basename(p)[: -len(".jsonl")], p))
+                continue
+            touches_evidence = True
+            slug = _v4_slug(p)
+            if slug is None:
+                blockers.append(f"old-format attestation {p} ({e.status}): {OLD_FORMAT_MESSAGE}")
+            elif e.status != "A":
+                blockers.append(f"attestation file changed with status {e.status!r} (only "
+                                f"newly-ADDED attestations are allowed): {list(e.paths)}")
+            else:
+                added.append((slug, p))
 
     covered: set[str] = set()
     validated: list[str] = []
     validated_paths: dict[str, str] = {}
-    v3_independence: dict[str, dict[str, Any]] = {}
-    v3_gate_bypasses: dict[str, dict[str, Any]] = {}
+    independence: dict[str, dict[str, Any]] = {}
+    gate_bypasses: dict[str, dict[str, Any]] = {}
     delivery_decisions: dict[str, dict[str, Any]] = {}
     policy_basis: dict[str, Any] = {}
-    active_v2 = False
-    if base and head:
-        from keepsail.core.git_objects import optional_regular_blob_text
-        from keepsail.core.strict_yaml import parse_unique_yaml
-
+    if subjects or touches_evidence:
         try:
-            trusted_text = optional_regular_blob_text(
-                root, base, ".harness/review-recognition.yaml"
-            )
-            trusted = parse_unique_yaml(trusted_text) if trusted_text is not None else None
-            if (isinstance(trusted, dict) and trusted.get("enabled") is True
-                    and trusted.get("version") == "review-recognition/v2"):
-                active_v2 = True
-                from keepsail.core.effective_policy import load_effective_v2
-
-                snapshot = load_effective_v2(root, base)
-                # The committed base is the effective policy; identities, when
-                # supplied by the host workflow, are reported as given.
-                policy_basis = {"trusted_base": snapshot.commit,
-                                "policy_digest": snapshot.policy.policy_digest,
-                                "required_checks_digest": snapshot.checks["digest"],
-                                "source": "committed-trusted-base",
-                                "repository_id": repository_id, "target_ref": target_ref}
-                for slug, path in added_attestations:
-                    if path != f"{ATTESTATIONS_DIRNAME}/v3/{slug}.jsonl":
-                        blockers.append(f"attestation {slug}: active policy requires v3 evidence")
+            policy_basis = _policy_basis(root, base, repository_id=repository_id,
+                                         target_ref=target_ref)
         except (ApprovalError, GitScopeError, ValueError, TypeError) as exc:
             blockers.append(f"trusted review policy cannot be read: {exc}")
-    for slug, relative in added_attestations:
-        if sum(s == slug for s, _ in added_attestations) != 1:
+    for slug, relative in added:
+        if sum(s == slug for s, _ in added) != 1:
             blockers.append(f"attestation {slug}: ambiguous duplicate slug in the diff")
             continue
-        if relative == f"{ATTESTATIONS_DIRNAME}/v3/{slug}.jsonl":
-            if not all((base, head)):
-                blockers.append(f"attestation {slug}: v3 requires the trusted base and head")
-                continue
-            from keepsail.core.attestation_v3 import parse_v3_line
-            from keepsail.core.attestation_v3_verify import verify_v3_delivery, verify_v3_transition
-            from keepsail.core.git_objects import regular_blob_bytes
-
-            try:
-                assert base is not None and head is not None
-                record = parse_v3_line(regular_blob_bytes(root, head, relative))
-                if record["change_id"] != slug:
-                    raise ApprovalError("v3 filename and Change differ")
-                verifier = verify_v3_delivery if active_v2 else verify_v3_transition
-                result = verifier(root, record, base=base, head=head)
-            except (ApprovalError, GitScopeError, ValueError, KeyError, TypeError) as exc:
-                blockers.append(f"attestation {slug}: v3 transition invalid: {exc}")
-                continue
-            this_covered = set(result["coverage"])
-            if not (this_covered & subjects):
-                blockers.append(f"attestation {slug}: its scope covers no file in this diff")
-                continue
-            covered |= this_covered
-            validated.append(slug)
-            validated_paths[slug] = relative
-            v3_independence[slug] = result["independence"]
-            v3_gate_bypasses[slug] = result["gate_bypass"]
-            if "code_review_required" in result:
-                delivery_decisions[slug] = {
-                    "trusted_base": result["trusted_base"],
-                    "policy_digest": result["policy_digest"],
-                    "code_review_required": result["code_review_required"],
-                    "reason": result["code_review_reason"],
-                    "required_checks_digest": result["required_checks_digest"],
-                    "required_checks": result["required_checks"],
-                    "required_project_checks": result["required_project_checks"],
-                    "required_total_checks": result["required_total_checks"],
-                    "builtin_checks_version": result["builtin_checks_version"],
-                    "risk_boundary": result.get("risk_boundary"),
-                }
-            continue
-        att_path = root / relative
-        if not att_path.exists():
-            blockers.append(f"attestation file for {slug!r} not found at head")
-            continue
+        if policy_basis == {}:
+            continue  # the trusted policy is unreadable; reported once above
         try:
-            recognition = _trusted_recognition(root, base=base)
-        except ApprovalError as exc:
-            blockers.append(f"attestation {slug}: review recognition is not usable: {exc}")
+            record = parse_v4_line(regular_blob_bytes(root, head, relative))
+            if record["change_id"] != slug:
+                raise ApprovalError("filename and Change differ")
+            result = verify_v4_delivery(root, record, base=base, head=head,
+                                        entries=diff_entries)
+        except (ApprovalError, GitScopeError, OSError, ValueError, KeyError, TypeError) as exc:
+            prefix = f"attestation {slug}: "
+            blockers.append(prefix + str(exc).replace(prefix, ""))
             continue
-        if recognition is not None and base is None:
-            blockers.append(f"attestation {slug}: recognized delivery requires a trusted base")
-            continue
-        # Historical rounds do not select the current review contract. When a
-        # trusted contract is active, its full authority checks below replace
-        # legacy receipt checks; an evidence marker alone grants no exemption.
-        att_blockers = check_attestation(att_path, slug, recognition=recognition)
-        if att_blockers:
-            blockers.extend(att_blockers)
-            continue
-        cs = derive_state(att_path)[slug]
-        try:
-            _knowledge_attestation(root, att_path, cs, base=base, head=head)
-        except (ApprovalError, ValueError, KeyError, TypeError) as exc:
-            blockers.append(f"attestation {slug}: knowledge evidence invalid: {exc}")
-            continue
-        if recognition is not None and cs.effective_approval is None:
-            blockers.append(
-                f"attestation {slug}: active review recognition requires an effective plan approval"
-            )
-            continue
-        elif recognition is not None:
-            att_blockers = _new_contract_blockers(
-                root,
-                cs,
-                slug,
-                diff_entries,
-                recognition=recognition,
-                base=base,
-                head=head,
-                attestation_path=att_path,
-            )
-            blockers.extend(att_blockers)
-            if att_blockers:
-                continue
-            if base is not None:
-                from keepsail.core.git_objects import regular_blob_text
-                from keepsail.core.verification_config import (
-                    parse_verification_config,
-                    required_check_contract,
-                )
-                from keepsail.core.verification_evidence import verify_check_evidence
-
-                try:
-                    trusted_base = resolve_commit(root, base)
-                    trusted_config = parse_verification_config(regular_blob_text(
-                        root, trusted_base, ".harness/verification.yaml"))
-                    if not isinstance(cs.current_code_subject, dict):
-                        raise ApprovalError("verification has no current code subject")
-                    verify_check_evidence(
-                        cs.current_verification,
-                        subject_id=str(cs.current_code_subject["subject_id"]),
-                        required_contract=required_check_contract(trusted_config),
-                        builtin_version="keepsail-baseline/v1", trusted_base=trusted_base,
-                    )
-                except (ApprovalError, GitScopeError, OSError, ValueError, KeyError) as exc:
-                    blockers.append(f"attestation {slug}: new recognized delivery requires valid "
-                                    f"verification check evidence: {exc}")
-                    continue
-        # Recognized approvals validate actual coverage above. Initial scope is
-        # only an estimate in that contract; historical lifecycles retain it.
-        this_covered = (
-            {item["path"] for item in cs.coverage_manifest
-             if isinstance(item, dict) and isinstance(item.get("path"), str)}
-            if recognition is not None
-            else {canonical_path(f) for f in cs.scope.get("files", [])}
-        )
+        this_covered = set(result["coverage"])
         if not (this_covered & subjects):
-            blockers.append(
-                f"attestation {slug}: its scope covers no file in this diff "
-                "(stale or forward-planted)"
-            )
+            blockers.append(f"attestation {slug}: its coverage includes no file in this diff "
+                            "(stale or forward-planted)")
             continue
         covered |= this_covered
         validated.append(slug)
         validated_paths[slug] = relative
-        disclosure = independence_for_attestation(att_path)
-        # Both roles, same bar. Plan review joined on the cut that made a plan-reviewer
-        # skip reachable after a rejection; leaving it off would have shipped the escape
-        # hatch and the missing signal together.
-        for role, label in (("code_review", "code review"), ("plan_review", "plan review")):
-            row = disclosure[role]
-            if row["skipped"] and not row["override"]:
-                blockers.append(
-                    f"attestation {slug}: {label} was skipped without --override "
-                    "(a deliberate `review skip --override --reason ...` is required to merge)"
-                )
-        gb = gate_bypass_for_attestation(att_path)
-        if gb["undisclosed"] > 0:
-            blockers.append(
-                f"attestation {slug}: the gate was bypassed {gb['undisclosed']} time(s) "
-                f"during this change without disclosure (a deliberate "
-                f'`attest write {slug} --disclose-gate-bypass "<reason>"` is required to merge)'
-            )
+        independence[slug] = result["independence"]
+        gate_bypasses[slug] = result["gate_bypass"]
+        delivery_decisions[slug] = {
+            "trusted_base": result["trusted_base"],
+            "policy_version": result["policy_version"],
+            "policy_digest": result["policy_digest"],
+            "code_review_required": result["code_review_required"],
+            "reason": result["code_review_reason"],
+            "required_checks_digest": result["required_checks_digest"],
+            "required_checks": result["required_checks"],
+            "required_project_checks": result["required_project_checks"],
+            "required_total_checks": result["required_total_checks"],
+            "builtin_checks_version": result["builtin_checks_version"],
+            "candidate_workflows": result["candidate_workflows"],
+            "risk_boundary": result.get("risk_boundary"),
+        }
 
-    if base and head:
+    if subjects and policy_basis:
         from keepsail.core.transition_guard import risk_boundary_change_required
 
         try:
@@ -593,7 +361,7 @@ def verify_attestations(
                     and not any(delivery.get("risk_boundary")
                                 for delivery in delivery_decisions.values())):
                 blockers.append("a change to the recognition policy or required checks needs a "
-                                "verified v3 delivery carrying the owner's policy acceptance")
+                                "verified attestation carrying the owner's policy acceptance")
         except (ApprovalError, GitScopeError, ValueError, KeyError, TypeError) as exc:
             blockers.append(f"delivery obligations are invalid: {exc}")
     for f in sorted(subjects - covered):
@@ -606,58 +374,8 @@ def verify_attestations(
         covered=sorted(covered),
         attestations=validated,
         attestation_paths=validated_paths,
-        independence=v3_independence,
-        gate_bypasses=v3_gate_bypasses,
+        independence=independence,
+        gate_bypasses=gate_bypasses,
         policy_basis=policy_basis,
         delivery_decisions=delivery_decisions,
     )
-
-
-# --------------------------------------------------------------------------- #
-# HG-12 cut 1: review-independence disclosure (substrate, NOT enforcement)
-# --------------------------------------------------------------------------- #
-
-
-def independence_for_attestation(att_path: Path) -> dict[str, Any]:
-    """Read an attestation file tolerantly and derive independence.
-
-    Tolerant parse (warn-equivalent skip of malformed lines, never raise) so the
-    non-failing disclosure path can never crash an otherwise-passing
-    ``attest verify`` — mirrors the reducer / ``check_attestation`` policy.
-    """
-    events: list[Event] = []
-    lines = att_path.read_bytes().decode("utf-8").splitlines(keepends=True)
-    for raw in effective_event_lines(lines):
-        s = raw.strip()
-        if not s:
-            continue
-        try:
-            events.append(parse_event_line(s))
-        except EventSchemaError:
-            continue
-    return derive_independence(events)
-
-
-# --------------------------------------------------------------------------- #
-# Gate-bypass disclosure (escape-hatch hardening, Part C) — merge blocker
-# --------------------------------------------------------------------------- #
-
-
-def gate_bypass_for_attestation(att_path: Path) -> dict[str, Any]:
-    """Read an attestation file tolerantly and derive gate-bypass disclosure.
-
-    Mirrors ``independence_for_attestation``'s tolerant parse: malformed lines
-    are skipped (never raise) so the merge-gate blocker can never crash on a
-    partially-corrupt attestation.
-    """
-    events: list[Event] = []
-    lines = att_path.read_bytes().decode("utf-8").splitlines(keepends=True)
-    for raw in effective_event_lines(lines):
-        s = raw.strip()
-        if not s:
-            continue
-        try:
-            events.append(parse_event_line(s))
-        except EventSchemaError:
-            continue
-    return gate_bypass_disclosure(events)

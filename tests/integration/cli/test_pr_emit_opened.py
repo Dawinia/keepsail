@@ -46,7 +46,7 @@ from click.testing import CliRunner
 from keepsail.cli import main
 from keepsail.cli.pr import pr_group
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path, change_log_paths
 from keepsail.core.ulid import new_event_id
 from keepsail.core.writer import EventWriter
 from keepsail.engineering.gh import GhError
@@ -57,6 +57,7 @@ from keepsail.exit_codes import (
     EXIT_NO_CONFIG,
     EXIT_OK,
 )
+from tests.change_logs import all_lines
 
 # Mock at the SENSOR import site (Phase 12 pattern): the dispatcher
 # transitively calls these through PRDecorator.check().
@@ -94,18 +95,12 @@ def _seed_intent_declared(root: Path, change_id: str) -> None:
     at least one ``intent_declared`` on the change before ``pr_opened`` is legal.
     """
     (root / ".harness").mkdir(parents=True, exist_ok=True)
-    writer = EventWriter(events_path(root))
+    writer = EventWriter(change_events_path(root, change_id))
     writer.emit(_evt(change_id, "intent_declared", {"description": "x"}))
 
 
 def _read_events(root: Path) -> list[dict[str, Any]]:
-    if not events_path(root).exists():
-        return []
-    return [
-        json.loads(line)
-        for line in events_path(root).read_text().splitlines()
-        if line.strip()
-    ]
+    return [json.loads(line) for line in all_lines(root)]
 
 
 def _read_event_types(root: Path) -> list[str]:
@@ -496,5 +491,4 @@ def test_invalid_slug_exits_1_before_emit(tmp_path: Path) -> None:
     assert "invalid change" in err
     assert "feature/foo" in err
     # No event file should have been touched (gate fires before EventWriter).
-    events_file = tmp_path / ".harness" / "events.jsonl"
-    assert not events_file.exists() or events_file.read_text().strip() == ""
+    assert all(not log.read_text().strip() for log in change_log_paths(tmp_path))

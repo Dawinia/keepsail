@@ -12,24 +12,42 @@ execution:
   mode: parallel
   max_parallelism: 4
   fail_fast: false
-# HG-D self-host (2026-06-02): the launcher selects the repository's native
-# `.venv/Scripts` or `.venv/bin` toolchain. The command is direct argv, so a
-# Windows cmd assignment cannot be mistaken for a successful check.
+# Required checks of this repository (plan 2026-12-06-delivery-cost-from-axioms
+# C7.1). Their conclusions come from the host CI, never from a local run:
+# `keepsail verify` reports them as CI-sourced and does not execute them, and
+# `keepsail checks import <change>` reads the GitHub check runs of the
+# candidate commit and records each listed job's conclusion. A check passes only
+# when every listed job (exact check-run name) succeeded on a commit whose
+# product content equals the candidate's.
+# - ruff / mypy: the `lint` job of lint.yml runs `ruff check src tests scripts`
+#   and `mypy` (configured for src in pyproject.toml).
+# - pytest: the matrix jobs of test.yml run `pytest -v -m "not e2e"` and the
+#   `e2e` job runs `pytest -v -m e2e`; together they are the full suite.
+#   Matrix check-run names follow GitHub's default "<job> (<python>, <os>)",
+#   in the order of the matrix keys.
 checks:
 - id: ruff
-  command: [python, -m, scripts.run_project_check, ruff, check, src, tests, scripts]
+  source:
+    ci:
+      workflow: .github/workflows/lint.yml
+      jobs: [lint]
   must_pass: true
 - id: mypy
-  command: [python, -m, scripts.run_project_check, mypy, src]
+  source:
+    ci:
+      workflow: .github/workflows/lint.yml
+      jobs: [lint]
   must_pass: true
 - id: pytest
-  command: [python, -m, scripts.run_project_check, pytest, -q]
+  source:
+    ci:
+      workflow: .github/workflows/test.yml
+      jobs:
+      - pytest (3.10, ubuntu-latest)
+      - pytest (3.11, ubuntu-latest)
+      - pytest (3.12, ubuntu-latest)
+      - pytest (3.13, ubuntu-latest)
+      - pytest (3.13, macos-latest)
+      - e2e
   must_pass: true
-  # Local self-host: the suite runs serially. Measured on this Windows machine
-  # at 1725s (2791 passed; 2026-11-28, commit 8286596, change
-  # 2026-11-27-git-subprocess-cost), below the 2000s threshold set by change
-  # 2026-11-24-verify-timeout. 2700s stays below the one-shot dispatcher ceiling
-  # ONESHOT_DISPATCHER_TIMEOUT_S = 3600 so this check timeout stays
-  # authoritative.
-  timeout_seconds: 2700
 adapter_provided: []

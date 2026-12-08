@@ -1,4 +1,4 @@
-"""Shared replay checks for committed lifecycle evidence."""
+"""Replay checks over the expanded lifecycle of one committed delivery record."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from keepsail.core.events import Event, EventSchemaError, effective_event_lines,
 from keepsail.core.reducer import derive_state
 from keepsail.core.scope_match import GitScopeError, resolve_commit
 
-ATTESTATIONS_DIRNAME = ".harness/attestations"
 PLACEHOLDER_IDENTITY = "cli"
 
 
@@ -87,6 +86,54 @@ def _review_reference_blockers(events: list[Event], slug: str) -> list[str]:
     return blockers
 
 
+def code_subject_blockers(
+    root: Path, state: Any, slug: str, diff_entries: Sequence[Any], *, approval_id: str,
+    base: str | None, head: str | None,
+) -> list[str]:
+    """The current code subject recomputes from Git and its manifest is the exact PR paths.
+
+    Applies to every delivery, whatever the trusted base's recognition policy (plan C4.2).
+    """
+    blockers: list[str] = []
+    code_subject = state.current_code_subject
+    if not isinstance(code_subject, dict):
+        return [f"attestation {slug}: missing current code subject"]
+    try:
+        validated_code = validate_code_subject(code_subject, change_id=slug)
+        expected = make_code_subject(
+            root,
+            change_id=slug,
+            approval_id=approval_id,
+            base=base or str(validated_code["base"]),
+            head=head or str(validated_code["head"]),
+            knowledge_basis=validated_code.get("knowledge_basis"),
+            legacy_paths=validated_code.get("path_representation") != "git-literal/v1",
+        )
+    except (ApprovalError, GitScopeError, KeyError) as exc:
+        blockers.append(f"attestation {slug}: cannot recompute code subject: {exc}")
+    else:
+        if expected["subject_id"] != validated_code.get("subject_id"):
+            blockers.append(
+                f"attestation {slug}: code subject does not match the complete Git change set"
+            )
+        actual_paths = {
+            path for entry in diff_entries for path in entry.paths if not is_attestation_path(path)
+        }
+        subject_paths = set()
+        for item in validated_code.get("manifest", []):
+            if not isinstance(item, dict):
+                continue
+            if isinstance(item.get("path"), str):
+                subject_paths.add(item["path"])
+            if isinstance(item.get("old_path"), str):
+                subject_paths.add(item["old_path"])
+        if actual_paths != subject_paths:
+            blockers.append(
+                f"attestation {slug}: code subject manifest does not cover the exact PR paths"
+            )
+    return blockers
+
+
 def _new_contract_blockers(
     root: Path,
     state: Any,
@@ -96,11 +143,11 @@ def _new_contract_blockers(
     recognition: Recognition,
     base: str | None,
     head: str | None,
-    attestation_path: Path | None = None,
+    attestation_path: Path,
     evidence_validator: Callable[[dict[str, Any], str], None] | None = None,
     code_review_required: bool = True,
 ) -> list[str]:
-    """Check authority and subjects for a new-contract attestation."""
+    """Check authority and subjects for a recognized delivery (``attestation_path``: its replay)."""
     blockers: list[str] = []
     try:
         approval = validate_approval(state.effective_approval, change_id=slug)
@@ -154,48 +201,13 @@ def _new_contract_blockers(
     if not isinstance(code_subject, dict):
         blockers.append(f"attestation {slug}: missing current code subject")
         return blockers
-    try:
-        validated_code = validate_code_subject(code_subject, change_id=slug)
-        expected = make_code_subject(
-            root,
-            change_id=slug,
-            approval_id=str(approval["approval_id"]),
-            base=base or str(validated_code["base"]),
-            head=head or str(validated_code["head"]),
-            knowledge_basis=validated_code.get("knowledge_basis"),
-            legacy_paths=validated_code.get("path_representation") != "git-literal/v1",
-        )
-    except (ApprovalError, GitScopeError, KeyError) as exc:
-        blockers.append(f"attestation {slug}: cannot recompute code subject: {exc}")
-    else:
-        if expected["subject_id"] != validated_code.get("subject_id"):
-            blockers.append(
-                f"attestation {slug}: code subject does not match the complete Git change set"
-            )
-        actual_paths = {
-            path for entry in diff_entries for path in entry.paths if not is_attestation_path(path)
-        }
-        subject_paths = set()
-        for item in validated_code.get("manifest", []):
-            if not isinstance(item, dict):
-                continue
-            if isinstance(item.get("path"), str):
-                subject_paths.add(item["path"])
-            if isinstance(item.get("old_path"), str):
-                subject_paths.add(item["old_path"])
-        if actual_paths != subject_paths:
-            blockers.append(
-                f"attestation {slug}: code subject manifest does not cover the exact PR paths"
-            )
-    verification = state.current_verification
-    if not isinstance(verification, dict):
-        blockers.append(f"attestation {slug}: missing verification subject")
-    elif verification.get("subject_id") != code_subject.get("subject_id"):
-        blockers.append(f"attestation {slug}: verification is for a different code subject")
-    elif verification.get("outcome") != "passed":
-        blockers.append(f"attestation {slug}: current verification did not pass")
+    blockers.extend(code_subject_blockers(root, state, slug, diff_entries,
+                                          approval_id=str(approval["approval_id"]),
+                                          base=base, head=head))
+    # Required-check conclusions are verified by each caller against its trusted
+    # contract (`check_conclusions.verify_check_conclusions`).
 
-    attestation_events = events_from_stateful_attestation(root, slug, path=attestation_path)
+    attestation_events = events_from_replay(attestation_path, slug)
     code_review = next(
         (event for event in reversed(attestation_events) if event.type == "code_review_passed"),
         None,
@@ -260,14 +272,32 @@ def _new_contract_blockers(
                 blockers.append(
                     f"attestation {slug}: code evidence is bound to another recognition policy"
                 )
+    blockers.extend(implementation_record_blockers(state, slug, code_subject))
+    blockers.extend(_review_reference_blockers(attestation_events, slug))
+    return blockers
+
+
+def implementation_record_blockers(state: Any, slug: str, code_subject: object) -> list[str]:
+    """An implementation assessment and actual coverage are recorded, and the
+    coverage names every path of the code subject.
+
+    Applies to every delivery, whatever the trusted base's recognition policy
+    (plan C4.2); the plan's declared scope never stands in for coverage.
+    """
+    blockers: list[str] = []
+    if not state.implementation_assessments:
+        blockers.append(f"attestation {slug}: missing implementation assessment")
     coverage = state.coverage_manifest
+    if not coverage:
+        blockers.append(f"attestation {slug}: implementation coverage omits a changed file "
+                        "(no actual coverage recorded)")
+        return blockers
     try:
         missing = missing_coverage(code_subject, coverage)
     except ApprovalError:
         missing = ["<invalid code subject>"]
     if missing:
         blockers.append(f"attestation {slug}: implementation coverage omits a changed file")
-    blockers.extend(_review_reference_blockers(attestation_events, slug))
     return blockers
 
 
@@ -393,10 +423,8 @@ def _knowledge_attestation(
                             + "; ".join(closing["reasons"]))
 
 
-def events_from_stateful_attestation(root: Path, slug: str, *,
-                                    path: Path | None = None) -> list[Event]:
-    """Read one attestation's valid event lines for new-contract checks."""
-    path = path or root / ATTESTATIONS_DIRNAME / f"{slug}.jsonl"
+def events_from_replay(path: Path, slug: str) -> list[Event]:
+    """Read the valid event lines of one Change from an expanded lifecycle replay."""
     events: list[Event] = []
     try:
         lines = path.read_bytes().decode("utf-8").splitlines(keepends=True)
@@ -506,7 +534,7 @@ def derive_independence(events: list[Event]) -> dict[str, Any]:
 
     This is disclosure, not enforcement: the identity is self-asserted and a solo
     owner can set both sides freely. The one blocker built on it lives in
-    ``verify_attestations``.
+    ``verify_v4_delivery``.
     """
     author = next((e.actor.identifier for e in events if e.type == "intent_declared"), None)
     return {

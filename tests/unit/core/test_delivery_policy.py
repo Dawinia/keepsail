@@ -195,12 +195,6 @@ def test_v1_policy_listing_signed_plan_is_refused_and_its_form_never_recognized(
     with pytest.raises(ApprovalError) as error:
         _recognition_from_mapping(raw)
     assert str(error.value) == SIGNED_PLAN_MIGRATION
-    historical = _recognition_from_mapping(raw, historical=True)
-    evidence = {"kind": "plan", "issuer": "maintainer", "form": "signed-plan-decision",
-                "process": {"id": "maintainer-plan-review",
-                            "version": "maintainer-plan-review/v1"}}
-    assert not evidence_is_recognized(evidence, historical)
-    assert evidence_is_recognized({**evidence, "form": "json"}, historical)
     v1 = Recognition("review-recognition/v1", "p", "v1", frozenset({"plan"}),
                      frozenset({"i"}), frozenset({"signed-plan-decision"}), {}, "d" * 64)
     assert not evidence_is_recognized({"kind": "plan", "issuer": "i", "form":

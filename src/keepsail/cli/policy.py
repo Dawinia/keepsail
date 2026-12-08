@@ -21,7 +21,7 @@ from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
 from keepsail.core.identity import resolve_identity
-from keepsail.core.paths import HarnessNotInitialized, events_path, find_harness_root
+from keepsail.core.paths import HarnessNotInitialized, change_events_path, find_harness_root
 from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.review_verdict import read_change_events
@@ -53,8 +53,13 @@ def _describe(differences: list[dict[str, Any]], labels: list[str]) -> list[str]
 
 @policy_group.command("accept")
 @click.argument("change")
+@click.option("--accept-candidate-workflows", "accept_candidate_workflows", is_flag=True,
+              help="When CHANGE modifies a workflow file of a CI-sourced required check: "
+                   "accept that this delivery's CI checks run under the candidate's workflow "
+                   "definition (without it the merge gate refuses those CI conclusions).")
 @click.pass_context
-def accept_policy_change(ctx: click.Context, change: str) -> None:
+def accept_policy_change(ctx: click.Context, change: str,
+                         accept_candidate_workflows: bool) -> None:
     """Record the owner's acceptance of CHANGE's committed policy/check change.
 
     The candidate is the committed HEAD (the workspace is not read).  Every
@@ -69,17 +74,24 @@ def accept_policy_change(ctx: click.Context, change: str) -> None:
         if working_tree_dirty(root, [POLICY_PATH, VERIFICATION_PATH]):
             raise ApprovalError("the recognition policy or verification.yaml has uncommitted "
                                 "changes; commit them first (policy accept reads HEAD)")
-        state = derive_state(events_path(root)).get(change)
-        boundary, payload = expected_acceptance(root, state)
-        prior = [event for event in read_change_events(events_path(root), change)
+        state = derive_state(change_events_path(root, change)).get(change)
+        boundary, payload = expected_acceptance(
+            root, state, accept_candidate_workflows=accept_candidate_workflows)
+        prior = [event for event in read_change_events(change_events_path(root, change), change)
                  if event.type == ACCEPTANCE_EVENT]
         idempotent = bool(prior) and prior[-1].payload == payload
         if not ctx.obj.get("json") and not ctx.obj.get("quiet"):
             click.echo(f"keepsail: risk-boundary change in {change} "
-                       f"(policy {boundary.base.digest} -> "
+                       f"(policy {boundary.base.digest or boundary.base.state} -> "
                        f"{boundary.target.digest or boundary.target.state}):")
             for line in _describe(boundary.differences, boundary.labels):
                 click.echo(line)
+            if boundary.workflow_changes:
+                click.echo("  CI checks of this delivery run under the candidate's workflow "
+                           "definition: " + ("accepted" if accept_candidate_workflows else
+                                             "NOT accepted (the merge gate will refuse their "
+                                             "conclusions; rerun with "
+                                             "--accept-candidate-workflows to accept)"))
         event_id = prior[-1].event_id if idempotent else new_event_id()
         if not idempotent:
             assert state is not None
@@ -87,8 +99,8 @@ def accept_policy_change(ctx: click.Context, change: str) -> None:
                           timestamp=utc_now_iso(),
                           actor=Actor(type="human", identifier=resolve_identity(root, None)),
                           framework=state.framework, payload=payload)
-            EventWriter(events_path(root)).emit(event)
-            refresh_state_after_emit(root)
+            EventWriter(change_events_path(root, event.change_id)).emit(event)
+            refresh_state_after_emit(root, event.change_id)
     except HarnessNotInitialized as exc:
         click.echo(format_error(subcommand=command, message=exc.message, hint=exc.hint), err=True)
         sys.exit(EXIT_NO_CONFIG)

@@ -11,12 +11,14 @@ jobs:
       matrix:
         python: ["3.10", "3.11", "3.12", "3.13"]
         os: [ubuntu-latest, macos-latest]
-        # macOS runners bill at ~10x Linux minutes. Most failures are either
-        # version-specific (covered by the full Linux matrix) or platform-
-        # specific (surface at the version extremes). So macOS tests only the
-        # two ends — 3.10 (min supported) + 3.13 (latest) — skipping the
-        # redundant middle versions. Linux keeps full version coverage.
+        # macOS runners bill at ~10x Linux minutes and the macOS job was the
+        # slowest of the workflow (9-10 min of the ~10 min wall clock, run
+        # 47624807903). Version-specific failures are covered by the full Linux
+        # matrix, so macOS runs one version, the latest (owner decision
+        # 2026-12-06, plan 2026-12-06-delivery-cost-from-axioms C7.2).
         exclude:
+          - os: macos-latest
+            python: "3.10"
           - os: macos-latest
             python: "3.11"
           - os: macos-latest

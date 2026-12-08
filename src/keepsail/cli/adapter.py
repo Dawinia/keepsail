@@ -275,7 +275,7 @@ def adapter_scan_once(ctx: click.Context, name: str) -> None:
     no ``proposal.md``) surfaces as EXIT_VALIDATION naming the failing event —
     never a raw traceback. Zero new events is a valid no-op (exit 0).
     """
-    from keepsail.core.paths import events_path
+    from keepsail.core.paths import change_events_path
     from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.writer import EmitPreconditionError, EventWriter
 
@@ -297,15 +297,14 @@ def adapter_scan_once(ctx: click.Context, name: str) -> None:
         )
         sys.exit(EXIT_GENERIC)
 
-    # MIRROR cli/change.py's emit pattern: one EventWriter over events_path(root),
+    # MIRROR cli/change.py's emit pattern: an EventWriter over each event's Change log,
     # emit each event then refresh_state_after_emit so state.yaml never lags. We
     # emit in YIELDED order (observe yields intent_declared before plan_ready, so
     # the plan_ready emit-time precondition — a preceding intent_declared — holds).
-    writer = EventWriter(events_path(root))
     emitted = 0
     for ev in adapter.observe(root):
         try:
-            writer.emit(ev)
+            EventWriter(change_events_path(root, ev.change_id)).emit(ev)
         except EmitPreconditionError as e:
             # A precondition violation mid-loop (e.g. a lone plan_ready) must not
             # escape as a traceback or tear state. We've already emitted +
@@ -324,7 +323,7 @@ def adapter_scan_once(ctx: click.Context, name: str) -> None:
             )
             sys.exit(EXIT_VALIDATION)
         # B-3 wiring: keep state.yaml current after every emit (mirrors change.py).
-        refresh_state_after_emit(root)
+        refresh_state_after_emit(root, ev.change_id)
         emitted += 1
 
     if not ctx.obj.get("quiet"):

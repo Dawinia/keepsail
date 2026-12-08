@@ -9,7 +9,7 @@ advance state from `AWAITING_PLAN_REVIEW` to `PLAN_APPROVED` — multi-stage
 plan-reviewer tooling is deferred to v0.2 (see the project README's "What v0.1
 does NOT ship yet" section). The demo seeds past the plan-review middle states
 (`intent_declared` + `plan_ready` + `plan_approved` + `implementation_started`
-all pre-emitted in `.harness/events.jsonl`) so visitors can exercise the
+all pre-emitted in `.harness/changes/demo-add-greeter/events.jsonl`) so visitors can exercise the
 `Edit` / `verify` / `done` slice that v0.1 actually ships end-to-end.
 
 This is the canonical onboarding demo for `keepsail` v0.1. It lives
@@ -51,12 +51,13 @@ The bare names are deliberate for the committed copy:
 - OpenSpec layout under `openspec/`:
   - `changes/demo-add-greeter/proposal.md` + `tasks.md` (the seed change).
   - `specs/greeter/spec.md` (initial capability spec the change targets).
-- keepsail initialized: `.harness/state.yaml`, `events.jsonl`,
+- keepsail initialized: `.harness/state.yaml`, `changes/demo-add-greeter/events.jsonl`,
   `verification.yaml`, `gates.yaml`, `source-paths.yaml`, etc.
 - OpenSpec + Claude Code adapters installed: `.harness/adapters.yaml`.
 - Lifecycle pre-seeded to `IMPLEMENTATION_IN_PROGRESS`:
   `intent_declared` + `plan_ready` + `plan_approved` +
-  `implementation_started` already emitted into `.harness/events.jsonl`. See
+  `implementation_started` already emitted into
+  `.harness/changes/demo-add-greeter/events.jsonl`. See
   the bold note at the top of this README for why we seed past the
   plan-review middle states.
 - `AGENTS.md` rendered with the framework + agent subsections.
@@ -117,7 +118,7 @@ demo-add-greeter: IMPLEMENTATION_IN_PROGRESS
    without advancing state; `done` calls the same checks first, so you do
    not need to invoke `verify` separately.)
 
-   Watch `.harness/events.jsonl` grow and `.harness/state.yaml` track the new
+   Watch `.harness/changes/<change>/events.jsonl` grow and `.harness/state.yaml` track the new
    `current_state`.
 
 ## Troubleshooting

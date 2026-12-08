@@ -41,7 +41,7 @@ from keepsail.core.knowledge import (
     report,
     trace_facts,
 )
-from keepsail.core.paths import HarnessNotInitialized, events_path, find_harness_root
+from keepsail.core.paths import HarnessNotInitialized, change_events_path, find_harness_root
 from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.source_scope import load_source_scope
 from keepsail.core.ulid import new_event_id
@@ -128,21 +128,23 @@ def _submit(root: Path, event_type: str, request: dict[str, Any]) -> dict[str, A
             payload=payload,
         )
         try:
-            EventWriter(events_path(root)).emit(event)
+            EventWriter(change_events_path(root, event.change_id)).emit(event)
         except EmitPreconditionError as exc:
             # The writer rechecks under the lock. Classify a concurrent CAS loss
             # without treating its validation failure as success.
-            ledger, _ = load_ledger(events_path(root), load_policy(root))
+            ledger, _ = load_ledger(change_events_path(root, request["change_id"]),
+                                    load_policy(root))
             if change_revision(ledger, request["change_id"]) != request["expected_revision"]:
                 raise KnowledgeError(
                     "knowledge revision conflict", code="knowledge_conflict", exit_code=5
                 ) from exc
             raise
-        refresh_state_after_emit(root)
+        refresh_state_after_emit(root, event.change_id)
     return {
         **payload["result"],
         "idempotent_replay": replay,
-        "revision": change_revision(load_ledger(events_path(root), load_policy(root))[0],
+        "revision": change_revision(load_ledger(change_events_path(root, request["change_id"]),
+                                                load_policy(root))[0],
                                     request["change_id"]),
     }
 
@@ -205,7 +207,7 @@ def deliver_knowledge(root: Path, change: str, operation_id: str,
                       scope: list[str] | None = None) -> dict[str, Any]:
     """Shared supply operation; preserves CAS and replay semantics."""
     policy = load_policy(root)
-    path = events_path(root)
+    path = change_events_path(root, change)
     content = path.read_bytes() if path.exists() else b""
     ledger, revision = load_ledger(path, policy, _content=content)
     prior = ledger["operations"].get(operation_id)
@@ -256,7 +258,8 @@ def show(ctx: click.Context, record_id: str | None, change: str | None) -> None:
 
     def action(root: Path) -> dict[str, Any]:
         policy, candidate = policy_configuration(root)
-        ledger, _ = load_ledger(events_path(root), policy)
+        ledger, _ = (load_ledger(change_events_path(root, change), policy) if change
+                     else load_ledger(Path(), policy, _content=b""))
         found = records_in_workspace(root)
         if record_id is not None and record_id not in found.records:
             raise KnowledgeError(f"unknown knowledge record {record_id!r}")
@@ -322,7 +325,7 @@ def reconcile(ctx: click.Context, change: str, record_id: str, reason: str,
             note = reconcile_note(root, record_id, reason)
         except ValueError as exc:
             raise KnowledgeError(str(exc)) from exc
-        ledger, _ = load_ledger(events_path(root), load_policy(root))
+        ledger, _ = load_ledger(change_events_path(root, change), load_policy(root))
         request = {
             "schema_version": PROTOCOL,
             "operation_id": operation_id or f"reconcile-{record_id}-{new_event_id()}",
@@ -339,7 +342,7 @@ def _note(root: Path, change: str, record: dict[str, Any], *, prefix: str,
           operation_id: str | None = None, expected_revision: str | None = None
           ) -> dict[str, Any]:
     """Append one note to CHANGE's knowledge trace (revision read now unless given)."""
-    ledger, _ = load_ledger(events_path(root), load_policy(root))
+    ledger, _ = load_ledger(change_events_path(root, change), load_policy(root))
     return _submit(root, NOTE_EVENT, {
         "schema_version": PROTOCOL,
         "operation_id": operation_id or f"{prefix}-{new_event_id()}",
@@ -427,7 +430,7 @@ def close_out(ctx: click.Context, change: str, none_reason: str | None,
         if load_policy(root) is None:
             raise KnowledgeError("no enabled knowledge policy at the trusted base: no close-out "
                                  "obligation", exit_code=3)
-        replay = read_inputs(root)
+        replay = read_inputs(root, change)
         view = report(root, change, inputs=replay)
         status = close_out_status(replay.ledger, change, view,
                                   **close_out_inputs(root, change))
@@ -755,7 +758,7 @@ def _closing_signals(root: Path, change: str, decided: set[str]) -> dict[str, An
 
     paths = sorted(p for p, s in signals_in_workspace(root).signals.items()
                    if s.record in decided)
-    replay = read_inputs(root)
+    replay = read_inputs(root, change)
     facts: list[str] = []
     if change in replay.states:
         view = report(root, change, inputs=replay)

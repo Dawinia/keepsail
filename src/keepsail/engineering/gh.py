@@ -18,6 +18,7 @@ import json
 import os
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Any, cast
 
 # ---------------------------------------------------------------------------
@@ -185,6 +186,45 @@ def view_pr(pr_number: int, *, fields: list[str]) -> dict[str, Any]:
         ) from exc
     except json.JSONDecodeError as exc:
         raise GhError(f"gh pr view {pr_number} returned non-JSON output") from exc
+
+
+def api_pages(path: str, *, cwd: Path | None = None) -> list[Any]:
+    """``gh api --paginate <path>``: every page's JSON value, in order.
+
+    ``gh`` runs in *cwd* (the workspace root; default: the process directory),
+    so ``{owner}``/``{repo}`` placeholders in *path* are filled from that
+    checkout's repository.  Paginated output is a sequence of concatenated JSON
+    documents (one per page), decoded here one by one.
+
+    Raises
+    ------
+    GhError
+        On subprocess failure, missing binary, or non-JSON output.
+    """
+    args = ["gh", "api", "--paginate", "-H", "Accept: application/vnd.github+json", path]
+    try:
+        out = subprocess.run(args, capture_output=True, check=True,
+                             cwd=cwd).stdout.decode("utf-8")
+    except subprocess.CalledProcessError as exc:
+        raise GhError(f"gh api {path} failed (exit {exc.returncode})") from exc
+    except FileNotFoundError as exc:
+        raise GhError("gh CLI not found on PATH") from exc
+    except UnicodeDecodeError as exc:
+        raise GhError(f"gh api {path} returned non-UTF-8 output") from exc
+    decoder = json.JSONDecoder()
+    pages: list[Any] = []
+    index = 0
+    try:
+        while True:
+            while index < len(out) and out[index].isspace():
+                index += 1
+            if index >= len(out):
+                break
+            value, index = decoder.raw_decode(out, index)
+            pages.append(value)
+    except json.JSONDecodeError as exc:
+        raise GhError(f"gh api {path} returned non-JSON output") from exc
+    return pages
 
 
 def edit_pr_body(pr_number: int, body: str) -> None:

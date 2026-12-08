@@ -32,7 +32,7 @@ from keepsail.cli.output import json_envelope
 from keepsail.core.active_change import pick_active_change
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
+    change_events_path,
     find_harness_root,
 )
 from keepsail.core.reducer import derive_state
@@ -99,6 +99,59 @@ def _trusted_policy_error(root: Path) -> str | None:
     return None
 
 
+def _required_check_states(root: Path, cs: Any,
+                           summary: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Each required check of the trusted base for the current candidate (plan C2.7).
+
+    `summary` is the Change's derived summary (listing commands): its latest
+    conclusions per product tree stand in for reading the Change log."""
+    if not isinstance(getattr(cs, "effective_approval", None), dict):
+        return None
+    from keepsail.core.check_conclusions import (
+        candidate_commit,
+        check_states,
+        latest_conclusions,
+        product_tree,
+        trusted_checks,
+    )
+    from keepsail.core.review_verdict import read_change_events
+
+    try:
+        trusted = trusted_checks(root)
+        commit = candidate_commit(root, cs)
+        tree = product_tree(root, commit)
+    except (ValueError, GitScopeError) as exc:
+        return {"error": str(exc)}
+    found_id: str | None = None
+    found_value: dict[str, Any] | None = None
+    if summary is not None:
+        stored = (summary.get("checks") or {}).get(tree)
+        if isinstance(stored, dict):
+            found_id, found_value = stored["event_id"], stored["check_conclusions"]
+    else:
+        found = latest_conclusions(read_change_events(change_events_path(root, cs.change_id),
+                                                      cs.change_id), tree)
+        if found is not None:
+            found_id, found_value = found[0].event_id, found[1]
+    return {"candidate_commit": commit, "product_tree": tree,
+            "conclusions_event_id": found_id,
+            "checks": check_states(found_value, trusted.contract, trusted.builtin_version)}
+
+
+def _echo_required_checks(details: dict[str, Any] | None) -> None:
+    if details is None:
+        return
+    if "error" in details:
+        click.echo(f"  required check conclusions unavailable: {details['error']}")
+        return
+    click.echo(f"  required check conclusions for {details['candidate_commit']}:")
+    for row in details["checks"]:
+        state = row["state"]
+        if state == "failed":
+            state = f"failed ({row['status']})"
+        click.echo(f"    {row['source']}/{row['id']} [{row['origin']}]: {state}")
+
+
 def _echo_risk_boundary(details: dict[str, Any] | None) -> None:
     if details is None:
         return
@@ -156,17 +209,33 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    derived = derive_state(events_path(root))
+    from keepsail.core.post_emit import index_state, load_summaries, refresh_state_after_emit
+
+    # Listing shapes (no Change, --all) read each Change's derived summary only
+    # (plan C1.2); `status <change>` reads that Change's own log.
+    listed: dict[str, dict[str, Any]] | None = None
     if all_changes:
-        target = list(derived.values())
+        listed = load_summaries(root)
+        target = [index_state(s["state"]) for s in listed.values()
+                  if isinstance(s["state"], dict)]
     elif slug:
+        # A command about one Change reads only that Change's log and refreshes
+        # only its index entry (plan C1.2).
+        try:
+            log = change_events_path(root, slug)
+        except ValueError:
+            log = None
+        known = None
+        if log is not None and log.is_file():
+            refresh_state_after_emit(root, slug)
+            known = derive_state(log).get(slug)
         # Identifier semantics: a specific slug is an object identifier, NOT a
         # filter. When the user names a specific object that doesn't exist, exit
         # with EXIT_VALIDATION + actionable error — matches `change resume
         # <unknown>` (this CLI), `git show <bad-sha>`, `docker inspect <missing>`,
         # `kubectl get pod <missing>`, `gh pr view <missing>`. Filter commands
         # (`change list`) returning empty stays exit 0.
-        if slug not in derived:
+        if known is None:
             click.echo(
                 format_error(
                     subcommand="status",
@@ -176,14 +245,29 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 err=True,
             )
             sys.exit(EXIT_VALIDATION)
-        target = [derived[slug]]
+        target = [known]
     else:
+        listed = load_summaries(root)
+        derived = {cid: index_state(s["state"]) for cid, s in listed.items()
+                   if isinstance(s["state"], dict)}
         # No args → the most recently active non-terminal change, via the shared
         # resolver (same definition gate/resume/done use — never drifts).
         active_id = pick_active_change(
             (cid, cs.current_state, cs.last_event_at) for cid, cs in derived.items()
         )
+        # An unfinished Change's summary (and its state.yaml entry) carries its
+        # full derived state: no log is folded while that summary is current.
         target = [derived[active_id]] if active_id else []
+
+    def _summary(cs: Any) -> dict[str, Any] | None:
+        return listed.get(cs.change_id) if listed is not None else None
+
+    def _risk(cs: Any) -> dict[str, Any] | None:
+        summary = _summary(cs)
+        if summary is None:
+            return risk_boundary_details(root, cs)
+        return risk_boundary_details(root, cs,
+                                     recorded_acceptance=summary["report"].get("acceptance"))
 
     def _reviewer_info(cs: Any) -> tuple[str | None, Any | None]:
         # New-contract Changes carry their own immutable approval/evidence
@@ -243,7 +327,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
         from keepsail.engineering.review_profiles import load_review_profiles
         from keepsail.engineering.review_runs import derive_review_execution
 
-        events = read_change_events(events_path(root), change_id)
+        events = read_change_events(change_events_path(root, change_id), change_id)
         execution = derive_review_execution(events, reviewer)
         role = governance.roles[reviewer]
         packet_path = pending_reviews_dir(root, change_id) / reviewer / "draft.packet.json"
@@ -360,19 +444,38 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
 
     try:
         if ctx.obj.get("json"):
+            from keepsail.core.post_emit import SUMMARY_FIELDS
+            from keepsail.core.state import TERMINAL_STATES
+
             changes_data = []
             for cs in target:
-                entry = asdict(cs)
+                if all_changes and cs.current_state in TERMINAL_STATES:
+                    # `--all` reads terminal Changes from the index summary only
+                    # (plan C1.2): emit just those fields, never defaults standing
+                    # in for facts of the log. `status <slug>` shows the full state.
+                    changes_data.append({"shape": "summary",
+                                         **{k: getattr(cs, k) for k in SUMMARY_FIELDS}})
+                    continue
+                entry = {"shape": "full", **asdict(cs)}
                 entry["no_review_decision"] = _no_review_details(cs)
                 entry["delivery_policy"] = delivery_details(root, cs)
-                entry["risk_boundary"] = risk_boundary_details(root, cs)
-                entry["approval_recognition"] = approval_recognition(root, cs)
+                entry["risk_boundary"] = _risk(cs)
+                entry["required_check_states"] = _required_check_states(root, cs, _summary(cs))
+                # Recognition is checked against the Change's log; listing reads no log
+                # (plan C1.2), so only `status <change>` reports it.
+                if slug:
+                    entry["approval_recognition"] = approval_recognition(root, cs)
                 reviewer, governance = _reviewer_info(cs)
                 entry["next"] = _next_step(cs, reviewer)
                 if reviewer is not None:
                     assert governance is not None
                     entry["reviewer"] = reviewer
-                    entry["review_progress"] = _review_progress(cs.change_id, reviewer, governance)
+                    # Historical review progress is folded from the Change's log,
+                    # so only `status <change>` shows it; listing shapes read no
+                    # Change log (plan C1.2).
+                    if slug:
+                        entry["review_progress"] = _review_progress(
+                            cs.change_id, reviewer, governance)
                 changes_data.append(entry)
             click.echo(
                 json_envelope(
@@ -411,11 +514,6 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                     click.echo(f"  actual coverage: {len(cs.coverage_manifest)} file record(s)")
                 if cs.current_code_subject is not None:
                     click.echo(f"  code subject: {cs.current_code_subject.get('subject_id')}")
-                if cs.current_verification is not None:
-                    click.echo(
-                        f"  verification: {cs.current_verification.get('subject_id')} "
-                        f"({cs.current_verification.get('outcome', 'unknown')})"
-                    )
                 delivery = delivery_details(root, cs)
                 if delivery is not None and delivery["status"] == "resolved":
                     click.echo(f"  trusted policy: {delivery['policy_digest']} "
@@ -431,10 +529,11 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                                f"{delivery['subject_matches']}")
                 elif delivery is not None:
                     click.echo(f"  delivery policy unavailable: {delivery['reason']}")
-                recognition = approval_recognition(root, cs)
+                _echo_required_checks(_required_check_states(root, cs, _summary(cs)))
+                recognition = approval_recognition(root, cs) if slug else None
                 if recognition is not None and not recognition["recognized"]:
                     click.echo(f"  plan approval not recognized: {recognition['reason']}")
-                _echo_risk_boundary(risk_boundary_details(root, cs))
+                _echo_risk_boundary(_risk(cs))
                 if cs.no_review_decision is not None:
                     decision = _no_review_details(cs)
                     assert decision is not None
@@ -451,7 +550,11 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 if cs.scope:
                     click.echo(f"  scope: {cs.scope}")
                 reviewer, governance = _reviewer_info(cs)
-                if reviewer is not None:
+                if reviewer is not None and not slug:
+                    # Listing shapes read no Change log (plan C1.2).
+                    click.echo(f"  reviewer: {reviewer} (execution protocol); historical "
+                               f"review progress: run `keepsail status {cs.change_id}`")
+                elif reviewer is not None:
                     assert governance is not None
                     progress = _review_progress(cs.change_id, reviewer, governance)
                     imported = progress["imported_sources"]

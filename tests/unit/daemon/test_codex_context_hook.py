@@ -2,6 +2,8 @@
 
 import pytest
 
+from keepsail.core.paths import change_events_path
+
 
 def _completed_output(stdout, entry, page=1):
     return stdout + "__KEEPSAIL_CONTEXT_EXIT_V1__:" + entry["entry_id"] + ":" + str(page) + ":0\n"
@@ -49,7 +51,7 @@ def test_finalize_rechecks_new_approval_and_requires_fresh_returns(tmp_path, con
     assert consume("old-approval")["complete"]
     w.cli("plan", "redeclare", "change-a", "--plan", "plan.md", "--commitment",
           "db=Use PostgreSQL under a new approval epoch")
-    pending = derive_state(tmp_path / ".harness/events.jsonl")["change-a"].pending_revision
+    pending = derive_state(change_events_path(tmp_path, "change-a"))["change-a"].pending_revision
     subject = pending["subject"]
     evidence = {"version": "review-evidence/v1", "evidence_id": "fixture-new-approval",
         "kind": "plan", "subject_id": subject["subject_id"], "decision": "approve",
@@ -146,12 +148,12 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
     assert len(workspace.cli(
         "knowledge", "show", "--change", "change-a")["data"]["trace"]["observations"]) == 1
     assert not raw_directory.exists()
-    before = (tmp_path / ".harness/events.jsonl").read_bytes()
+    before = change_events_path(tmp_path, "change-a").read_bytes()
     workspace.cli("change", "context", "change-a", "--entry", packet["entry_id"],
                    "--finalize-acquisition")
     assert len(workspace.cli(
         "knowledge", "show", "--change", "change-a")["data"]["trace"]["observations"]) == 1
-    assert (tmp_path / ".harness/events.jsonl").read_bytes() == before
+    assert change_events_path(tmp_path, "change-a").read_bytes() == before
 
 
 def test_startup_binds_once_and_compact_invalidates_old_entry(tmp_path, context_workspace):
@@ -286,9 +288,9 @@ def test_codex_complete_cli_returns_require_observed_root_turn(tmp_path, context
     original = {k: v for k, v in observations[0].items() if k != "change_id"}
     for mutation in ({"observation_id": "missing"}, {"session_id": "wrong"},
                      {"schema_version": "unknown"}, {"original_receipt": {"hash": "not-raw"}}):
-        before = (tmp_path / ".harness/events.jsonl").read_bytes()
+        before = change_events_path(tmp_path, "change-a").read_bytes()
         workspace.submit("record", workspace.operation(record={**original, **mutation}), code=2)
-        assert (tmp_path / ".harness/events.jsonl").read_bytes() == before
+        assert change_events_path(tmp_path, "change-a").read_bytes() == before
     turns = list((tmp_path / ".harness/operation-logs/context/turns").glob("*.json"))
     assert len(turns) == 1
     assert json.loads(turns[0].read_text(encoding="utf-8")) == {

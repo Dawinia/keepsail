@@ -24,16 +24,26 @@ Historical Changes without a knowledge protocol are reported as `not_recorded`,
 not retrospectively compliant. Retained snapshots prove the recorded cut, not
 unobserved changes in another workspace or service.
 
-**Delivery attestation transition:** The new verifier requires trusted check
-evidence for newly added recognized deliveries, including v1/v2 attestations.
-Historical attestations already in the trusted base remain readable. Re-exporting
-a completed v1 lifecycle from before `check_evidence` existed is rejected when
-the new verifier checks it as a new recognized delivery: the old record cannot
-independently prove each required check's result. There is currently no verified
-remedy for that re-export. The equivalent completed-v2 re-export has not been
-tested separately. A candidate cannot upgrade an old trusted verifier, and
-consistent recorded check results alone do not independently prove where checks
-executed.
+**Required-check conclusions:** The verifier requires a recorded conclusion
+(`check-conclusions/v1`) for every required check of the trusted base, bound to
+the merged product content (the tree without attestation paths) and to the
+check's definition. Historical attestations already in the trusted base remain
+readable; a re-exported lifecycle without conclusions is rejected. Local
+conclusions (`keepsail verify`) observe the worktree before and after the run:
+a change made and reverted during the run is not observable. CI conclusions
+(`keepsail checks import`) are read from GitHub only; other hosts use local
+checks. The verifier does not prove that CI executed honestly or that an API
+response or local run was not forged; the candidate's scripts, tests and
+configuration that a check runs are delivered content, covered by code review
+only where the policy requires one. A GitHub `pull_request` run checks the
+head merged into the base while its conclusion is recorded on the head commit;
+conclusions follow that host semantics. Whether branch protection requires
+those jobs is the host's responsibility. A candidate cannot upgrade an old
+trusted verifier.
+
+**Derived Change summaries:** Listing commands (`change list`, `status`,
+`report`) read each Change's derived `.harness/changes/<id>/summary.json`; a
+deleted or stale derived summary is rebuilt from its log once.
 
 **Framework adapters (v0.2+):**
 - Spec Kit framework adapter
@@ -134,10 +144,22 @@ executed.
 
 **Git facts reused within one operation:** within one CLI operation keepsail
 reuses immutable, object-id keyed Git facts (tree listings, blob bytes, resolved
-full object ids, ancestry and merge bases, the diff between two commits). This
-assumes no `fetch --unshallow`, `replace` or graft rewrites the repository during
-that one operation; earlier versions already queried Git several times per
-operation under the same assumption. Refs and `HEAD` are always re-read.
+full object ids, ancestry and merge bases, the diff between two commits). Nothing
+is cached in a repository that has replace refs, grafts or a shallow boundary when
+the operation starts, or whose layout keepsail does not recognize without running
+Git. The guarantee assumes no `fetch --unshallow`, `replace` or graft rewrites the
+repository *during* that one operation. `HEAD` and branch refs are re-read on
+every use. The reuse is bounded in memory (4096 entries, 32 MiB): a single Git
+fact larger than the bound is not kept, and the least recently used facts are
+evicted when the bound is reached, so one command may read such a fact from Git
+more than once.
+
+**One trusted base per command:** a command (or hook invocation) resolves the
+trusted base once and evaluates everything against that one commit. A base that
+moves while the command runs is seen by the next command. The re-checks right
+before a write (review import, a verification conclusion, a no-review decision,
+an imported check conclusion) read the base refs again and refuse when the base
+moved mid-command.
 
 **Gates not yet wired:**
 - Cold-path pre-commit / pre-push gates — need git-hook install infrastructure.

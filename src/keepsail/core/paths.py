@@ -40,6 +40,38 @@ class HarnessNotInitialized(RuntimeError):
         return f"{self.message}. {self.hint}"
 
 
+# keepsail's own per-checkout runtime files: never product content and always
+# gitignored (`keepsail init` / `keepsail sync --gitignore` write exactly these).
+RUNTIME_PATHS: tuple[str, ...] = (
+    ".harness/state.yaml",
+    ".harness/events.jsonl",
+    ".harness/changes/",
+    ".harness/gate-blocks.jsonl",
+    ".harness/sensor-results/",
+    ".harness/verification-results/",
+    ".harness/operation-logs/",
+    ".harness/pending-reviews/",
+    ".harness/scratch/",
+    ".harness/review-profiles.local.yaml",
+    ".harness/gate-disabled",
+    ".harness/daemon.pid",
+    ".harness/daemon.log",
+    ".harness/.*.lock",
+    ".claude/settings.local.json",
+    ".claude/*.keepsail-backup.*",
+    ".codex/hooks.json",
+    ".codex/*.keepsail-backup.*",
+)
+
+
+def is_runtime_path(path: str) -> bool:
+    """True when the repo-relative POSIX ``path`` is one of keepsail's runtime files."""
+    from fnmatch import fnmatchcase
+
+    return any(path.startswith(pattern) if pattern.endswith("/") else fnmatchcase(path, pattern)
+               for pattern in RUNTIME_PATHS)
+
+
 def find_harness_root(start: Path) -> Path:
     """Walk up from `start` looking for `.harness/`.
 
@@ -64,9 +96,73 @@ def find_harness_root(start: Path) -> Path:
         current = current.parent
 
 
-def events_path(root: Path) -> Path:
-    """`.harness/events.jsonl` — append-only event stream (lifecycle §2)."""
+def legacy_events_path(root: Path) -> Path:
+    """`.harness/events.jsonl` — the former single log of every Change.
+
+    Left untouched as history. It is read once, by `core.log_switch`, to decide
+    whether this workspace can switch to per-Change logs; nothing else reads it.
+    """
     return root / ".harness" / "events.jsonl"
+
+
+def changes_dir(root: Path) -> Path:
+    """`.harness/changes/` — one directory per Change (gitignored, per checkout)."""
+    return root / ".harness" / "changes"
+
+
+def _check_change_id(change_id: str) -> None:
+    if (not isinstance(change_id, str) or not change_id or change_id.startswith(".")
+            or any(c in change_id for c in "/\\:") or change_id != change_id.strip()):
+        raise ValueError(f"not a usable Change id: {change_id!r}")
+
+
+def change_dir(root: Path, change_id: str) -> Path:
+    """`.harness/changes/<change-id>/` — that Change's log, lock and journals."""
+    _check_change_id(change_id)
+    return changes_dir(root) / change_id
+
+
+# @knowledge:d-events-per-change-append-only
+def change_events_path(root: Path, change_id: str) -> Path:
+    """`.harness/changes/<change-id>/events.jsonl` — one Change's append-only log.
+
+    Reading or writing a Change touches only this file. The first use in a
+    workspace runs the one-time switch decision (`core.log_switch`), which
+    refuses while the former single log still holds an unfinished Change.
+    """
+    from keepsail.core.log_switch import ensure_switched
+
+    path = change_dir(root, change_id) / "events.jsonl"
+    ensure_switched(root)
+    return path
+
+
+def workspace_of_log(events_file: Path) -> Path:
+    """The workspace root that holds EVENTS_FILE.
+
+    A per-Change log sits at `<root>/.harness/changes/<id>/events.jsonl`; any other
+    log file (a replay copy, the former single log) sits at `<root>/.harness/<name>`.
+    """
+    parents = events_file.parents
+    if (len(parents) >= 4 and parents[1].name == "changes"
+            and parents[2].name == ".harness"):
+        return parents[3]
+    return events_file.parent.parent
+
+
+def change_log_paths(root: Path) -> list[Path]:
+    """Every existing per-Change log, sorted by Change id (no log is read).
+
+    Like change_events_path, it first requires the one-time switch (plan C1.4)."""
+    from keepsail.core.log_switch import ensure_switched
+
+    ensure_switched(root)
+    folder = changes_dir(root)
+    if not folder.is_dir():
+        return []
+    return sorted(p / "events.jsonl" for p in folder.iterdir()
+                  if p.is_dir() and not p.name.startswith(".")
+                  and (p / "events.jsonl").is_file())
 
 
 def gate_blocks_path(root: Path) -> Path:

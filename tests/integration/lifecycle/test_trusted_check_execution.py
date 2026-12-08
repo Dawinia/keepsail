@@ -9,10 +9,11 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.approval import recognition_policy_digest
-from keepsail.core.paths import events_path
-from keepsail.core.reducer import derive_state
+from keepsail.core.paths import change_events_path
+from keepsail.core.review_verdict import read_change_events
 from keepsail.core.verification_config import parse_verification_config, required_check_contract
 from keepsail.engineering.attestation import parse_name_status_z, verify_attestations
+from tests.change_logs import derive_all
 
 
 def git(root, *args):
@@ -53,7 +54,7 @@ def test_candidate_check_removal_runs_old_check_and_blocks_done(tmp_path):
     ready = cli("plan", "ready", "feature", "--plan", "plan.md", "--scope", "[plan.md]",
                 "--commitment", "goal=Implement the product change")
     assert ready.exit_code == 0, ready.output
-    subject = derive_state(events_path(root))["feature"].pending_revision["subject"]["subject_id"]
+    subject = derive_all(root)["feature"].pending_revision["subject"]["subject_id"]
     evidence = {"version": "review-evidence/v1", "evidence_id": "plan", "kind": "plan",
                 "subject_id": subject, "decision": "approve", "issuer": "owner",
                 "process": {"id": "owner", "version": "v1"},
@@ -70,7 +71,7 @@ def test_candidate_check_removal_runs_old_check_and_blocks_done(tmp_path):
         ["git", "diff", "--name-status", "-z", "--find-renames", f"{base}...HEAD"], cwd=root,
     ).decode("utf-8")
     verdict = verify_attestations(root, parse_name_status_z(raw_diff), base=base, head="HEAD")
-    assert any("needs a verified v3 delivery carrying the owner's policy acceptance" in item
+    assert any("needs a verified attestation carrying the owner's policy acceptance" in item
                for item in verdict.blockers)
     assessment = {"affected_commitments": ["goal"], "conclusion": "within_approval",
                   "reasons": ["Test the check policy boundary."], "references": ["product.txt"]}
@@ -88,7 +89,8 @@ def test_candidate_check_removal_runs_old_check_and_blocks_done(tmp_path):
     selected_json = json.loads(selected.output)
     assert selected_json["status"] == "warning"
     assert selected_json["errors"][0]["code"] == "partial_verification"
-    assert derive_state(events_path(root))["feature"].current_verification is None
+    assert not any(event.type.startswith("verification_") for event in read_change_events(
+        change_events_path(root, "feature"), "feature"))
     (harness / "verification.yaml").write_text("checks: [\n", encoding="utf-8")
     invalid_candidate = cli("--json", "verify", "feature", "--check", "trusted-test")
     assert invalid_candidate.exit_code == 0, invalid_candidate.output
@@ -101,12 +103,15 @@ def test_candidate_check_removal_runs_old_check_and_blocks_done(tmp_path):
     assert missing_candidate.exit_code == 0, missing_candidate.output
     assert json.loads(missing_candidate.output)["status"] == "warning"
     (harness / "verification.yaml").write_text("checks: []\n", encoding="utf-8")
+    marker.unlink()
     verified = cli("verify", "feature")
     assert verified.exit_code == 0, verified.output
-    assert marker.read_text() == "ran"
-    verification = derive_state(events_path(root))["feature"].current_verification
-    assert verification["check_evidence"]["required_checks_digest"] == required_check_contract(
+    assert marker.read_text() == "ran"  # the trusted base's check, not the candidate's (none)
+    conclusions = read_change_events(change_events_path(root, "feature"), "feature")[
+        -1].payload["check_conclusions"]
+    assert conclusions["required_checks_digest"] == required_check_contract(
         parse_verification_config(original))["digest"]
+    assert {row["id"] for row in conclusions["records"]} == {"trusted-test", "another-required"}
     blocked = cli("done", "feature")
     assert blocked.exit_code == 2, blocked.output
     assert "RISK-BOUNDARY" in blocked.output

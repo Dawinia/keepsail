@@ -147,8 +147,10 @@ virtual environment, then install from the repository root:
 python -m pip install -e ".[dev]"
 ```
 
-The project uses Ruff, mypy and pytest. Its configured checks run through
-`keepsail verify`; see the [CLI reference](docs/cli-reference.md).
+The project uses Ruff, mypy and pytest. Its required checks are concluded by
+the GitHub CI jobs named in `.harness/verification.yaml` (`lint`, the `pytest`
+matrix and `e2e`) and recorded with `keepsail checks import`; see the
+[CLI reference](docs/cli-reference.md).
 
 ## License
 

@@ -33,6 +33,11 @@ Schema (the canonical empty shape lives in
         capture: stdout                      # optional → inherits defaults.capture
         workdir: .                           # optional → inherits defaults.workdir
         env: {}                              # optional per-check env (NOT merged here)
+      - id: tests-ci                         # concluded by the host CI, never run locally
+        source:
+          ci:
+            workflow: .github/workflows/test.yml   # repository-relative path
+            jobs: [pytest (ubuntu-latest)]          # exact check-run names, all must pass
     adapter_provided:                        # list, same CheckSpec shape + provided_by
       - id: openspec-validate
         command: [openspec, validate, --strict]
@@ -82,6 +87,7 @@ import yaml
 __all__ = [
     "INTERPOLATION_ALLOWLIST",
     "CheckSpec",
+    "CiSource",
     "Command",
     "Defaults",
     "Execution",
@@ -203,6 +209,18 @@ class Execution:
 
 
 @dataclass(frozen=True)
+class CiSource:
+    """A check concluded by the host CI: one workflow file and its exact check-run names.
+
+    Every listed job must succeed for the check to pass.  ``workflow`` is a
+    repository-relative POSIX path (for example ``.github/workflows/test.yml``).
+    """
+
+    workflow: str
+    jobs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class CheckSpec:
     """A single verification check, with scalar defaults already resolved.
 
@@ -224,6 +242,12 @@ class CheckSpec:
     env: dict[str, str]
     shell: str | None = None
     provided_by: str | None = None
+    ci: CiSource | None = None
+
+    @property
+    def origin(self) -> str:
+        """``local`` when keepsail runs the command, ``ci`` when the host CI concludes it."""
+        return "ci" if self.ci is not None else "local"
 
 
 @dataclass(frozen=True)
@@ -332,6 +356,15 @@ def required_check_contract(cfg: VerificationConfig) -> dict[str, Any]:
             selected.append(("adapter:" + check.provided_by, check))
     definitions: list[dict[str, Any]] = []
     for source, check in selected:
+        if check.ci is not None:
+            ci_definition: dict[str, Any] = {
+                "source": source, "id": check.id,
+                "ci": {"workflow": check.ci.workflow, "jobs": list(check.ci.jobs)},
+                "must_pass": check.must_pass,
+            }
+            definitions.append({**ci_definition,
+                                "definition_digest": digest_record(ci_definition)})
+            continue
         definition: dict[str, Any] = {
             "source": source,
             "id": check.id,
@@ -622,6 +655,9 @@ def _parse_check_entry(
         raise VerificationConfigError(
             f"{path}: {where} is missing a non-empty string 'id'"
         )
+    ci = _parse_source(entry.get("source", "local"), path=path, check_id=check_id)
+    if ci is not None:
+        return _ci_check(entry, ci, defaults, path, layer, check_id)
     raw_command = entry.get("command")
     if isinstance(raw_command, str):
         if not raw_command.strip():
@@ -690,6 +726,56 @@ def _parse_check_entry(
         env=_env(entry.get("env"), f"{field_ctx} env"),
         shell=shell,
         provided_by=provided_by,
+    )
+
+
+_CI_FORBIDDEN = ("command", "shell", "timeout_seconds", "capture", "workdir", "env")
+
+
+def _parse_source(raw: Any, *, path: Path, check_id: str) -> CiSource | None:
+    """``source`` absent or ``local`` -> keepsail runs it; ``{ci: {workflow, jobs}}`` -> host CI."""
+    if raw == "local":
+        return None
+    where = f"{path}: check {check_id!r} source"
+    if not isinstance(raw, dict) or set(raw) != {"ci"}:
+        raise VerificationConfigError(
+            f"{where} must be 'local' or a mapping with exactly the key 'ci'")
+    ci = raw["ci"]
+    if not isinstance(ci, dict) or set(ci) != {"workflow", "jobs"}:
+        raise VerificationConfigError(f"{where}.ci must have exactly 'workflow' and 'jobs'")
+    workflow, jobs = ci["workflow"], ci["jobs"]
+    parts = workflow.split("/") if isinstance(workflow, str) else []
+    if (not isinstance(workflow, str) or not workflow or "\\" in workflow
+            or workflow.startswith("/") or any(part in {"", ".", ".."} for part in parts)):
+        raise VerificationConfigError(
+            f"{where}.ci.workflow must be a repository-relative POSIX path")
+    if (not isinstance(jobs, list) or not jobs
+            or any(not isinstance(job, str) or not job.strip() for job in jobs)):
+        raise VerificationConfigError(
+            f"{where}.ci.jobs must be a non-empty list of exact check-run names")
+    if len(set(jobs)) != len(jobs):
+        raise VerificationConfigError(f"{where}.ci.jobs lists a job twice")
+    return CiSource(workflow=workflow, jobs=tuple(jobs))
+
+
+def _ci_check(entry: dict[str, Any], ci: CiSource, defaults: Defaults, path: Path,
+              layer: str, check_id: str) -> CheckSpec:
+    """A CI-sourced check: keepsail never runs it, so execution settings are refused."""
+    present = [key for key in _CI_FORBIDDEN if key in entry]
+    if present:
+        raise VerificationConfigError(
+            f"{path}: check {check_id!r} comes from CI and may not set "
+            + ", ".join(repr(key) for key in present))
+    provided_by = entry.get("provided_by")
+    if provided_by is not None and (layer != "adapter_provided"
+                                    or not isinstance(provided_by, str)):
+        raise VerificationConfigError(
+            f"{path}: check {check_id!r} 'provided_by' is for adapter_provided entries only")
+    return CheckSpec(
+        id=check_id, command=(),
+        must_pass=_bool(entry, "must_pass", defaults.must_pass, f"check {check_id!r}"),
+        timeout_seconds=0, capture="none", workdir=defaults.workdir, env={},
+        provided_by=provided_by, ci=ci,
     )
 
 

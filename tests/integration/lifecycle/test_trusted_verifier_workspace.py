@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from keepsail.engineering.attestation import write_attestation
+from keepsail.core.paths import change_events_path
 from tests.unit.core.test_knowledge import git
 
 
@@ -86,8 +86,8 @@ def test_required_verifier_rejects_unsuccessful_candidate_acceptance(outcome):
 
 @pytest.mark.parametrize("workflow_path", [".github/workflows/merge-gate.yml",
                                            "src/keepsail/templates/keepsail_workflow.yml"])
-@pytest.mark.parametrize("case", ["valid", "v2", "v3", "unknown-directory", "deep-directory",
-                                  "missing-object", "symlink", "wrong-base"])
+@pytest.mark.parametrize("case", ["valid", "v2", "v3", "v4", "unknown-directory",
+                                  "deep-directory", "missing-object", "symlink", "wrong-base"])
 def test_workflow_projects_only_regular_target_evidence(tmp_path, case, workflow_path):
     source = tmp_path / "source"
     source.mkdir()
@@ -101,6 +101,7 @@ def test_workflow_projects_only_regular_target_evidence(tmp_path, case, workflow
     base = git(source, "rev-parse", "HEAD")
     relative = {"v2": ".harness/attestations/v2/probe.jsonl",
                 "v3": ".harness/attestations/v3/probe.jsonl",
+                "v4": ".harness/attestations/v4/probe.jsonl",
                 "unknown-directory": ".harness/attestations/unknown/probe.jsonl",
                 "deep-directory": ".harness/attestations/v2/deep/probe.jsonl"}.get(
                     case, ".harness/attestations/probe.jsonl")
@@ -140,38 +141,44 @@ def test_workflow_projects_only_regular_target_evidence(tmp_path, case, workflow
             "HEAD_SHA": "0" * 40 if case == "missing-object" else head,
         },
     )
-    assert (result.returncode == 0) == (case in {"valid", "v2", "v3"}), result.stderr
+    assert (result.returncode == 0) == (case in {"valid", "v2", "v3", "v4"}), result.stderr
     assert (trusted / "source.py").read_text() == "trusted source\n"
     assert not (trusted / ".harness/knowledge-recognition.yaml").exists()
     assert git(trusted, "rev-parse", "HEAD") == base
     target = trusted / relative
-    if case in {"valid", "v2", "v3"}:
+    if case in {"valid", "v2", "v3", "v4"}:
         assert target.read_bytes() == original
     else:
         assert not target.exists()
 
 
-def test_v2_reader_round_trip_and_malformed_structures(knowledge_workspace, monkeypatch):
+def test_lifecycle_snapshot_round_trip_and_malformed_structures(knowledge_workspace):
     from copy import deepcopy
 
     from keepsail.core.approval import ApprovalError, digest_record
-    from keepsail.core.attestation_format import expand_attestation
-    from keepsail.core.reducer import derive_state
-    from keepsail.engineering import attestation
+    from keepsail.core.attestation_format import (
+        expand_snapshot,
+        inactive_knowledge_checkpoint,
+        make_snapshot,
+    )
+    from keepsail.core.context import _approval_lineage
+    from keepsail.core.knowledge import read_inputs
+    from keepsail.core.reducer import derive_state_from_lines
 
-    # Exercise the future producer seam even in the reader-only release.
-    monkeypatch.setattr(attestation, "ATTESTATION_FORMAT", "v2")
     w = knowledge_workspace
-    out = write_attestation(w.root / ".harness/events.jsonl", w.root / ".harness/attestations",
-                            "change-a", format_version="v2")
-    original = json.loads(out.read_text(encoding="utf-8"))
-    assert out.parent.name == "v2"
-    assert expand_attestation(original)
-    assert derive_state(out)["change-a"].current_state == "IMPLEMENTATION_IN_PROGRESS"
+    inputs = read_inputs(w.root, events_file=change_events_path(w.root, "change-a"))
+    approval = inputs.states["change-a"].effective_approval
+    lineage = _approval_lineage(w.root, "change-a", approval, lines=inputs.effective_lines)
+    original = make_snapshot("change-a", inputs, inactive_knowledge_checkpoint(), lineage)
+    assert original["schema_version"] == "lifecycle-snapshot/v4"
+    restored = derive_state_from_lines(expand_snapshot(original), _effective=True)["change-a"]
+    assert restored.current_state == "IMPLEMENTATION_IN_PROGRESS"
     mutations = [
+        ("schema_version", "attestation/v2"),
         ("lifecycle", []), ("lifecycle", None), ("lifecycle", [None]),
         ("authorization_lineage", None), ("authorization_lineage", [None]),
         ("knowledge_checkpoint", None), ("knowledge_checkpoint", {}),
+        ("knowledge_checkpoint", {"schema_version": "knowledge-checkpoint/v2"}),
         ("historical_lifecycle_index", None),
     ]
     for key, value in mutations:
@@ -179,22 +186,17 @@ def test_v2_reader_round_trip_and_malformed_structures(knowledge_workspace, monk
         bad[key] = value
         bad["digest"] = digest_record({k: v for k, v in bad.items() if k != "digest"})
         with pytest.raises(ApprovalError):
-            expand_attestation(bad)
+            expand_snapshot(bad)
     for value in (None, [], "not-an-object", 1):
         bad = deepcopy(original)
         bad["lifecycle"][0]["payload"] = value
         bad["digest"] = digest_record({k: v for k, v in bad.items() if k != "digest"})
         with pytest.raises(ApprovalError):
-            expand_attestation(bad)
-        out.write_text(json.dumps(bad) + "\n", encoding="utf-8")
-        blockers = attestation.check_attestation(out, "change-a")
-        assert blockers and "invalid" in blockers[0]
-    from keepsail.cli import attest as attest_cli
-
-    monkeypatch.setattr(attest_cli, "_git_name_status", lambda *args:
-                        "A\t.harness/attestations/v2/change-a.jsonl\nM\tplan.md\n")
-    failure = w.cli("attest", "verify", "--base", "main", "--head", "HEAD", code=2)
-    assert any("invalid lifecycle evidence" in row["message"] for row in failure["errors"])
+            expand_snapshot(bad)
+    tampered = deepcopy(original)
+    tampered["expected_state"] = "READY_TO_MERGE"
+    with pytest.raises(ApprovalError, match="digest"):
+        expand_snapshot(tampered)
 
 
 @pytest.mark.parametrize("declaration", ["{", "null", "[]", "1",
@@ -230,6 +232,8 @@ def test_retained_lineage_rejects_malformed_reviewed_json(tmp_path, declaration)
 @pytest.mark.parametrize("path,accepted", [
     (".harness/attestations/probe.jsonl", True),
     (".harness/attestations/v2/probe.jsonl", True),
+    (".harness/attestations/v3/probe.jsonl", True),
+    (".harness/attestations/v4/probe.jsonl", True),
     (".harness/attestations/unknown/probe.jsonl", False),
     (".harness/attestations/v2/deep/probe.jsonl", False),
     (".harness/attestations/.jsonl", False),

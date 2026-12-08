@@ -17,8 +17,8 @@ Helpers (top-level functions, not fixtures — imported via pytest's
 modules thanks to the fixture-style ``yield``-and-inject pattern below):
 
 - ``_run`` — strict ``subprocess.run(check=True, capture_output=True)``
-- ``_last_event_type`` — read last line of ``events.jsonl``
-- ``_events_contain_type`` — scan all lines of ``events.jsonl``
+- ``_last_event_type`` — read the latest event of the per-Change logs
+- ``_events_contain_type`` — scan every per-Change log
 - ``_derive_and_read`` — parse ``state.yaml`` directly (no rebuild subprocess)
 - ``_emit_via_writer`` — emit a single event with
   ``skip_validation=True`` and refresh ``state.yaml`` synchronously
@@ -70,46 +70,49 @@ def _run(argv: list[str], *, cwd: Path) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(argv, cwd=str(cwd), capture_output=True, check=True)
 
 
-def _last_event_type(demo_repo: Path) -> str:
-    """Return the ``type`` field of the last non-blank line in events.jsonl.
+def _log_objects(demo_repo: Path) -> list[dict[str, Any]]:
+    """Every parseable event object of every per-Change log (plan C1)."""
+    out: list[dict[str, Any]] = []
+    folder = demo_repo / ".harness" / "changes"
+    for log in sorted(folder.glob("*/events.jsonl")) if folder.is_dir() else []:
+        for line in log.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                out.append(obj)
+    return out
 
-    Raises ``AssertionError`` if events.jsonl is missing or empty — the
-    callers always run after at least one emit, so absence is a real test
-    failure (not an "events not flushed yet" race; emits are fsynced).
+
+def _last_event_type(demo_repo: Path) -> str:
+    """Return the ``type`` of the latest event (by timestamp) across the Change logs.
+
+    Raises ``AssertionError`` if there is no event — the callers always run
+    after at least one emit, so absence is a real test failure.
     """
-    events_file = demo_repo / ".harness" / "events.jsonl"
-    assert events_file.is_file(), f"events.jsonl missing at {events_file}"
-    last_obj: dict[str, Any] | None = None
-    for line in events_file.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            last_obj = json.loads(line)
-    assert last_obj is not None, f"events.jsonl is empty at {events_file}"
+    objects = _log_objects(demo_repo)
+    assert objects, f"no per-Change event log under {demo_repo / '.harness' / 'changes'}"
+    last_obj = max(enumerate(objects), key=lambda p: (str(p[1].get("timestamp")), p[0]))[1]
     event_type = last_obj.get("type")
     assert isinstance(event_type, str), (
-        f"last events.jsonl line missing/non-str 'type': {last_obj!r}"
+        f"latest event missing/non-str 'type': {last_obj!r}"
     )
     return event_type
 
 
 def _events_contain_type(demo_repo: Path, event_type: str) -> bool:
-    """True iff any line of events.jsonl parses to a JSON object with the given type."""
-    events_file = demo_repo / ".harness" / "events.jsonl"
-    if not events_file.is_file():
-        return False
-    for line in events_file.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict) and obj.get("type") == event_type:
-            return True
-    return False
+    """True iff any per-Change log holds an event object with the given type."""
+    return any(obj.get("type") == event_type for obj in _log_objects(demo_repo))
 
 
 def _derive_and_read(demo_repo: Path, slug: str) -> str:
     """Read state.yaml directly and return ``changes[slug].current_state``.
+
+    state.yaml carries unfinished Changes only (plan C1.2); a terminal Change's
+    state is read from its derived ``.harness/changes/<slug>/summary.json``.
 
     Does NOT spawn ``keepsail state rebuild`` — every shipped emit
     site already calls ``refresh_state_after_emit``, and so does
@@ -121,6 +124,11 @@ def _derive_and_read(demo_repo: Path, slug: str) -> str:
     data = yaml.safe_load(state_file.read_text(encoding="utf-8")) or {}
     changes = data.get("changes") or {}
     entry = changes.get(slug)
+    summary_file = demo_repo / ".harness" / "changes" / slug / "summary.json"
+    if entry is None and summary_file.is_file():
+        entry = (json.loads(summary_file.read_text(encoding="utf-8")).get("state") or {})
+        if entry.get("current_state") not in {"ARCHIVED", "ABANDONED"}:
+            entry = None  # an unfinished Change must be in state.yaml
     assert entry is not None, (
         f"state.yaml has no entry for change {slug!r}; known changes: "
         f"{sorted(changes.keys())}"
@@ -153,6 +161,7 @@ def _emit_via_writer(
     # the installed CLI both come from the same venv, but being defensive
     # here costs nothing).
     from keepsail.core.events import Actor, Event
+    from keepsail.core.paths import change_events_path
     from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
     from keepsail.core.writer import EventWriter
@@ -169,7 +178,7 @@ def _emit_via_writer(
         framework_state=None,
         payload={},
     )
-    EventWriter(demo_repo / ".harness" / "events.jsonl").emit(
+    EventWriter(change_events_path(demo_repo, change_id)).emit(
         event,
         skip_validation=True,
         historical_replay=True,

@@ -1,7 +1,7 @@
 """Tests for engineering/pr_metadata.py — parse half + build_metadata write half.
 
 Parse-half tests are pure-function (no I/O, no mocks).
-build_metadata tests use tmp_path + EventWriter to seed events.jsonl.
+build_metadata tests use tmp_path + EventWriter to seed each Change's own log.
 No gh / network calls anywhere in this file.
 """
 
@@ -13,9 +13,7 @@ import pytest
 
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.engineering.pr_metadata import (
     METADATA_BEGIN,
     METADATA_END,
@@ -24,6 +22,18 @@ from keepsail.engineering.pr_metadata import (
     build_metadata,
     parse_metadata_block,
 )
+from tests.change_logs import emit
+
+
+class _ChangeLogs:
+    """An EventWriter stand-in that routes each event to its own Change's log."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    def emit(self, event: Event, **kwargs: object) -> None:
+        emit(self._root, event, **kwargs)
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -464,11 +474,10 @@ def _make_ev(
 def _seed_lifecycle(tmp_path: Path, change_id: str) -> Path:
     """Seed a minimal valid lifecycle up to IMPLEMENTATION_IN_PROGRESS.
 
-    Returns the repo root (tmp_path), which has .harness/events.jsonl inside.
+    Returns the repo root (tmp_path), which has .harness/changes/<id>/events.jsonl.
     Uses skip_validation=True for speed; we just need events on disk.
     """
-    ep = events_path(tmp_path)
-    w = EventWriter(ep)
+    w = _ChangeLogs(tmp_path)
     for etype in ("intent_declared", "plan_ready", "plan_approved", "implementation_started"):
         w.emit(_make_ev(change_id, etype), skip_validation=True, historical_replay=True)
     return tmp_path
@@ -516,15 +525,14 @@ class TestBuildMetadataRequiredKeys:
 
 class TestBuildMetadataTier:
     def test_tier_unknown_when_no_events(self, tmp_path: Path) -> None:
-        """Fresh repo with no events.jsonl → Tier: unknown."""
+        """Fresh repo with no Change log → Tier: unknown."""
         result = build_metadata("fresh-change", tmp_path)
         block = parse_metadata_block(result)
         assert block.fields["Tier"] == "unknown"
 
     def test_tier_unknown_when_change_not_in_events(self, tmp_path: Path) -> None:
-        """events.jsonl exists but has no events for this change → Tier: unknown."""
-        ep = events_path(tmp_path)
-        w = EventWriter(ep)
+        """Another Change has a log but this one has none → Tier: unknown."""
+        w = _ChangeLogs(tmp_path)
         w.emit(
             _make_ev("other-change", "intent_declared"),
             skip_validation=True,
@@ -536,8 +544,7 @@ class TestBuildMetadataTier:
 
     def test_tier_value_from_plan_ready_tier_hint(self, tmp_path: Path) -> None:
         """plan_ready with tier_hint → Tier rendered with that value."""
-        ep = events_path(tmp_path)
-        w = EventWriter(ep)
+        w = _ChangeLogs(tmp_path)
         w.emit(
             _make_ev("my-change", "intent_declared"),
             skip_validation=True,
@@ -553,8 +560,7 @@ class TestBuildMetadataTier:
         assert block.fields["Tier"] == "Normal"
 
     def test_tier_critical_value(self, tmp_path: Path) -> None:
-        ep = events_path(tmp_path)
-        w = EventWriter(ep)
+        w = _ChangeLogs(tmp_path)
         w.emit(
             _make_ev("c1", "intent_declared"),
             skip_validation=True,
@@ -584,8 +590,7 @@ class TestBuildMetadataVerification:
 
     def test_verification_pending_when_no_verify_event(self, tmp_path: Path) -> None:
         """Events exist but no verification event → Verification: pending."""
-        ep = events_path(tmp_path)
-        w = EventWriter(ep)
+        w = _ChangeLogs(tmp_path)
         w.emit(
             _make_ev("c1", "intent_declared"),
             skip_validation=True,
@@ -596,8 +601,7 @@ class TestBuildMetadataVerification:
         assert block.fields["Verification"] == "pending"
 
     def test_verification_passed(self, tmp_path: Path) -> None:
-        ep = events_path(tmp_path)
-        w = EventWriter(ep)
+        w = _ChangeLogs(tmp_path)
         w.emit(_make_ev("c1", "intent_declared"), skip_validation=True, historical_replay=True)
         w.emit(_make_ev("c1", "plan_ready"), skip_validation=True, historical_replay=True)
         w.emit(_make_ev("c1", "plan_approved"), skip_validation=True, historical_replay=True)
@@ -616,8 +620,7 @@ class TestBuildMetadataVerification:
         assert block.fields["Verification"] == "passed"
 
     def test_verification_failed(self, tmp_path: Path) -> None:
-        ep = events_path(tmp_path)
-        w = EventWriter(ep)
+        w = _ChangeLogs(tmp_path)
         w.emit(_make_ev("c1", "intent_declared"), skip_validation=True, historical_replay=True)
         w.emit(_make_ev("c1", "plan_ready"), skip_validation=True, historical_replay=True)
         w.emit(_make_ev("c1", "plan_approved"), skip_validation=True, historical_replay=True)
@@ -637,8 +640,7 @@ class TestBuildMetadataVerification:
 
     def test_verification_skipped(self, tmp_path: Path) -> None:
         """verification_passed with payload.skipped=True → Verification: skipped."""
-        ep = events_path(tmp_path)
-        w = EventWriter(ep)
+        w = _ChangeLogs(tmp_path)
         w.emit(_make_ev("c1", "intent_declared"), skip_validation=True, historical_replay=True)
         w.emit(_make_ev("c1", "plan_ready"), skip_validation=True, historical_replay=True)
         w.emit(_make_ev("c1", "plan_approved"), skip_validation=True, historical_replay=True)
@@ -660,8 +662,7 @@ class TestBuildMetadataVerification:
 
     def test_verification_latest_event_wins(self, tmp_path: Path) -> None:
         """If verification_failed then verification_passed: latest wins → passed."""
-        ep = events_path(tmp_path)
-        w = EventWriter(ep)
+        w = _ChangeLogs(tmp_path)
         w.emit(_make_ev("c1", "intent_declared"), skip_validation=True, historical_replay=True)
         w.emit(_make_ev("c1", "plan_ready"), skip_validation=True, historical_replay=True)
         w.emit(_make_ev("c1", "plan_approved"), skip_validation=True, historical_replay=True)
@@ -712,8 +713,7 @@ class TestBuildMetadataImplementationStarted:
     def test_first_commit_and_impl_started_rendered(self, tmp_path: Path) -> None:
         """implementation_started event with first_commit + timestamp → both rendered."""
         ts = "2026-05-30T12:00:00Z"
-        ep = events_path(tmp_path)
-        w = EventWriter(ep)
+        w = _ChangeLogs(tmp_path)
         w.emit(_make_ev("c1", "intent_declared"), skip_validation=True, historical_replay=True)
         w.emit(_make_ev("c1", "plan_ready"), skip_validation=True, historical_replay=True)
         w.emit(_make_ev("c1", "plan_approved"), skip_validation=True, historical_replay=True)
@@ -744,8 +744,7 @@ class TestBuildMetadataImplementationStarted:
 
     def test_first_commit_omitted_when_payload_missing_key(self, tmp_path: Path) -> None:
         """implementation_started event without first_commit in payload → key absent."""
-        ep = events_path(tmp_path)
-        w = EventWriter(ep)
+        w = _ChangeLogs(tmp_path)
         w.emit(_make_ev("c1", "intent_declared"), skip_validation=True, historical_replay=True)
         w.emit(_make_ev("c1", "plan_ready"), skip_validation=True, historical_replay=True)
         w.emit(_make_ev("c1", "plan_approved"), skip_validation=True, historical_replay=True)
@@ -762,13 +761,13 @@ class TestBuildMetadataImplementationStarted:
 
 
 # ---------------------------------------------------------------------------
-# build_metadata — events.jsonl absent
+# build_metadata — Change log absent
 # ---------------------------------------------------------------------------
 
 
 class TestBuildMetadataNoEventsFile:
     def test_valid_block_when_no_events_file(self, tmp_path: Path) -> None:
-        """No .harness/events.jsonl → build_metadata must not crash."""
+        """No Change log → build_metadata must not crash."""
         result = build_metadata("ghost-change", tmp_path)
         block = parse_metadata_block(result)
         assert block.present is True

@@ -12,6 +12,7 @@ import pytest
 
 from keepsail.core.approval import make_code_subject
 from keepsail.core.knowledge import KnowledgeError, prepare
+from keepsail.core.paths import change_events_path
 from keepsail.core.reducer import derive_state
 from tests.integration.lifecycle.test_knowledge_gate import (
     CONFIG,
@@ -26,7 +27,7 @@ TIER2_BODY = ("Records live in one place.\n\n```review\n"
 
 
 def state(w: Workspace, change: str):
-    return derive_state(w.root / ".harness/events.jsonl")[change]
+    return derive_state(change_events_path(w.root, change))[change]
 
 
 def deliver(w: Workspace, change: str, scope: str | None = None, *, code: int = 0) -> dict:
@@ -64,10 +65,8 @@ def reject_plan(w: Workspace, change: str, subject: str, eid: str) -> None:
     w.cli("review", "import", change, "--evidence", str(w.write(evidence)))
 
 
-@pytest.fixture
-def use_workspace(tmp_path: Path) -> Workspace:
-    """change-a is in flight; the trusted base carries a global and a path constraint."""
-    w = Workspace(tmp_path, verification_config=CONFIG)
+def build_use_workspace(root: Path) -> Workspace:
+    w = Workspace(root, verification_config=CONFIG)
 
     def records() -> None:
         write_record(w.root, version(), change=None)
@@ -77,6 +76,12 @@ def use_workspace(tmp_path: Path) -> Workspace:
     on_main(w, "recognize constraints", records)
     w.cli("change", "start", "change-b", "--framework", "plain")
     return w
+
+
+@pytest.fixture
+def use_workspace(from_template) -> Workspace:
+    """change-a is in flight; the trusted base carries a global and a path constraint."""
+    return from_template("knowledge-use", build_use_workspace)
 
 
 def test_plan_ready_requires_a_current_delivery_under_its_own_scope(use_workspace):
@@ -208,10 +213,8 @@ def test_export_refuses_when_the_delivery_went_stale_during_review(use_workspace
 
 # --- reconcile -------------------------------------------------------------------------
 
-@pytest.fixture
-def anchored_workspace(tmp_path: Path) -> Workspace:
-    """A ratified tier-2 record in the trusted base, anchored in src/store.py."""
-    w = Workspace(tmp_path, verification_config=CONFIG)
+def build_anchored_workspace(root: Path) -> Workspace:
+    w = Workspace(root, verification_config=CONFIG)
 
     def records() -> None:
         write_record(w.root, version(knowledge_id="d-store", body=TIER2_BODY), change=None)
@@ -221,6 +224,12 @@ def anchored_workspace(tmp_path: Path) -> Workspace:
 
     on_main(w, "anchored tier-2 record", records)
     return w
+
+
+@pytest.fixture
+def anchored_workspace(from_template) -> Workspace:
+    """A ratified tier-2 record in the trusted base, anchored in src/store.py."""
+    return from_template("knowledge-anchored", build_anchored_workspace)
 
 
 def implement_a(w: Workspace, path: str, text: str) -> None:
@@ -242,6 +251,7 @@ def attest(w: Workspace) -> None:
     w.cli("done", "change-a")
     code = state(w, "change-a").current_code_subject["subject_id"]
     review(w, "change-a", "code", code, "code-a")
+    w.cli("verify", "change-a")
     w.cli("attest", "write", "change-a")
     git(w.root, "add", ".harness/attestations")
     git(w.root, "commit", "-qm", "attest")
@@ -298,7 +308,8 @@ def test_commit_problems_read_only_commits(anchored_workspace):
     w.deliver()
     w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "still one file each")
     notes = [r for r in json.loads(json.dumps(
-        __import__("keepsail.core.knowledge", fromlist=["read_inputs"]).read_inputs(w.root)
+        __import__("keepsail.core.knowledge", fromlist=["read_inputs"])
+        .read_inputs(w.root, "change-a")
         .ledger["reconciles"]))]
     head = git(w.root, "rev-parse", "HEAD")
     records = records_at_commit(w.root, head).records.values()
@@ -345,7 +356,7 @@ def test_a_new_anchor_counts_locally_once_added_as_it_will_at_the_gate(anchored_
     out = w.cli("knowledge", "check", "--change", "change-a", code=2)
     assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
     w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "a second home")
-    notes = list(read_inputs(w.root).ledger["reconciles"])
+    notes = list(read_inputs(w.root, "change-a").ledger["reconciles"])
     assert set(notes[-1]["anchors"]) == {"src/store.py", "src/extra.py"}
     git(w.root, "commit", "-qm", "add extra")
     head = git(w.root, "rev-parse", "HEAD")
@@ -368,7 +379,7 @@ def test_a_non_ascii_path_counts_locally_as_at_the_gate(anchored_workspace):
     out = w.cli("knowledge", "check", "--change", "change-a", code=2)
     assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
     w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "a second home")
-    notes = list(read_inputs(w.root).ledger["reconciles"])
+    notes = list(read_inputs(w.root, "change-a").ledger["reconciles"])
     assert set(notes[-1]["anchors"]) == {"src/store.py", name}
     git(w.root, "commit", "-qm", "add non-ascii")
     head = git(w.root, "rev-parse", "HEAD")
@@ -414,7 +425,7 @@ def test_an_anchor_in_a_file_with_a_nul_byte_counts_everywhere(anchored_workspac
     missing = commit_problems(w.root, base="main", head=head, head_records=records, notes=[])
     assert [(p.record_id, p.reason) for p in missing] == [("d-store", "missing")]
     w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "binary-ish home")
-    notes = list(read_inputs(w.root).ledger["reconciles"])
+    notes = list(read_inputs(w.root, "change-a").ledger["reconciles"])
     assert "src/zero_byte.py" in notes[-1]["anchors"]
     assert commit_problems(w.root, base="main", head=head, head_records=records,
                            notes=notes) == []

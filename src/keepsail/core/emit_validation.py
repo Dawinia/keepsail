@@ -7,8 +7,10 @@ Two-layer policy:
   (events already on disk are immutable per Axiom 7).
 
 This module also encodes hard prerequisites beyond the per-state transition
-table (e.g. `implementation_complete` must follow a `verification_passed` on
-the same change_id per spec §3.4). The transition table alone can't express
+table (e.g. `code_review_not_required` must follow an `implementation_complete`
+on the same change_id). Required-check conclusions have no ordering with
+completion or review: the merge gate verifies them (plan C2/C3). The transition
+table alone can't express
 "event X requires event Y to have happened before" — only "state S accepts
 event X" — so we layer `_HARD_PREREQ_EVENTS` on top.
 
@@ -47,6 +49,7 @@ from keepsail.core.approval import (
     validate_plan_subject,
 )
 from keepsail.core.events import Event, EventSchemaError, effective_event_lines, parse_event_line
+from keepsail.core.paths import workspace_of_log
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.state import ChangeState
 from keepsail.core.transitions import INVALID, compute_target_state
@@ -92,8 +95,6 @@ class OrderingViolation:
 # Each entry: event_type -> list of event types that must have been emitted
 # previously on the same change_id.
 _HARD_PREREQ_EVENTS: dict[str, list[str]] = {
-    # implementation_complete must follow verification_passed (lifecycle §3.4)
-    "implementation_complete": ["verification_passed"],
     "code_review_not_required": ["implementation_complete"],
 }
 
@@ -171,21 +172,13 @@ def validate_preconditions(
     1. Transition legality: (current_state, event_type) must be a legal
        transition per the table in `transitions.py`.
     2. Hard prerequisites: certain events require specific prior events on the
-       same change_id (e.g. implementation_complete needs verification_passed).
+       same change_id (e.g. code_review_not_required needs implementation_complete).
 
     One validation reads the ledger bytes once and expands them once
     (``snapshot`` lets the writer hand over a snapshot it already holds); the
     preconditions use those lines. The Git subject can use the live ledger
     when the snapshot contains preceding, unappended candidates.
     """
-    if new_event.type == "historical_change_recovered":
-        from keepsail.core.recovery import validate_recovery
-
-        try:
-            validate_recovery(events_file, new_event, prefix=snapshot[0] if snapshot else None)
-        except (ValueError, KeyError, TypeError) as exc:
-            raise EmitPreconditionError(str(exc)) from exc
-        return
     content, lines = snapshot if snapshot is not None else ledger_snapshot(events_file)
     held: list[Any] = []
 
@@ -194,7 +187,7 @@ def validate_preconditions(
         if not held:
             from keepsail.core.knowledge import read_inputs
 
-            held.append(read_inputs(events_file.parent.parent, events_file=events_file,
+            held.append(read_inputs(workspace_of_log(events_file), events_file=events_file,
                                     snapshot=(content, lines)))
         return held[0]
 
@@ -243,7 +236,7 @@ def _validate_authority(events_file: Path, new_event: Event, *,
     if lines is None:
         lines = ledger_snapshot(events_file)[1]
     try:
-        root = events_file.parent.parent
+        root = workspace_of_log(events_file)
         current = derive_state_from_lines(list(lines), _effective=True).get(new_event.change_id)
 
         def verify_local_evidence(evidence: dict[str, Any]) -> None:
@@ -276,27 +269,16 @@ def _validate_authority(events_file: Path, new_event: Event, *,
             validate_effective_plan_basis(root, events_file, current)
         if (new_event.type == "implementation_complete" and current is not None
                 and current.effective_approval is not None):
-            from keepsail.core.git_objects import regular_blob_text
             from keepsail.core.transition_guard import validate_delivery_obligations
-            from keepsail.core.verification_config import (
-                parse_verification_config,
-                required_check_contract,
-            )
-            from keepsail.core.verification_evidence import verify_check_evidence
 
-            code = new_event.payload.get("code_subject")
-            basis = validate_delivery_obligations(root, events_file, current, code,
-                                                  lines=lines)
-            trusted_text = regular_blob_text(root, basis["trusted_base"],
-                                             ".harness/verification.yaml")
-            contract = required_check_contract(parse_verification_config(trusted_text))
-            assert isinstance(code, dict)
-            verify_check_evidence(current.current_verification,
-                                  subject_id=str(code["subject_id"]),
-                                  required_contract=contract,
-                                  builtin_version=basis.get("builtin_version",
-                                                            "keepsail-baseline/v1"),
-                                  trusted_base=basis["trusted_base"])
+            validate_delivery_obligations(root, events_file, current,
+                                          new_event.payload.get("code_subject"), lines=lines)
+        if new_event.type in {"verification_passed", "verification_failed"}:
+            if "verification" in new_event.payload:
+                raise ApprovalError("subject-bound verification records are retired; record "
+                                    "check conclusions (check-conclusions/v1)")
+            if isinstance(new_event.payload.get("check_conclusions"), dict):
+                _validate_live_conclusions(root, new_event.payload["check_conclusions"])
         if new_event.type == "implementation_recorded" and "coverage_basis" in new_event.payload:
             validate_generated_coverage(root, new_event.payload)
         if new_event.type == "policy_authorization_imported":
@@ -311,7 +293,8 @@ def _validate_authority(events_file: Path, new_event: Event, *,
             from keepsail.core.review_verdict import read_change_events
 
             if (current is None
-                    or new_event.payload.get("trusted_base") != resolve_contract_base(root)):
+                    or new_event.payload.get("trusted_base")
+                    != resolve_contract_base(root, fresh=True)):
                 raise ApprovalError("no-review decision does not use the current trusted base")
             verify_no_review_binding(root, new_event, current.current_code_subject)
             subject_id = new_event.payload.get("subject_id")
@@ -333,9 +316,8 @@ def validate_authority_context(
 ) -> None:
     """Shared authority predicates against preceding state, not later evidence.
 
-    The native writer supplies live policy/Git checks. Historical recovery
-    supplies retained recognition and validates immutable Git subjects separately;
-    offline replay never fetches mutable authority or grants new authoring rights.
+    The native writer supplies live policy/Git checks; offline replay never
+    fetches mutable authority or grants new authoring rights.
     """
     try:
         payload = new_event.payload or {}
@@ -469,26 +451,18 @@ def validate_authority_context(
                 change_id=new_event.change_id,
             )
         elif new_event.type in {"verification_passed", "verification_failed"}:
-            if not new_contract:
+            if payload.get("check_conclusions") is not None:
+                from keepsail.core.check_conclusions import validate_conclusions
+
+                validate_conclusions(payload["check_conclusions"])
+                if current is None or current.effective_approval is None:
+                    raise ApprovalError("check conclusions require an applicable plan approval")
                 return
-            verification = payload.get("verification")
-            if not isinstance(verification, dict):
-                raise ApprovalError("new-contract verification needs a subject record")
-            expected_outcome = "passed" if new_event.type == "verification_passed" else "failed"
-            if verification.get("outcome") != expected_outcome:
-                raise ApprovalError(
-                    f"{new_event.type} outcome does not match its verification record"
-                )
-            code_subject = validate_code_subject(
-                verification.get("code_subject"), change_id=new_event.change_id
-            )
-            if verification.get("subject_id") != code_subject.get("subject_id"):
-                raise ApprovalError("verification subject_id does not match its code subject")
-            if current is None or current.effective_approval is None:
-                raise ApprovalError("verification requires an applicable plan approval")
-            if code_subject.get("approval_id") != current.effective_approval.get("approval_id"):
-                raise ApprovalError("verification uses a different plan approval")
-            check_git(code_subject)
+            if "verification" in payload:
+                raise ApprovalError("subject-bound verification records are retired; record "
+                                    "check conclusions (check-conclusions/v1)")
+            if new_contract:
+                raise ApprovalError("new-contract verification needs check conclusions")
         elif authorizing_event(new_event.type):
             if not new_contract:
                 return
@@ -547,19 +521,6 @@ def validate_authority_context(
                             raise ApprovalError(
                                 "implementation coverage omits: " + ", ".join(missing)
                             )
-                        verification = current.current_verification
-                        if not isinstance(verification, dict):
-                            raise ApprovalError(
-                                "implementation completion requires current verification"
-                            )
-                        if verification.get("outcome") != "passed":
-                            raise ApprovalError(
-                                "implementation completion requires a passed verification"
-                            )
-                        if verification.get("subject_id") != validated_subject.get("subject_id"):
-                            raise ApprovalError(
-                                "implementation completion uses a different verification subject"
-                            )
                     elif new_event.type in {"code_review_passed", "code_review_failed"}:
                         evidence_id = payload.get("evidence_id")
                         review_evidence = (
@@ -595,9 +556,6 @@ def validate_authority_context(
                     raise ApprovalError("merge requires an existing Change")
                 if not isinstance(current.current_code_subject, dict):
                     raise ApprovalError("merge requires a current code subject")
-                verification = current.current_verification
-                if not isinstance(verification, dict) or verification.get("outcome") != "passed":
-                    raise ApprovalError("merge requires current passed verification")
         elif new_event.type == "plan_withdrawn":
             if current is None or not isinstance(current.pending_revision, dict):
                 raise ApprovalError("plan withdrawal requires a current revision candidate")
@@ -612,6 +570,22 @@ def validate_authority_context(
                 raise ApprovalError("plan withdrawal is linked to a different approval")
     except (ApprovalError, GitScopeError, TypeError, KeyError) as exc:
         raise EmitPreconditionError(str(exc)) from exc
+
+
+def _validate_live_conclusions(root: Path, conclusions: dict[str, Any]) -> None:
+    """A new conclusion names its checked commit's real product tree and the current trust."""
+    from keepsail.core.check_conclusions import product_tree, trusted_checks
+
+    # Validation right before the write: the base refs are read again.
+    trusted = trusted_checks(root, fresh=True)
+    if conclusions.get("trusted_base") != trusted.base:
+        raise ApprovalError("check conclusions do not use the current trusted base")
+    if (conclusions.get("required_checks_digest") != trusted.contract["digest"]
+            or conclusions.get("builtin_checks_version") != trusted.builtin_version):
+        raise ApprovalError("check conclusions use different required check definitions")
+    if product_tree(root, str(conclusions.get("checked_commit"))) != conclusions.get(
+            "product_tree"):
+        raise ApprovalError("check conclusions misstate the product tree of their commit")
 
 
 def _current_subject(state: object, kind: str) -> dict[str, object] | None:
@@ -641,7 +615,7 @@ def _validate_git_subject(events_file: Path, subject: dict[str, object], *,
                           knowledge_inputs: Any = None) -> None:
     """Recompute a code subject before accepting a new-contract milestone."""
     expected = make_code_subject(
-        events_file.parent.parent,
+        workspace_of_log(events_file),
         change_id=str(subject["change_id"]),
         approval_id=str(subject["approval_id"]),
         base=str(subject["base"]),
@@ -672,7 +646,7 @@ def is_new_contract_event(events_file: Path, event: Event, *,
     if any(
         payload.get(key) is not None
         for key in ("plan_subject", "approval", "evidence", "code_subject",
-                    "review_reference_version")
+                    "review_reference_version", "check_conclusions")
     ):
         return True
     current = (derive_state_from_lines(list(lines()), _effective=True)
@@ -781,7 +755,7 @@ def _find_ordering_violations(
                 from keepsail.core.no_review import verify_no_review_binding
 
                 try:
-                    verify_no_review_binding(repository_root or events_file.parent.parent,
+                    verify_no_review_binding(repository_root or workspace_of_log(events_file),
                                              ev, completed_subject)
                 except (ApprovalError, GitScopeError, TypeError, KeyError, ValueError) as exc:
                     error = str(exc)

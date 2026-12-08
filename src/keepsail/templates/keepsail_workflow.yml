@@ -59,7 +59,13 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: keepsail pr validate "$PR_NUMBER"
 
-  # Run verification checks against the change's plan/spec. Uses head_ref as
+  # Run the LOCAL-source required checks (`command` entries of
+  # .harness/verification.yaml) and record their conclusions. CI-sourced checks
+  # (`source: {ci: {workflow, jobs}}`) are your own CI jobs: keepsail never runs
+  # them; once they finish on the candidate commit, `keepsail checks import
+  # <slug>` reads their GitHub check runs and records the conclusions. The merge
+  # gate needs a passing conclusion for every required check (`attest write`
+  # refuses otherwise). Uses head_ref as
   # the positional slug (VISION convention: branch = slug). A6 slug-validation
   # gate is applied in the `pr-decorate` job above (via `pr emit-opened --change`)
   # and the `on-merge` job below (via `on-merge --change`), NOT here — `verify`
@@ -86,8 +92,8 @@ jobs:
         run: keepsail verify "$HEAD_REF"
 
   # Layer-2 merge gate (HG-DF C): re-derive from the PR diff + committed
-  # attestations (.harness/attestations/<slug>.jsonl) whether every changed file
-  # went through a complete, correctly-ordered lifecycle whose scope covers it.
+  # attestation/v4 records (.harness/attestations/v4/<slug>.jsonl) whether every
+  # changed file went through a complete lifecycle whose coverage includes it.
   # Pure git + committed evidence — no daemon, no events.jsonl, agent-agnostic
   # (catches edits that bypassed any agent's edit-time hook). fetch-depth: 0 is
   # required so the base...head merge-base is reachable. BASE/HEAD SHAs are
@@ -149,7 +155,7 @@ jobs:
               assert mode in (b"100644", b"100755") and kind == b"blob", "nonregular attestation"
               assert path.parts[:2] == (".harness", "attestations")
               assert len(path.parts) == 3 or (
-                  len(path.parts) == 4 and path.parts[2] in ("v2", "v3")
+                  len(path.parts) == 4 and path.parts[2] in ("v2", "v3", "v4")
               ), "unsupported attestation location"
               assert path.suffix == ".jsonl" and ".." not in path.parts
               destination = root.joinpath(*path.parts)

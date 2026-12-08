@@ -25,17 +25,18 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path
 from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.ulid import new_event_id
 from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from tests.change_logs import all_lines, derive_all
 
 
 def _seed(ws: Path, slug: str, *types: str) -> None:
     (ws / ".harness").mkdir(parents=True, exist_ok=True)
-    w = EventWriter(events_path(ws))
+    w = EventWriter(change_events_path(ws, slug))
     for t in types:
         w.emit(
             Event(
@@ -52,12 +53,12 @@ def _seed(ws: Path, slug: str, *types: str) -> None:
 
 
 def _state(ws: Path, slug: str) -> str | None:
-    cs = derive_state(events_path(ws)).get(slug)
+    cs = derive_state(change_events_path(ws, slug)).get(slug)
     return cs.current_state if cs else None
 
 
 def _events(ws: Path) -> list[dict]:
-    return [json.loads(ln) for ln in events_path(ws).read_text().splitlines() if ln.strip()]
+    return [json.loads(ln) for ln in all_lines(ws)]
 
 
 def test_ready_advances_intent_declared_to_awaiting_review(tmp_path: Path) -> None:
@@ -109,7 +110,7 @@ def test_ready_records_tier_hint(tmp_path: Path) -> None:
     assert r.exit_code == EXIT_OK, r.output
     assert _events(tmp_path)[-1]["payload"].get("tier_hint") == "Normal"
     # tier_hint is wired through the reducer onto cs.tier.
-    assert derive_state(events_path(tmp_path)).get("c").tier == "Normal"
+    assert derive_all(tmp_path).get("c").tier == "Normal"
 
 
 def _seed_plan_artifact(ws: Path, slug: str, rel: str) -> None:
@@ -126,7 +127,7 @@ def _seed_plan_artifact(ws: Path, slug: str, rel: str) -> None:
         main, ["--workspace", str(ws), "plan", "ready", slug, "--scope", f"[{rel}]"]
     )
     assert r.exit_code == EXIT_OK, r.output
-    assert derive_state(events_path(ws)).get(slug).plan_artifacts == [rel]
+    assert derive_all(ws).get(slug).plan_artifacts == [rel]
 
 
 def test_ready_without_scope_warns_that_plan_artifacts_lose_carve_out(tmp_path: Path) -> None:
@@ -157,7 +158,7 @@ def test_ready_without_scope_warns_that_plan_artifacts_lose_carve_out(tmp_path: 
     assert reblocked.exit_code == EXIT_VALIDATION, reblocked.output
     # It is a warning, not a refusal: the event landed and the artifacts are gone.
     assert _events(tmp_path)[-1]["type"] == "plan_ready"
-    assert derive_state(events_path(tmp_path)).get("c").plan_artifacts == []
+    assert derive_all(tmp_path).get("c").plan_artifacts == []
 
 
 def test_ready_with_scope_lacking_plan_doc_warns_that_artifacts_lose_carve_out(
@@ -192,7 +193,7 @@ def test_ready_with_scope_lacking_plan_doc_warns_that_artifacts_lose_carve_out(
     assert "PLAN_REJECTED" in r.stderr
     # Still a warning, not a refusal: the emit landed, sans plan_artifacts.
     assert "plan_artifacts" not in _events(tmp_path)[-1]["payload"]
-    cs = derive_state(events_path(tmp_path)).get("c")
+    cs = derive_all(tmp_path).get("c")
     assert cs.plan_artifacts == []
     assert cs.scope == {"files": ["src/a.py", "docs/other.md"]}
 
@@ -208,7 +209,7 @@ def test_ready_with_scope_naming_plan_doc_does_not_warn(tmp_path: Path) -> None:
     )
     assert r.exit_code == EXIT_OK, r.output
     assert "warning" not in r.stderr
-    assert derive_state(events_path(tmp_path)).get("c").plan_artifacts == ["docs/plans/c.md"]
+    assert derive_all(tmp_path).get("c").plan_artifacts == ["docs/plans/c.md"]
 
 
 def test_ready_without_scope_silent_when_no_plan_artifacts(tmp_path: Path) -> None:
@@ -317,7 +318,7 @@ def test_redeclare_records_reason_in_history(tmp_path: Path) -> None:
     )
     assert r.exit_code == EXIT_OK, r.output
     assert _events(tmp_path)[-1]["payload"].get("reason") == "expand scope"
-    history = derive_state(events_path(tmp_path)).get("c").redeclaration_history
+    history = derive_all(tmp_path).get("c").redeclaration_history
     assert history[-1]["reason"] == "expand scope"
     assert history[-1]["type"] == "plan_redeclared"
 
@@ -328,7 +329,7 @@ def test_redeclare_without_reason_omits_reason_from_payload(tmp_path: Path) -> N
     assert r.exit_code == EXIT_OK, r.output
     assert "reason" not in _events(tmp_path)[-1]["payload"]
     # Reducer records a None reason for an omitted-reason redeclaration.
-    history = derive_state(events_path(tmp_path)).get("c").redeclaration_history
+    history = derive_all(tmp_path).get("c").redeclaration_history
     assert history[-1]["reason"] is None
 
 
@@ -362,7 +363,7 @@ def test_redeclare_unknown_slug_rejected_no_event(tmp_path: Path) -> None:
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "plan", "redeclare", "ghost"])
     assert r.exit_code == EXIT_VALIDATION, r.output
     # No plan_redeclared may be appended for an unknown slug (strict emit).
-    assert not events_path(tmp_path).exists() or not any(
+    assert not any(
         e["type"] == "plan_redeclared" for e in _events(tmp_path)
     )
 

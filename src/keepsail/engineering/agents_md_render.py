@@ -94,8 +94,8 @@ not approval.
 
 An active delivery policy always requires plan approval. It requires code review
 for `full` and matching `scope` changes; `off` and non-matching changes use
-`code_review_not_required` with a recorded trusted base and policy. Use v3
-attestations for new deliveries under an active v2 policy. A Change that alters
+`code_review_not_required` with a recorded trusted base and policy. Every
+delivery is one `attest write` record (attestation/v4). A Change that alters
 the enabled recognition policy or the required checks must declare it with a
 `RISK-BOUNDARY` plan commitment, and the owner records the decision with
 `keepsail policy accept <change>`; that Change still delivers under the old

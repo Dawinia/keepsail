@@ -4,13 +4,12 @@ import json as _json
 from click.testing import CliRunner
 
 from keepsail.cli import main
+from tests.change_logs import log, write_lines
 
 
 def _seed(tmp_path, lines):
     (tmp_path / ".harness").mkdir(exist_ok=True)
-    (tmp_path / ".harness" / "events.jsonl").write_text(
-        "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8"
-    )
+    write_lines(tmp_path, lines)
 
 
 def _imp(eid, change, ts, *, reviewer, source, round_id, total=None, findings=()):
@@ -470,12 +469,17 @@ def test_report_human_cannot_be_made_to_print_a_forged_row_by_any_field(tmp_path
     newline; `--json` keeps the bytes.
     """
     forged_actor = "me\n    2026-08-09 09:00 UTC  c1  code-reviewer  someone-else  routine"
-    _seed(tmp_path, [_json.dumps({
+    (tmp_path / ".harness").mkdir()
+    # A newline cannot be in a Change's log directory name, so the forged
+    # change_id is planted by hand inside Change c1's own log.
+    path = log(tmp_path, "c1")
+    path.parent.mkdir(parents=True)
+    path.write_text(_json.dumps({
         "event_id": "e1", "type": "review_round_authorized", "change_id": "c1\nsplit",
         "timestamp": "2026-08-09T10:00:00Z",
         "actor": {"type": "human", "identifier": forged_actor},
         "framework": "plain", "payload": {"reviewer": "code-\nreviewer", "reason": "ok"},
-    })])
+    }) + "\n", encoding="utf-8")
     res = CliRunner().invoke(main, ["--workspace", str(tmp_path), "report"],
                              catch_exceptions=False)
     assert res.exit_code == 0
@@ -642,3 +646,38 @@ def test_report_json_carries_every_reopen_record(tmp_path):
     assert [r["reason"] for r in data["reopens"]] == [
         "fold in two minor findings", "and again",
     ]
+
+
+def test_report_reads_no_change_log_once_the_index_is_current(tmp_path, monkeypatch):
+    """Plan C1.2: report is a listing command; it uses the per-Change summaries
+    kept in state.yaml, so once the index is current it opens no Change log."""
+    import io
+    from pathlib import Path
+
+    _seed(tmp_path, [
+        _imp("e1", "c1", "2026-07-01T00:00:00Z", reviewer="code-reviewer", source="codex",
+             round_id="r1", total=100, findings=("F1",)),
+        _imp("e2", "c2", "2026-07-02T00:00:00Z", reviewer="plan-reviewer", source="claude",
+             round_id="r1", total=50),
+    ])
+    first = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "report"],
+                               catch_exceptions=False)
+    assert first.exit_code == 0, first.output
+    opened: list[str] = []
+    real_open = io.open
+
+    def tracking_open(file, *args, **kwargs):
+        if Path(str(file)).name == "events.jsonl":
+            opened.append(str(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", tracking_open)
+    try:
+        again = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "report"],
+                                   catch_exceptions=False)
+    finally:
+        monkeypatch.setattr(io, "open", real_open)
+    assert again.exit_code == 0, again.output
+    assert opened == []
+    assert _json.loads(again.output)["data"]["review_tokens"] == 150
+    assert again.output == first.output

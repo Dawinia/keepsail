@@ -429,11 +429,33 @@ keepsail event log 2026-06-01-add-greeting    # see what's been emitted
 
 ---
 
-## 6. Verify locally
+## 6. Check conclusions and `done`
 
-Once your agent reports the implementation is done, run the verification
-runner to confirm the change passes all three layers — baseline checks,
-adapter-provided checks, and user checks:
+Every required check in `.harness/verification.yaml` names where its
+conclusion comes from:
+
+- **local** (a `command`, the default): `keepsail verify` runs it and records
+  the conclusion, bound to the committed product content and to the check's
+  exact definition. The worktree must be clean before and after the run. A check
+  that already passed for the same content and definition is not run again
+  (`--rerun` forces it).
+- **ci** (`source: {ci: {workflow: <path>, jobs: [<check-run name>, ...]}}`, no
+  command): the host CI runs it. `keepsail verify` reports it as coming from
+  CI; after CI has finished on the pushed candidate commit, record its
+  conclusion with
+
+  ```bash
+  keepsail checks import <slug>            # the check runs of HEAD (--commit <sha> for another)
+  ```
+
+  It reads the commit's GitHub check runs through `gh`; the check passes only
+  when every listed job succeeded. A missing, queued, skipped, cancelled or
+  failed job is recorded as such, never as a pass. Only GitHub is supported;
+  other hosts use local checks.
+
+`keepsail status <slug>` lists each required check for the current candidate
+as not checked, failed (with the reason, e.g. a timeout), no conclusion or
+passed. Run the local checks with:
 
 ```bash
 keepsail verify
@@ -449,15 +471,17 @@ Exit codes:
 
 See [`cli-reference.md`](./cli-reference.md) for the full semantics.
 
-`verify` is read-only — it doesn't advance the lifecycle. To advance the
-change from `IMPLEMENTATION_IN_PROGRESS` to `AWAITING_CODE_REVIEW`, use
-`done`:
+`verify` doesn't advance the lifecycle. To freeze the implementation as the
+code-review candidate, use `done`:
 
 ```bash
 keepsail done
 ```
 
-`done` runs `verify` internally. When code review applies it emits
+`done` runs only keepsail's own baseline checks, never the project's checks;
+check conclusions and the code review can be recorded in either order, and
+`attest write` requires every required check to have passed for the delivered
+content. When code review applies `done` emits
 `implementation_complete` and enters `AWAITING_CODE_REVIEW`. When an active v2
 policy does not require it, the completion and `code_review_not_required`
 events are recorded as one recoverable transaction and the Change reaches
@@ -502,8 +526,11 @@ yet to bypass. Trust starts from the first policy the owner writes (see
 required checks committed on the trusted base.
 
 **3. Change the rules.** Changing an enabled policy (another process, code
-review relaxed or strengthened, the policy disabled or removed, v1 → v2) or the
-required checks (`.harness/verification.yaml`) is a risk-boundary change:
+review relaxed or strengthened, the policy disabled or removed, v1 → v2) , the
+required checks (any change to the `.harness/verification.yaml` file, also
+one that leaves the required checks themselves unchanged) or a workflow file
+that a CI-sourced required check names is a risk-boundary change, whether or
+not the trusted base has an enabled policy:
 
 1. Declare it in the plan: `plan ready … --commitment "RISK-BOUNDARY=<what changes and why>"`,
    and obtain the plan approval as usual.
@@ -522,6 +549,10 @@ required checks (`.harness/verification.yaml`) is a risk-boundary change:
 4. `done`, `attest write` and the merge gate require the latest acceptance to
    match the recomputed change exactly. The Change making the change still
    delivers under the **old** policy and checks (code review, required checks).
+   A changed CI workflow cannot be checked under its old definition: CI runs the
+   candidate's workflow, so the gate accepts those CI conclusions only when the
+   owner explicitly accepts that with
+   `keepsail policy accept <change> --accept-candidate-workflows`.
 
 `status`, `report` and the PR metadata show the change, its itemized
 differences, who accepted it and when. The record is visible owner evidence,
@@ -586,11 +617,12 @@ When the PR opens, the CI workflow runs eight jobs:
    `pr_opened` event and inject the metadata block if missing.
 2. **`pr-validate`** — calls `keepsail pr validate <PR>` to check the
    metadata block + lifecycle position.
-3. **`verification`** — runs `keepsail verify <slug>` (same checks as
-   the local `verify` you ran in step 6).
+3. **`verification`** — runs `keepsail verify <slug>` (the local-source
+   checks, as in step 6; CI-sourced checks are your own CI jobs, whose
+   conclusions `keepsail checks import` records).
 4. **`attest-verify`** — runs `keepsail attest verify --base ... --head ...`;
    from a verifier installed from the trusted `BASE_SHA`, and blocks unless
-   every changed file is covered by a complete, ordered lifecycle attestation
+   every changed file is covered by a verified attestation/v4 delivery record
    and matching new-contract subjects.
 5. **`candidate-acceptance`** — installs the candidate package separately and
    runs the new-contract acceptance tests; it cannot approve the candidate's
@@ -731,8 +763,8 @@ reconcile: ask the owner to revise or retire it.
 > Rust / Java / C-C++).
 
 **Attestation trail.** When you open a PR, the CI `attest-verify` job requires every
-changed file to be covered by a complete, ordered lifecycle attestation
-(`keepsail attest write <slug>` snapshots it to `.harness/attestations/`). This
+changed file to be covered by a verified delivery record
+(`keepsail attest write <slug>` writes it to `.harness/attestations/v4/<slug>.jsonl`). This
 is what makes the merge gate refuse work that skipped a lifecycle step.
 
 ---
@@ -743,8 +775,9 @@ is what makes the merge gate refuse work that skipped a lifecycle step.
   `plain` framework adapter instead and define your own verification checks
   in `.harness/verification.yaml`.
 - **Add custom verification checks**: edit `.harness/verification.yaml` and
-  add entries under `user_checks`. They run alongside baseline + adapter
-  checks.
+  add entries under `checks`. A check with a `command` runs locally through
+  `keepsail verify`; a check with `source: {ci: {workflow, jobs}}` is concluded
+  by those CI jobs and recorded with `keepsail checks import`.
 - **Tier-tag your changes**: `Micro` / `Normal` / `Large` record an estimate on
   the change (`--tier-hint`). They do not change how checks fail; what fails a
   change is each check's own `must_pass` setting.

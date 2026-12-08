@@ -42,6 +42,7 @@ from keepsail.core.knowledge import (
     load_ledger,
     load_policy,
 )
+from keepsail.core.paths import change_events_path
 
 
 def _supplied(knowledge: dict[str, Any]) -> list[dict[str, Any]]:
@@ -160,7 +161,7 @@ def run_context_hook(event: str, cli: str | None) -> None:
                 if load_json_record(announced_path) == announced:
                     try:
                         manifest = read_manifest(root, entry)
-                        ledger, _ = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+                        ledger, _ = load_ledger(change_events_path(root, change), load_policy(root))
                         compact = compact_context_observation(ledger, entry, manifest)
                         complete = compact is not None or len({
                             validate_return(root, entry, manifest, receipt)
@@ -239,7 +240,7 @@ def retrieve_context(root: Path, change: str, entry_id: str, page: int) -> dict[
         if projection["knowledge"]["coverage"] == "not_recorded":
             raise KnowledgeError("no owner-activated knowledge policy", exit_code=3)
         operation = "context-" + entry_id + "-" + projection["authority_digest"]
-        ledger, _ = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+        ledger, _ = load_ledger(change_events_path(root, change), load_policy(root))
         prior = ledger["operations"].get(operation)
         expected = (prior["request"]["expected_revision"] if prior
                     else change_revision(ledger, change))
@@ -268,7 +269,7 @@ def _record_observer_fact(root: Path, entry: dict[str, Any], operation: str,
     if not policy or "keepsail-cli-observer" not in policy["observation_issuers"]:
         raise KnowledgeError("CLI observer is not recognized", exit_code=3)
     for _ in range(3):
-        ledger, _ = load_ledger(root / ".harness/events.jsonl", policy)
+        ledger, _ = load_ledger(change_events_path(root, entry["change_id"]), policy)
         prior = ledger["operations"].get(operation)
         if prior and prior["request"]["record"] != record:
             raise KnowledgeError("observation operation identity conflict; retry", exit_code=5)
@@ -291,7 +292,7 @@ def _record_context_acquisition(
     receipts: list[dict[str, Any]], versions: list[dict[str, Any]],
 ) -> str:
     policy = load_policy(root)
-    ledger, _ = load_ledger(root / ".harness/events.jsonl", policy)
+    ledger, _ = load_ledger(change_events_path(root, entry["change_id"]), policy)
     prior = compact_context_observation(ledger, entry, manifest)
     if prior:
         return str(prior["observation_id"])
@@ -369,7 +370,7 @@ def record_statement(root: Path, change: str, entry_id: str, path: str) -> dict[
     for version in sorted(set(selected)):
         operation = "statement-" + digest_record([entry_id, statement_id, version])
         for _ in range(3):
-            ledger, _ = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+            ledger, _ = load_ledger(change_events_path(root, change), load_policy(root))
             prior = ledger["operations"].get(operation)
             request = prior["request"] if prior else {
                 "schema_version": PROTOCOL, "operation_id": operation,
@@ -424,7 +425,7 @@ def observe_return(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         raise
     save_context_record(root, (*receipt_parts(entry, manifest),
                         digest_record(receipt["tool_use_id"]) + ".json"), receipt)
-    ledger, _ = load_ledger(root / ".harness/events.jsonl", policy)
+    ledger, _ = load_ledger(change_events_path(root, entry["change_id"]), policy)
     compact = compact_context_observation(ledger, entry, manifest)
     required = {v["version_digest"] for v in _supplied(json.loads("".join(manifest["chunks"]))[
         "knowledge"])}
@@ -456,7 +457,7 @@ def _record_complete_returns(root: Path, entry: dict[str, Any], manifest: dict[s
         raise KnowledgeError("incomplete returned context", code="page_incomplete")
     content = json.loads(returned)
     versions = _supplied(content["knowledge"])
-    ledger, _ = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+    ledger, _ = load_ledger(change_events_path(root, entry["change_id"]), load_policy(root))
     acquired = acquired_versions(ledger, entry, manifest)
     # Complete legacy acquisitions remain idempotent and keep their original raw.
     if manifest.get("observation_schema") != CONTEXT_OBSERVATION_SCHEMA and versions and (
@@ -486,7 +487,7 @@ def finalize_acquisition(root: Path, change: str, entry_id: str) -> dict[str, An
     manifest = read_manifest(root, entry)
     if project_context(root, change)["authority_digest"] != manifest["authority_digest"]:
         raise KnowledgeError("current authority requires context refresh", code="context_stale")
-    ledger, _ = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+    ledger, _ = load_ledger(change_events_path(root, change), load_policy(root))
     compact = compact_context_observation(ledger, entry, manifest)
     if compact and {v["version_digest"] for v in compact["versions"]}.issubset(
         acquired_versions(ledger, entry, manifest)

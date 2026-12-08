@@ -16,18 +16,14 @@ import click
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.core.parse_ts import parse_ts
-from keepsail.core.paths import (
-    HarnessNotInitialized,
-    events_path,
-    find_harness_root,
-)
-from keepsail.core.reducer import derive_state
+from keepsail.core.paths import HarnessNotInitialized, find_harness_root
+from keepsail.core.post_emit import index_state, load_index
 from keepsail.engineering.delivery_policy import delivery_details, risk_boundary_details
 from keepsail.engineering.value_report import (
     AuthorizationRecord,
     CostBreakdownRow,
     ValueReport,
-    build_value_report,
+    build_value_report_from_summaries,
 )
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK
 
@@ -350,17 +346,25 @@ def report_cmd(ctx: click.Context, since: str | None, until: str | None, brief: 
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    r = build_value_report(
-        events_path(root), since=since, until=until, workspace_root=root
+    # A listing command: every Change's report facts come from its derived
+    # summary.json; only a missing or stale summary's log is read (plan C1.2).
+    records, summaries = load_index(root)
+    r = build_value_report_from_summaries(
+        summaries, since=since, until=until, workspace_root=root,
     )
     policies = []
     risk_boundaries = []
     if ctx.obj.get("json") or not brief:
-        for change_id, state in derive_state(events_path(root)).items():
+        for change_id, record in records.items():
+            # Unfinished Changes carry their full derived state in the index.
+            state = index_state(record)
             details = delivery_details(root, state)
             if details is not None:
                 policies.append({"change_id": change_id, **details})
-            risk = risk_boundary_details(root, state)
+            summary = summaries.get(change_id)
+            risk = risk_boundary_details(
+                root, state, recorded_acceptance=(
+                    summary.get("acceptance") if isinstance(summary, dict) else None))
             if risk is not None:
                 risk_boundaries.append({"change_id": change_id, **risk})
     if ctx.obj.get("json"):

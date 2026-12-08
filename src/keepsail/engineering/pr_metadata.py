@@ -196,7 +196,7 @@ def _derive_verification(events_file: Path, change_id: str) -> str:
 
     Token set: 'passed' / 'failed' / 'skipped' / 'pending' (no event).
     'skipped' is a verification_passed where payload.skipped is truthy
-    (emitted by ``done --skip-verify``).
+    (written by the retired ``done --skip-verify``; historical events only).
     """
     token: str | None = None
     for ev in _iter_events(events_file):
@@ -268,10 +268,10 @@ def build_metadata(change_id: str, root: Path) -> str:
         A string starting with ``METADATA_BEGIN`` and ending with ``METADATA_END``
         that round-trips cleanly through ``parse_metadata_block``.
     """
-    from keepsail.core.paths import events_path
+    from keepsail.core.paths import change_events_path
     from keepsail.version import __version__
 
-    ep = events_path(root)
+    ep = change_events_path(root, change_id)
 
     tier = _derive_tier(ep, change_id)
     verification = _derive_verification(ep, change_id)

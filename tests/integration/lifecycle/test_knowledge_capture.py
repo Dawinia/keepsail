@@ -18,6 +18,7 @@ from keepsail.core.knowledge import (
     report,
     workspace_close_out,
 )
+from keepsail.core.paths import change_events_path
 from tests.integration.lifecycle.test_knowledge_gate import (
     close_out_and_commit,
     complete,
@@ -31,12 +32,12 @@ NONE = ("--none", "no product knowledge to keep")
 
 
 @pytest.fixture
-def w(tmp_path: Path) -> Workspace:
-    return Workspace(tmp_path)
+def w(knowledge_workspace) -> Workspace:
+    return knowledge_workspace
 
 
 def status(w: Workspace) -> dict:
-    inputs = read_inputs(w.root)
+    inputs = read_inputs(w.root, "change-a")
     view = report(w.root, "change-a", inputs=inputs)
     return workspace_close_out(w.root, inputs.ledger, "change-a", view)
 
@@ -322,7 +323,7 @@ def test_gate_accepts_a_committed_challenge_signal_and_refuses_when_it_is_droppe
     w.deliver()
     assert close_out_and_commit(w)["signals_written"]
     att = complete(w)
-    trace = json.loads(att.read_text(encoding="utf-8"))
+    trace = json.loads(att.read_text(encoding="utf-8"))["lifecycle"]
     assert any(r.get("type") == "knowledge_noted" for r in trace["lifecycle"])
     assert verdict(w).ok, verdict(w).blockers
     git(w.root, "rm", "-q", "-r", "docs/knowledge/signals")
@@ -375,7 +376,7 @@ def test_a_replayed_signal_operation_keeps_one_signal_file(w):
 
     base_record(w, version())
     w.deliver()
-    ledger, _ = load_ledger(w.root / ".harness/events.jsonl", load_policy(w.root))
+    ledger, _ = load_ledger(change_events_path(w.root, "change-a"), load_policy(w.root))
     args = ("knowledge", "signal", "database-choice", "--change", "change-a", "--reason",
             "old", "--operation-id", "doubt-once", "--expected-revision",
             change_revision(ledger, "change-a"))
@@ -531,15 +532,33 @@ def _fact(w: Workspace, kind: str, n: int, digest: str) -> None:
     w.deliver()
 
 
+def _verify_committed(w: Workspace) -> None:
+    """Record check conclusions for the committed content.
+
+    A signal written after close-out may still be uncommitted here; it is not
+    delivered content, so it is set aside while `verify` observes a clean tree.
+    """
+    names = git(w.root, "ls-files", "--others", "--exclude-standard").splitlines()
+    kept = {name: (w.root / name).read_bytes() for name in names if name.strip()}
+    for name in kept:
+        (w.root / name).unlink()
+    try:
+        w.cli("verify", "change-a")
+    finally:
+        for name, data in kept.items():
+            (w.root / name).write_bytes(data)
+
+
 def _attest(w: Workspace, eid: str | None) -> object:
     from keepsail.core.reducer import derive_state
     from tests.integration.lifecycle.test_knowledge_gate import review
 
     if eid:
-        code = derive_state(w.root / ".harness/events.jsonl")["change-a"]
+        code = derive_state(change_events_path(w.root, "change-a"))["change-a"]
         review(w, "change-a", "code", code.current_code_subject["subject_id"], eid)
+    _verify_committed(w)
     w.cli("attest", "write", "change-a")
-    git(w.root, "add", ".harness/attestations/v2/change-a.jsonl")
+    git(w.root, "add", ".harness/attestations/v4/change-a.jsonl")
     git(w.root, "commit", "-qm", "attest")
     return verdict(w)
 
@@ -791,7 +810,7 @@ def test_a_log_with_an_id_shared_before_the_check_still_replays(w):
         timestamp="2026-12-05T00:00:00Z", actor=Actor(type="agent",
                                                       identifier="knowledge-cli"),
         framework="plain", payload=payload))
-    with (w.root / ".harness/events.jsonl").open("a", encoding="utf-8") as log:
+    with change_events_path(w.root, "change-a").open("a", encoding="utf-8") as log:
         log.write(line if line.endswith("\n") else line + "\n")
     report(w.root, "change-a")                      # the log still loads
     w.cli("knowledge", "show", "--change", "change-a")

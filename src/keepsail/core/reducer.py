@@ -6,8 +6,8 @@ revisit if append-only replay cost becomes a bottleneck.
 
 Validation policy (spec §3.8.1 layered):
 - Emit-time (writer / emit_validation): strict — reject before append.
-- Reducer-time: tolerate malformed legacy lines; invalid recovery envelopes raise
-  rather than expose partial restored authority.
+- Reducer-time: tolerate malformed legacy lines; invalid completion transactions
+  raise rather than expose a partial completion.
   Events on disk already passed emit-time validation OR were appended by older
   tool versions / direct edits / partial writes — the reducer must not crash.
 
@@ -194,10 +194,9 @@ def derive_state_from_lines(lines: list[str], *, _effective: bool = False
         }:
             cs.no_review_decision = None
             if cs.effective_approval is not None:
-                # A new implementation epoch cannot inherit code or
-                # verification evidence from the previous candidate.
+                # A new implementation epoch cannot inherit code evidence from the
+                # previous candidate.
                 cs.current_code_subject = None
-                cs.current_verification = None
         elif ev.type == "merged":
             if "merge_commit_sha" in p:
                 cs.merge_commit_sha = p["merge_commit_sha"]
@@ -220,10 +219,9 @@ def derive_state_from_lines(lines: list[str], *, _effective: bool = False
                         cs.pending_revision = None
                     if previous_subject != cs.effective_approval.get("subject_id"):
                         # A changed commitment set keeps the plan authority only;
-                        # code and verification evidence must be re-established
-                        # for the newly approved subject.
+                        # code evidence must be re-established for the newly
+                        # approved subject.
                         cs.current_code_subject = None
-                        cs.current_verification = None
                         cs.no_review_decision = None
             elif p.get("skipped") is True:
                 # Historical baseline evidence remains readable.  It is not
@@ -298,15 +296,6 @@ def derive_state_from_lines(lines: list[str], *, _effective: bool = False
                     item.get("evidence_id") == evidence_id for item in cs.evidence_references
                 ):
                     cs.evidence_references.append(dict(evidence))
-        elif ev.type in {"verification_passed", "verification_failed"}:
-            verification = p.get("verification")
-            if isinstance(verification, dict):
-                cs.current_verification = dict(verification)
-                if (cs.no_review_decision is not None
-                        and (verification.get("outcome") != "passed"
-                             or verification.get("subject_id")
-                             != cs.no_review_decision.get("subject_id"))):
-                    cs.no_review_decision = None
         elif ev.type == "code_review_passed":
             cs.no_review_decision = None
             subject = p.get("code_subject")
@@ -335,7 +324,6 @@ def derive_state_from_lines(lines: list[str], *, _effective: bool = False
                 cs.legacy_plan_approval = None
                 cs.pending_revision = None
                 cs.current_code_subject = None
-                cs.current_verification = None
                 cs.no_review_decision = None
             else:
                 # A new intent is a new commitment object.  It cannot inherit

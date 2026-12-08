@@ -37,8 +37,8 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path, state_path
-from keepsail.core.post_emit import refresh_state_after_emit
+from keepsail.core.paths import change_events_path, state_path
+from keepsail.core.post_emit import refresh_state_after_emit, summary_path
 from keepsail.core.ulid import new_event_id
 from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import (
@@ -46,6 +46,7 @@ from keepsail.exit_codes import (
     EXIT_NO_CONFIG,
     EXIT_OK,
 )
+from tests.change_logs import all_lines
 
 # --------------------------------------------------------------------------- #
 # Seeding helpers
@@ -76,7 +77,7 @@ def _drive_to_ready_to_merge(root: Path, change_id: str) -> None:
     ``verification_passed`` per ``_HARD_PREREQ_EVENTS``.)
     """
     (root / ".harness").mkdir(parents=True, exist_ok=True)
-    writer = EventWriter(events_path(root))
+    writer = EventWriter(change_events_path(root, change_id))
     sequence: list[tuple[str, dict[str, Any]]] = [
         ("intent_declared", {"description": "x"}),
         ("plan_ready", {}),
@@ -92,13 +93,7 @@ def _drive_to_ready_to_merge(root: Path, change_id: str) -> None:
 
 
 def _read_events(root: Path) -> list[dict[str, Any]]:
-    if not events_path(root).exists():
-        return []
-    return [
-        json.loads(line)
-        for line in events_path(root).read_text().splitlines()
-        if line.strip()
-    ]
+    return [json.loads(line) for line in all_lines(root)]
 
 
 # --------------------------------------------------------------------------- #
@@ -284,10 +279,12 @@ def test_emits_merged_event_then_refreshes_state(tmp_path: Path) -> None:
     assert ev["payload"].get("merge_commit_sha") == "deadbeef"
     assert ev["actor"]["type"] == "ci"
 
-    # state.yaml reflects the merge.
+    # The refresh reflects the merge: the Change's derived summary is ARCHIVED and
+    # state.yaml (unfinished Changes only, plan C1.2) no longer carries it.
     state_doc = yaml.safe_load(state_path(tmp_path).read_text())
-    changes = state_doc.get("changes", {})
-    assert changes.get(CHANGE_ID, {}).get("current_state") == "ARCHIVED"
+    assert CHANGE_ID not in state_doc.get("changes", {})
+    summary = json.loads(summary_path(tmp_path, CHANGE_ID).read_text(encoding="utf-8"))
+    assert summary["state"]["current_state"] == "ARCHIVED"
 
 
 # --------------------------------------------------------------------------- #

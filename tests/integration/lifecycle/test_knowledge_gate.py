@@ -9,12 +9,13 @@ from pathlib import Path
 import pytest
 
 from keepsail.core.approval import ApprovalError, make_code_subject
+from keepsail.core.attestation_format import expand_snapshot
+from keepsail.core.attestation_replay import _knowledge_attestation
+from keepsail.core.attestation_v4 import parse_v4_line
+from keepsail.core.completion_transaction import wrap_derived_completion
+from keepsail.core.paths import change_events_path
 from keepsail.core.reducer import derive_state
-from keepsail.engineering.attestation import (
-    _knowledge_attestation,
-    parse_name_status,
-    verify_attestations,
-)
+from keepsail.engineering.attestation import parse_name_status, verify_attestations
 from tests.unit.core.test_knowledge import Workspace, git, version, write_record
 
 CONFIG = {
@@ -63,7 +64,7 @@ def implement(w: Workspace, text: str = "postgresql") -> None:
 
 
 def record_coverage(w: Workspace) -> None:
-    log = w.root / ".harness/events.jsonl"
+    log = change_events_path(w.root, "change-a")
     approval = derive_state(log)["change-a"].effective_approval["approval_id"]
     subject = make_code_subject(w.root, change_id="change-a", approval_id=approval, base="main")
     assessment = {
@@ -99,14 +100,26 @@ def complete(w: Workspace) -> Path:
     """done, code review and attestation; returns the committed attestation path."""
     close_out_and_commit(w)
     w.cli("done", "change-a")
-    log = w.root / ".harness/events.jsonl"
+    log = change_events_path(w.root, "change-a")
     code = derive_state(log)["change-a"].current_code_subject["subject_id"]
     review(w, "change-a", "code", code, "code-a")
+    w.cli("verify", "change-a")
     w.cli("attest", "write", "change-a")
-    att = w.root / ".harness/attestations/v2/change-a.jsonl"
+    att = w.root / ".harness/attestations/v4/change-a.jsonl"
     git(w.root, "add", str(att.relative_to(w.root)))
     git(w.root, "commit", "-qm", "attest")
     return att
+
+
+def replay(att: Path) -> Path:
+    """The lifecycle the gate replays from a committed attestation/v4 record."""
+    import tempfile
+
+    record = parse_v4_line(att.read_bytes())
+    lines = expand_snapshot(record["lifecycle"])
+    path = Path(tempfile.mkdtemp(prefix="replay-")) / "lifecycle.jsonl"
+    path.write_text("\n".join(wrap_derived_completion(lines)) + "\n", encoding="utf-8")
+    return path
 
 
 def verdict(w: Workspace):
@@ -114,11 +127,16 @@ def verdict(w: Workspace):
     return verify_attestations(w.root, diff, base="main", head="HEAD")
 
 
-@pytest.fixture
-def gate_workspace(tmp_path: Path) -> Workspace:
-    w = Workspace(tmp_path, verification_config=CONFIG)
+def build_gate_workspace(root: Path) -> Workspace:
+    w = Workspace(root, verification_config=CONFIG)
     on_main(w, "recognize database-choice", lambda: write_record(w.root, version(), change=None))
     return w
+
+
+@pytest.fixture
+def gate_workspace(from_template) -> Workspace:
+    """change-a approved; the trusted base carries database-choice (built once per process)."""
+    return from_template("knowledge-gate", build_gate_workspace)
 
 
 def test_full_delivery_passes_and_the_gate_reads_only_base_and_head(gate_workspace, monkeypatch):
@@ -128,7 +146,7 @@ def test_full_delivery_passes_and_the_gate_reads_only_base_and_head(gate_workspa
     implement(w)
     w.deliver()
     att = complete(w)
-    record = json.loads(att.read_text(encoding="utf-8"))
+    record = parse_v4_line(att.read_bytes())["lifecycle"]
     assert record["knowledge_checkpoint"]["schema_version"] == "knowledge-trace/v1"
     assert any(row["type"] == "knowledge_supplied" for row in record["lifecycle"])
     seen: list[str] = []
@@ -200,9 +218,10 @@ def test_gate_rejects_a_direct_edit_of_a_recognized_record(gate_workspace):
                                                               "authority: guidance"),
                     encoding="utf-8")
     git(w.root, "commit", "-qam", "quietly weaken the constraint")
-    state = derive_state(att)["change-a"]
+    lifecycle = replay(att)
+    state = derive_state(lifecycle)["change-a"]
     with pytest.raises(ApprovalError, match="recognition"):
-        _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+        _knowledge_attestation(w.root, lifecycle, state, base="main", head="HEAD")
 
 
 def test_gate_rejects_deleting_a_record(gate_workspace):
@@ -212,9 +231,10 @@ def test_gate_rejects_deleting_a_record(gate_workspace):
     att = complete(w)
     git(w.root, "rm", "-q", "docs/knowledge/database-choice.md")
     git(w.root, "commit", "-qm", "delete the constraint")
-    state = derive_state(att)["change-a"]
+    lifecycle = replay(att)
+    state = derive_state(lifecycle)["change-a"]
     with pytest.raises(ApprovalError, match="deleted"):
-        _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+        _knowledge_attestation(w.root, lifecycle, state, base="main", head="HEAD")
 
 
 def test_gate_refuses_a_retired_knowledge_checkpoint_in_a_new_attestation(gate_workspace):
@@ -222,16 +242,22 @@ def test_gate_refuses_a_retired_knowledge_checkpoint_in_a_new_attestation(gate_w
     implement(w)
     w.deliver()
     att = complete(w)
-    state = derive_state(att)["change-a"]
-    record = json.loads(att.read_text(encoding="utf-8"))
-    record["knowledge_checkpoint"] = {"schema_version": "knowledge-checkpoint/v2",
-                                      "digest": "0" * 64}
     from keepsail.core.approval import digest_record
 
-    record["digest"] = digest_record({k: v for k, v in record.items() if k != "digest"})
-    att.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    snapshot = parse_v4_line(att.read_bytes())["lifecycle"]
+    snapshot["knowledge_checkpoint"] = {"schema_version": "knowledge-checkpoint/v2",
+                                        "digest": "0" * 64}
+    snapshot["digest"] = digest_record({k: v for k, v in snapshot.items() if k != "digest"})
+    with pytest.raises(ApprovalError, match="knowledge"):
+        expand_snapshot(snapshot)
+    lifecycle = replay(att)
+    state = derive_state(lifecycle)["change-a"]
+    event = json.loads(lifecycle.read_text(encoding="utf-8").splitlines()[-1])
+    event.update(type="knowledge_checkpointed", payload={})
+    with lifecycle.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(event) + "\n")
     with pytest.raises(ApprovalError, match="retired knowledge checkpoint"):
-        _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+        _knowledge_attestation(w.root, lifecycle, state, base="main", head="HEAD")
 
 
 def test_two_processes_cannot_overwrite_the_same_revision(gate_workspace):
@@ -253,9 +279,10 @@ def test_gate_rejects_a_record_recognized_in_another_unmerged_change(gate_worksp
     implement(w)
     assert [v["knowledge_id"] for v in w.deliver()["constraints"]] == ["database-choice"]
     att = complete(w)
-    state = derive_state(att)["change-a"]
+    lifecycle = replay(att)
+    state = derive_state(lifecycle)["change-a"]
     with pytest.raises(ApprovalError, match="recognized for another Change"):
-        _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+        _knowledge_attestation(w.root, lifecycle, state, base="main", head="HEAD")
 
 
 def test_a_candidate_filed_after_the_attestation_needs_a_new_close_out(gate_workspace):
@@ -269,7 +296,8 @@ def test_a_candidate_filed_after_the_attestation_needs_a_new_close_out(gate_work
                  status="proposed", change=None)
     git(w.root, "add", "docs/knowledge")
     git(w.root, "commit", "-qm", "file a candidate")
-    state = derive_state(att)["change-a"]
+    lifecycle = replay(att)
+    state = derive_state(lifecycle)["change-a"]
     with pytest.raises(ApprovalError, match="candidates changed since the close-out"):
-        _knowledge_attestation(w.root, att, state, base="main", head="HEAD")
+        _knowledge_attestation(w.root, lifecycle, state, base="main", head="HEAD")
 

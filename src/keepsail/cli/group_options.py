@@ -27,6 +27,8 @@ Refs: private/OPEN-ITEMS.md #6 S8-misleading.
 """
 from __future__ import annotations
 
+from typing import Any
+
 import click
 from click.exceptions import NoSuchOption, UsageError
 
@@ -80,6 +82,28 @@ class GroupAwareCommand(click.Command):
     propagate unchanged so Click's built-in "Did you mean" suggestions
     for typos still work.
     """
+
+    def invoke(self, ctx: click.Context) -> Any:
+        """A workspace that has not switched to per-Change logs refuses every command
+        that reads or writes a Change, with the same message (plan C1.4)."""
+        import sys
+
+        try:
+            return super().invoke(ctx)
+        except Exception as exc:
+            # Not imported eagerly: log_switch pulls in the file lock (fcntl), which
+            # the lazy root/init path must not load. A LogSwitchError can only have
+            # been raised if its module was imported.
+            log_switch = sys.modules.get("keepsail.core.log_switch")
+            if log_switch is None or not isinstance(exc, log_switch.LogSwitchError):
+                raise
+
+            from keepsail.cli.errors import format_error
+            from keepsail.exit_codes import EXIT_VALIDATION
+
+            click.echo(format_error(subcommand=ctx.command_path.partition(" ")[2] or "keepsail",
+                                    message=exc.message, hint=exc.hint), err=True)
+            sys.exit(EXIT_VALIDATION)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         try:

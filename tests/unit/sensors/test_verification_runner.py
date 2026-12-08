@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path
+from keepsail.core.paths import change_events_path
 from keepsail.core.scope_match import covered_by_scope as _covered_by_scope
 from keepsail.core.ulid import new_event_id
 from keepsail.core.writer import EventWriter
@@ -480,7 +480,7 @@ def test_collect_checks_baseline_layer_yields_two_baselines(tmp_path: Path) -> N
         "lifecycle-ordering",
         "scope-vs-plan-final",
     ]
-    # No events.jsonl → clean stream / no scope → all pass.
+    # No Change log → clean stream / no scope → all pass.
     by_id = {t.id: t for t in tasks}
     assert by_id["lifecycle-ordering"].must_pass is True
     assert by_id["scope-vs-plan-final"].must_pass is False
@@ -832,9 +832,25 @@ def test_make_verification_event_failed_payload(tmp_path: Path) -> None:
             "command": "echo bad",
             "exit_code": 2,
             "output_path": "/tmp/bad.stdout",
+            "status": "fail",
         }
     ]
     assert isinstance(ev.payload["suggested_fix"], str)
+
+
+def test_make_verification_event_keeps_the_runner_status_of_each_failure(
+    tmp_path: Path,
+) -> None:
+    """A timeout and a launch failure stay distinguishable from a failing check."""
+    results = [
+        CheckResult("slow", "timeout", -1, 2_700_000, True, "pytest", None),
+        CheckResult("gone", "spawn_error", -1, 5, True, "nope", "/tmp/gone"),
+        CheckResult("bad", "fail", 1, 3, True, "echo bad", None),
+    ]
+    ev = make_verification_event("verification_failed", "ch", results, tmp_path)
+    assert [(row["id"], row["status"]) for row in ev.payload["failed_checks"]] == [
+        ("slow", "timeout"), ("gone", "spawn_error"), ("bad", "fail"),
+    ]
 
 
 # --- write_summary_json -----------------------------------------------------
@@ -931,7 +947,7 @@ def test_runner_archive_timestamp_is_portable(
     )
 
     res = VerificationRunner().check(
-        Activity(type="cli_done", change_id="windows-done", payload={}),
+        Activity(type="cli_verify", change_id="windows-done", payload={}),
         WorkspaceContext(workspace_root=root),
     )
 
@@ -957,7 +973,7 @@ def test_runner_check_end_to_end_passed(tmp_path: Path) -> None:
 def test_runner_check_parallel_mode(tmp_path: Path) -> None:
     root = _write_workspace(tmp_path, mode="parallel", failing_must_pass="false")
     runner = VerificationRunner()
-    trigger = Activity(type="cli_done", change_id="ch", payload={})
+    trigger = Activity(type="cli_verify", change_id="ch", payload={})
     res = runner.check(trigger, WorkspaceContext(workspace_root=root))
     assert res.status == "pass"
     assert res.details is not None
@@ -988,21 +1004,7 @@ def test_runner_check_only_ids_via_payload(tmp_path: Path) -> None:
     assert res.status == "pass"
 
 
-@pytest.mark.parametrize(("selected", "fault"), [
-    (["ghost"], None), (["first", "ghost"], None), (["first"], None),
-    (["first", "second"], None), (["first"], "digest"),
-    (["first", "second"], "contract"), (["first"], "error"),
-])
-def test_approved_filtered_verification_uses_trusted_checks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected: list[str], fault: str | None,
-) -> None:
-    from types import SimpleNamespace
-
-    from keepsail.sensors import verification_runner as module
-
-    root = tmp_path
-    (root / ".harness").mkdir()
-    trusted = """\
+_TRUSTED_TWO = """\
 layers:
   baseline: { enabled: false }
   framework_adapter: { enabled: false }
@@ -1012,51 +1014,174 @@ checks:
     command: [python, -c, pass]
   - id: second
     command: [python, -c, pass]
+  - id: from-ci
+    source: {ci: {workflow: .github/workflows/test.yml, jobs: [pytest]}}
 """
-    (root / ".harness/verification.yaml").write_text(
+
+
+def _approved_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, events: list | None = None,
+    trusted: str = _TRUSTED_TWO, heads: list[str] | None = None, tree: str = "sha256:tree",
+    dirty: bool = False,
+) -> list[str]:
+    """Patch the new-contract runner's Git and log reads; return the executed check ids."""
+    from types import SimpleNamespace
+
+    from keepsail.sensors import verification_runner as module
+
+    (tmp_path / ".harness").mkdir(exist_ok=True)
+    (tmp_path / ".harness/verification.yaml").write_text(
         trusted.replace("first", "ghost"), encoding="utf-8")
     state = SimpleNamespace(effective_approval={"approval_id": "approval:one"},
-                            scope={"files": []})
+                            scope={"files": []}, framework="plain")
     monkeypatch.setattr(module, "derive_state", lambda path: {"ch": state})
-    monkeypatch.setattr(module, "resolve_contract_base", lambda path: "a" * 40)
+    monkeypatch.setattr(module, "resolve_contract_base", lambda path, **_: "a" * 40)
     monkeypatch.setattr(module, "regular_blob_text", lambda root, base, path: (
         trusted if path.endswith("verification.yaml")
         else "version: review-recognition/v1\nenabled: true\n"))
-    snapshot = {"subject_id": "code:one", "code_subject": {"subject_id": "code:one"},
-                "config_digest": "same", "working_tree_digest": "same"}
-    monkeypatch.setattr(module, "_verification_identity_snapshot", lambda *args, **kw: snapshot)
-    monkeypatch.setattr(module, "run_checks", lambda tasks, **kw: [
-        CheckResult(task.id, "pass", 0, 1, task.must_pass, task.id, None) for task in tasks
-    ])
-    original_evidence = module.check_evidence
+    sequence = list(heads or ["c" * 40, "c" * 40])
+    monkeypatch.setattr(module, "resolve_commit",
+                        lambda root: sequence.pop(0) if len(sequence) > 1 else sequence[0])
+    monkeypatch.setattr(module, "product_tree", lambda root, commit: tree)
 
-    def evidence(*args, **kw):
-        if fault == "error":
+    def clean(root: Path) -> None:
+        if dirty:
             from keepsail.core.approval import ApprovalError
 
-            raise ApprovalError("broken evidence generation")
-        result = original_evidence(*args, **kw)
-        if fault == "digest":
-            result["results"][0]["definition_digest"] = "f" * 64
-        if fault == "contract":
-            result["trusted_base"] = "b" * 40
-        return result
+            raise ApprovalError("the worktree has uncommitted product changes (x.py)")
 
-    monkeypatch.setattr(module, "check_evidence", evidence)
+    monkeypatch.setattr(module, "require_clean_worktree", clean)
+    monkeypatch.setattr(module, "read_change_events", lambda path, change: events or [])
+    executed: list[str] = []
+
+    def run(tasks: list, **kw: object) -> list:
+        executed.extend(task.id for task in tasks)
+        return [CheckResult(task.id, "pass", 0, 1, task.must_pass, task.id, None)
+                for task in tasks]
+
+    monkeypatch.setattr(module, "run_checks", run)
+    return executed
+
+
+def _conclusions_event(records: list[dict], *, tree: str = "sha256:tree",
+                       event_id: str = "01PRIOR") -> Event:
+    return Event(event_id=event_id, type="verification_passed", change_id="ch",
+                 timestamp="2026-12-07T00:00:00Z", actor=Actor("agent", "test"),
+                 framework="plain", payload={"check_conclusions": {
+                     "version": "check-conclusions/v1", "checked_commit": "c" * 40,
+                     "product_tree": tree, "records": records}})
+
+
+def _trusted_digest(check_id: str, trusted: str = _TRUSTED_TWO) -> str:
+    from keepsail.core.verification_config import (
+        parse_verification_config,
+        required_check_contract,
+    )
+
+    contract = required_check_contract(parse_verification_config(trusted))
+    return next(row["definition_digest"] for row in contract["checks"] if row["id"] == check_id)
+
+
+def _local(check_id: str, digest: str, status: str = "pass") -> dict:
+    from keepsail.core.check_conclusions import local_record
+
+    return local_record(source="user", check_id=check_id, definition_digest=digest,
+                        checked_commit="c" * 40, result={
+        "id": check_id, "status": status, "exit_code": 0 if status == "pass" else 1,
+        "duration_ms": 1, "must_pass": True, "output_digest": None})
+
+
+@pytest.mark.parametrize("selected", [["ghost"], ["first", "ghost"]])
+def test_approved_verification_rejects_untrusted_check_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected: list[str],
+) -> None:
+    executed = _approved_runner(tmp_path, monkeypatch)
     result = VerificationRunner().check(
         Activity(type="cli_verify", change_id="ch", payload={"checks": selected}),
-        WorkspaceContext(workspace_root=root),
-    )
-    if "ghost" in selected or fault:
-        assert result.status == "fail"
-        assert not any(event.type == "verification_passed" for event in result.emit_events)
-    elif selected == ["first"]:
-        assert result.status == "pass"
-        assert not any(event.type == "verification_passed" for event in result.emit_events)
-        assert "partial" in result.summary
-    else:
-        assert result.status == "pass"
-        assert result.emit_events[0].type == "verification_passed"
+        WorkspaceContext(workspace_root=tmp_path))
+    assert result.status == "fail" and "no such trusted check" in result.summary
+    assert not result.emit_events and executed == []
+
+
+def test_approved_partial_verification_records_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _approved_runner(tmp_path, monkeypatch)
+    result = VerificationRunner().check(
+        Activity(type="cli_verify", change_id="ch", payload={"checks": ["first"]}),
+        WorkspaceContext(workspace_root=tmp_path))
+    assert result.status == "pass" and "partial" in result.summary
+    assert not result.emit_events
+
+
+def test_approved_verification_records_local_conclusions_and_skips_ci_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executed = _approved_runner(tmp_path, monkeypatch)
+    result = VerificationRunner().check(Activity(type="cli_verify", change_id="ch", payload={}),
+                                        WorkspaceContext(workspace_root=tmp_path))
+    assert result.status == "pass", result.summary
+    assert executed == ["first", "second"]  # the CI-sourced check never runs locally
+    event = result.emit_events[0]
+    assert event.type == "verification_passed" and "verification" not in event.payload
+    conclusions = event.payload["check_conclusions"]
+    assert conclusions["checked_commit"] == "c" * 40
+    assert conclusions["product_tree"] == "sha256:tree"
+    assert conclusions["trusted_base"] == "a" * 40
+    records = {row["id"]: row for row in conclusions["records"]}
+    assert set(records) == {"first", "second"}
+    assert records["first"]["definition_digest"] == _trusted_digest("first")
+    assert records["first"]["evidence"]["result"]["exit_code"] == 0
+    assert records["first"]["reused_from"] is None
+
+
+def test_verification_reuses_a_settled_result_for_the_same_tree_and_definition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prior = _conclusions_event([_local("first", _trusted_digest("first"))])
+    executed = _approved_runner(tmp_path, monkeypatch, events=[prior])
+    result = VerificationRunner().check(Activity(type="cli_verify", change_id="ch", payload={}),
+                                        WorkspaceContext(workspace_root=tmp_path))
+    assert executed == ["second"]
+    records = {row["id"]: row for row in result.emit_events[0].payload["check_conclusions"][
+        "records"]}
+    assert records["first"]["reused_from"] == "01PRIOR"
+    assert "1 reused" in result.summary
+
+
+@pytest.mark.parametrize("change", ["definition", "tree", "failed", "rerun"])
+def test_verification_reruns_when_tree_definition_or_outcome_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    digest = "f" * 64 if change == "definition" else _trusted_digest("first")
+    prior = _conclusions_event(
+        [_local("first", digest, status="fail" if change == "failed" else "pass")],
+        tree="sha256:other" if change == "tree" else "sha256:tree")
+    executed = _approved_runner(tmp_path, monkeypatch, events=[prior])
+    VerificationRunner().check(
+        Activity(type="cli_verify", change_id="ch", payload={"rerun": change == "rerun"}),
+        WorkspaceContext(workspace_root=tmp_path))
+    assert executed == ["first", "second"]
+
+
+def test_verification_refuses_a_dirty_worktree_before_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executed = _approved_runner(tmp_path, monkeypatch, dirty=True)
+    result = VerificationRunner().check(Activity(type="cli_verify", change_id="ch", payload={}),
+                                        WorkspaceContext(workspace_root=tmp_path))
+    assert result.status == "fail" and "uncommitted" in result.summary
+    assert executed == [] and not result.emit_events
+
+
+def test_verification_records_nothing_when_head_moves_during_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _approved_runner(tmp_path, monkeypatch, heads=["c" * 40, "d" * 40])
+    result = VerificationRunner().check(Activity(type="cli_verify", change_id="ch", payload={}),
+                                        WorkspaceContext(workspace_root=tmp_path))
+    assert result.status == "fail" and "no conclusion recorded" in result.summary
+    assert not result.emit_events
 
 
 def test_runner_falls_back_to_context_change_id(tmp_path: Path) -> None:
@@ -1131,8 +1256,8 @@ def _evt(change_id: str, evt_type: str, payload: dict[str, Any] | None = None) -
 
 
 def _seed_events(root: Path, change_id: str, items: list[tuple[str, dict[str, Any]]]) -> None:
-    """Append events (bypassing emit-time validation) to root/.harness/events.jsonl."""
-    w = EventWriter(events_path(root))
+    """Append events (bypassing emit-time validation) to the Change's own log."""
+    w = EventWriter(change_events_path(root, change_id))
     for evt_type, payload in items:
         w.emit(
             _evt(change_id, evt_type, payload),
