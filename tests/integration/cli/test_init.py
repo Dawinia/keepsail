@@ -1272,12 +1272,13 @@ def test_init_force_preserves_review_files_without_new_flags(
 def test_init_creates_all_subdirs(tmp_path: Path):
     CliRunner().invoke(main, ["--workspace", str(tmp_path), "init"])
     for d in (
-        "sensor-results",
         "verification-results",
         "operation-logs",
-        "pending-reviews",
     ):
         assert (tmp_path / ".harness" / d).is_dir(), f"missing subdir: {d}"
+    # Retired runtime areas are no longer created by init.
+    for d in ("sensor-results", "pending-reviews"):
+        assert not (tmp_path / ".harness" / d).exists(), f"retired subdir created: {d}"
 
 
 def test_init_creates_gates_and_conventions(tmp_path: Path):

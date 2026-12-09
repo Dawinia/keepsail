@@ -1,7 +1,9 @@
 """Test helpers for per-Change event logs (plan C1).
 
-Every Change's events live in `.harness/changes/<id>/events.jsonl`. Tests that used
-to write or read the single `.harness/events.jsonl` use these instead.
+Every Change's events live in `.harness/changes/<id>/events.jsonl`, owned by
+`keepsail.store`. Tests that build fixtures may reach the store's private layout
+here (tests are not product code); assertions should prefer the log values the store
+returns.
 """
 from __future__ import annotations
 
@@ -9,21 +11,34 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.events import Event
-from keepsail.core.paths import change_events_path, change_log_paths
 from keepsail.core.reducer import derive_state
-from keepsail.core.writer import EventWriter
+from keepsail.store import _layout, changes
+from keepsail.store._switch import ensure_switched
 
 
 def log(root: Path, change_id: str) -> Path:
-    """The Change's own log path (switching the workspace on first use)."""
-    return change_events_path(root, change_id)
+    """The Change's own log file (switching the workspace on first use) — fixtures only."""
+    ensure_switched(root)
+    return _layout.change_log(root, change_id)
+
+
+def value(root: Path, change_id: str) -> ChangeLog:
+    """The Change's log value, as the store returns it."""
+    return changes.read(root, change_id)
+
+
+def as_log(path: Path, change_id: str = "", *, root: Path | None = None) -> ChangeLog:
+    """A log value over an arbitrary file's bytes (empty when absent) for core tests."""
+    content = path.read_bytes() if path.is_file() else b""
+    return ChangeLog(root if root is not None else path.parent, change_id, content)
 
 
 def emit(root: Path, *events: Event, **kwargs: Any) -> None:
     """Append each event to its own Change's log, in order."""
     for event in events:
-        EventWriter(log(root, event.change_id)).emit(event, **kwargs)
+        changes.emit(root, event, **kwargs)
 
 
 def write_lines(root: Path, lines: Iterable[str]) -> None:
@@ -39,9 +54,9 @@ def write_lines(root: Path, lines: Iterable[str]) -> None:
     for line in lines:
         text = line if line.endswith("\n") else line + "\n"
         try:
-            value = json.loads(text)
-            if isinstance(value, dict) and isinstance(value.get("change_id"), str):
-                current = value["change_id"]
+            parsed = json.loads(text)
+            if isinstance(parsed, dict) and isinstance(parsed.get("change_id"), str):
+                current = parsed["change_id"]
         except ValueError:
             pass
         path = log(root, current)
@@ -53,19 +68,19 @@ def write_lines(root: Path, lines: Iterable[str]) -> None:
 def derive_all(root: Path) -> dict[str, Any]:
     """Every Change's derived state, keyed by Change id."""
     states: dict[str, Any] = {}
-    for path in change_log_paths(root):
-        states.update(derive_state(path))
+    for one in changes.read_all(root):
+        states.update(derive_state(one))
     return states
 
 
 def all_lines(root: Path) -> list[str]:
     """Every non-blank line of every Change log, one log after another."""
     out: list[str] = []
-    for path in change_log_paths(root):
-        out.extend(line for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+    for one in changes.read_all(root):
+        out.extend(line.rstrip("\r\n") for line in one.lines if line.strip())
     return out
 
 
 def all_bytes(root: Path) -> bytes:
     """The concatenated bytes of every Change log (for `unchanged` assertions)."""
-    return b"".join(p.read_bytes() for p in change_log_paths(root))
+    return b"".join(one.content for one in changes.read_all(root))

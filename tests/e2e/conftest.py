@@ -115,7 +115,7 @@ def _derive_and_read(demo_repo: Path, slug: str) -> str:
     state is read from its derived ``.harness/changes/<slug>/summary.json``.
 
     Does NOT spawn ``keepsail state rebuild`` — every shipped emit
-    site already calls ``refresh_state_after_emit``, and so does
+    site already calls ``changes.refresh``, and so does
     ``_emit_via_writer`` below. A subprocess per assertion would add
     ~100-200 ms each (Phase 14 cold-start measurement).
     """
@@ -161,10 +161,8 @@ def _emit_via_writer(
     # the installed CLI both come from the same venv, but being defensive
     # here costs nothing).
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import change_events_path
-    from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
-    from keepsail.core.writer import EventWriter
+    from keepsail.store import changes
 
     event_id = new_event_id()
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -178,12 +176,13 @@ def _emit_via_writer(
         framework_state=None,
         payload={},
     )
-    EventWriter(change_events_path(demo_repo, change_id)).emit(
+    after = changes.emit(
+        demo_repo,
         event,
         skip_validation=True,
         historical_replay=True,
     )
-    refresh_state_after_emit(demo_repo)
+    changes.refresh(demo_repo, change_id, after=after)
     return event_id
 
 

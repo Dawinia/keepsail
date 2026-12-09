@@ -29,9 +29,9 @@ import pytest
 import yaml
 
 from keepsail.core.approval import canonical_json
-from keepsail.core.log_switch import open_legacy_changes, switch_abandoning
 from keepsail.core.reducer import derive_state
-from tests.change_logs import derive_all
+from keepsail.store.changes import open_legacy_changes, switch_abandoning
+from tests.change_logs import as_log, derive_all
 from tests.integration.lifecycle.policy_repo import (
     OWNER_PROCESS,
     SOURCE,
@@ -118,7 +118,7 @@ def signed_plan_evidence(key, policy_digest, change, subject, evidence_id, key_i
 
 def previous_state(root: Path, change: str):
     """A Change written by the previous release, read from its single former log."""
-    return derive_state(root / ".harness" / "events.jsonl")[change]
+    return derive_state(as_log(root / ".harness" / "events.jsonl", change, root=root))[change]
 
 
 def pending_subject(root: Path, change: str) -> str:

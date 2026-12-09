@@ -13,8 +13,9 @@ Flow per `on_event_emit(event)`:
    `sensor_timeout_exceeded` lifecycle event. Per-sensor budgets land in
    v0.2 with subprocess isolation (spec §3.6 #6).
 4. Stamp `actor=(sensor, name@version)` on any events the sensor returned in
-   `SensorResult.emit_events`, then emit them via the shared `EventWriter`.
-5. Call `refresh_state_after_emit` once per successful emit batch (B-3 wiring).
+   `SensorResult.emit_events`, then append them to their Change's log
+   (`keepsail.store.changes`).
+5. Refresh each touched Change's summary once per successful emit batch (B-3 wiring).
 6. On batch timeout → auto-emit `sensor_timeout_exceeded` for each
    not-yet-completed sensor.
 7. On unhandled exception → auto-emit `sensor_crashed` (system event).
@@ -28,8 +29,8 @@ Threading model:
   `max_parallelism`, default 4). Sensors must be thread-safe — the same
   instance can be invoked concurrently if it matches multiple triggers
   rapidly, though v0.1's daemon serializes dispatcher entry points.
-- `EventWriter.emit` is thread-safe (POSIX `O_APPEND` + internal lock).
-- `refresh_state_after_emit` is called from `_handle` which is invoked
+- `changes.emit` is safe across threads and processes (the Change's lock).
+- `changes.refresh` is called from `_handle` which is invoked
   serially from the `as_completed` loop, so there's no race within one
   dispatcher invocation.
 
@@ -57,16 +58,17 @@ from concurrent.futures import TimeoutError as FuturesTimeout
 from typing import Any
 
 from keepsail.core.clock import utc_now_iso
+from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EmitPreconditionError, EventWriter
 from keepsail.sensors import (
     Activity,
     Sensor,
     SensorResult,
     WorkspaceContext,
 )
+from keepsail.store import changes
+from keepsail.store.changes import ChangeLog
 
 __all__ = ["SensorDispatcher"]
 
@@ -88,10 +90,10 @@ class SensorDispatcher:
     """Parallel sensor runner with batch timeout + crash auto-emit.
 
     Constructed once per daemon process (or per CLI invocation in v0.1
-    pre-daemon) with a fixed list of `sensors`, a shared `EventWriter`, and
-    a read-only `WorkspaceContext`. Trigger entrypoints:
+    pre-daemon) with a fixed list of `sensors` and a read-only
+    `WorkspaceContext` (events go to the workspace's Change logs). Trigger entrypoints:
 
-    - `on_event_emit(event)`: called by the daemon after `EventWriter.emit`
+    - `on_event_emit(event)`: called by the daemon after an append
       returns for any lifecycle / extension event. Fans out to every sensor
       whose `triggers_on_events` contains `event.type`.
     - `on_activity(activity)`: called by git hooks / file watchers / CLI
@@ -123,8 +125,8 @@ class SensorDispatcher:
       spec §3.6 #1.)
     - Sensor raises any exception → emit `sensor_crashed` with `reason=str(e)`.
 
-    After any successful sensor-emitted event the dispatcher calls
-    `refresh_state_after_emit(workspace_root)` so state.yaml never lags the
+    After any successful sensor-emitted event the dispatcher refreshes that
+    Change's summary (`changes.refresh`) so state.yaml never lags the
     event stream (B-3 wiring).
 
     Return value — both `on_event_emit` and `on_activity` return the
@@ -143,13 +145,11 @@ class SensorDispatcher:
         self,
         sensors: list[Sensor],
         *,
-        writer: EventWriter,
         context: WorkspaceContext,
         timeout_s: float = DEFAULT_TIMEOUT_S,
         max_parallelism: int = DEFAULT_PARALLELISM,
     ) -> None:
         self.sensors = sensors
-        self.writer = writer
         self.context = context
         self.timeout_s = timeout_s
         self.max_parallelism = max_parallelism
@@ -257,7 +257,7 @@ class SensorDispatcher:
         sensor: Sensor,
         trigger: Event | Activity,
     ) -> None:
-        emitted: list[str] = []
+        emitted: dict[str, ChangeLog] = {}
         for ev in result.emit_events:
             stamped = Event(
                 event_id=ev.event_id or new_event_id(),
@@ -273,9 +273,8 @@ class SensorDispatcher:
                 payload=ev.payload,
             )
             try:
-                self.writer.emit(stamped)
-                if stamped.change_id not in emitted:
-                    emitted.append(stamped.change_id)
+                emitted[stamped.change_id] = changes.emit(
+                    self.context.workspace_root, stamped)
             except EmitPreconditionError as err:
                 # Reject the sensor's bad emit but keep the dispatcher
                 # alive — one misbehaving sensor must not poison the batch.
@@ -284,12 +283,9 @@ class SensorDispatcher:
                     stamped.type,
                     err,
                 )
-        for change_id in emitted:
+        for change_id, after in emitted.items():
             # B-3 wiring: refresh state.yaml after sensor-emitted events.
-            # Caller must serialize on_event_emit / on_activity calls (v0.1
-            # daemon is single-threaded; v0.2 multi-daemon requires an
-            # external mutex on state.yaml).
-            refresh_state_after_emit(self.context.workspace_root, change_id)
+            changes.refresh(self.context.workspace_root, change_id, after=after)
 
     def _emit_lifecycle(
         self,
@@ -307,7 +303,8 @@ class SensorDispatcher:
         """
         change_id = getattr(trigger, "change_id", None) or ""
         try:
-            self.writer.emit(
+            changes.emit(
+                self.context.workspace_root,
                 Event(
                     event_id=new_event_id(),
                     type=etype,

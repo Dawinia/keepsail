@@ -98,9 +98,7 @@ def build_attestation(root: Path, change: str) -> dict[str, Any]:
         product_tree,
         verify_check_conclusions,
     )
-    from keepsail.core.context import _approval_lineage
     from keepsail.core.knowledge import check, read_inputs
-    from keepsail.core.paths import change_events_path
     from keepsail.core.review_basis import resolve_local_review_basis
     from keepsail.core.review_verdict import read_change_events
     from keepsail.core.risk_boundary import read_checks, read_policy_side
@@ -109,11 +107,13 @@ def build_attestation(root: Path, change: str) -> dict[str, Any]:
         require_owner_acceptance,
         validate_delivery_obligations,
     )
+    from keepsail.store import changes
+    from keepsail.store.context import _approval_lineage
 
-    events_file = change_events_path(root, change)
-    if not events_file.exists():
+    log = changes.read(root, change)
+    if not log.exists:
         raise ApprovalError(f"no events for change {change!r}")
-    inputs = read_inputs(root, events_file=events_file)
+    inputs = read_inputs(log)
     state = inputs.states.get(change)
     if state is None or state.current_state != REQUIRED_STATE:
         raise ApprovalError("an attestation requires a completed Change (READY_TO_MERGE); "
@@ -125,7 +125,7 @@ def build_attestation(root: Path, change: str) -> dict[str, Any]:
                             "code subject")
     base = resolve_contract_base(root)
     side = read_policy_side(root, base)
-    events = read_change_events(events_file, change)
+    events = read_change_events(log, change)
     evidence = {item["evidence_id"]: item for item in state.evidence_references}
     plan_evidence = evidence.get(approval["evidence_id"])
     if not isinstance(plan_evidence, dict):
@@ -134,10 +134,9 @@ def build_attestation(root: Path, change: str) -> dict[str, Any]:
     authorization: dict[str, Any] | None = None
     builtin_version = "keepsail-baseline/v1"
     if side.state == "enabled":
-        basis = validate_delivery_obligations(root, events_file, state, code)
+        basis = validate_delivery_obligations(root, log, state, code)
         builtin_version = basis.get("builtin_version", builtin_version)
-        plan_basis = resolve_local_review_basis(root, events_file, state, plan_evidence,
-                                                expected_base=base)
+        plan_basis = resolve_local_review_basis(root, state, plan_evidence, expected_base=base)
         bases["plan"] = {k: v for k, v in plan_basis.items() if k != "trusted_base"}
         if basis.get("code_review_required", True):
             review = next((event for event in reversed(events)
@@ -147,7 +146,7 @@ def build_attestation(root: Path, change: str) -> dict[str, Any]:
             code_evidence = evidence.get(review.payload.get("evidence_id")) if review else None
             if not isinstance(code_evidence, dict):
                 raise ApprovalError("the attestation needs the retained code review evidence")
-            code_basis = resolve_local_review_basis(root, events_file, state, code_evidence,
+            code_basis = resolve_local_review_basis(root, state, code_evidence,
                                                     expected_base=base)
             bases["code"] = {k: v for k, v in code_basis.items() if k != "trusted_base"}
         else:
@@ -172,7 +171,7 @@ def build_attestation(root: Path, change: str) -> dict[str, Any]:
         from keepsail.core.risk_boundary import delivery_risk_boundary
 
         boundary = delivery_risk_boundary(root, base=base, head=resolve_commit(root))
-        accepted = (require_owner_acceptance(boundary, state, events_file)
+        accepted = (require_owner_acceptance(boundary, state, log)
                     if boundary.changed else None)
     if accepted is not None:
         # Actor and time live on the event envelope, not in the payload.
@@ -192,8 +191,7 @@ def build_attestation(root: Path, change: str) -> dict[str, Any]:
         checkpoint = knowledge_trace(resolve_commit(root))
     else:
         checkpoint = inactive_knowledge_checkpoint()
-    lineage = _approval_lineage(root, change, approval, lines=inputs.effective_lines,
-                                effective=True)
+    lineage = _approval_lineage(change, approval, inputs.effective_lines)
     snapshot = make_snapshot(change, inputs, checkpoint, lineage)
     return make_v4(change_id=change, trusted_base=base, policy=policy_identity(side),
                    recognition_basis=bases, authorization=authorization,

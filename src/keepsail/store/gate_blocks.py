@@ -6,7 +6,8 @@ inside the lifecycle — NOT a lifecycle event: it never drives state, never gat
 anything, and lives OUTSIDE ``events.jsonl`` so the fail-open + fast hot path is
 untouched.
 
-Storage: ``.harness/gate-blocks.jsonl``, one JSON object per BLOCK, append-only.
+Storage: ``.harness/gate-blocks.jsonl``, one JSON object per BLOCK, append-only;
+this module is its only owner (other code passes the workspace root).
 ``record_block`` NEVER raises — a failed write must not flip a real BLOCK into an
 ALLOW (the Claude shim treats an uncaught hook exception as exit 1 = non-blocking
 = fail-open). ``read_blocks`` parses tolerantly (skip malformed), never raises.
@@ -18,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from keepsail.core.clock import utc_now_iso
-from keepsail.core.paths import gate_blocks_path
+from keepsail.store import _layout
 
 
 @dataclass(frozen=True)
@@ -60,16 +61,17 @@ def record_block(
             },
             ensure_ascii=False,
         )
-        with gate_blocks_path(root).open("a", encoding="utf-8") as fh:
+        with _layout.gate_blocks(root).open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
     except Exception:
         pass
 
 
-def read_blocks(path: Path) -> list[GateBlockRecord]:
-    """Parse ``.harness/gate-blocks.jsonl`` tolerantly. Missing file -> []. A
+def read_blocks(root: Path) -> list[GateBlockRecord]:
+    """Parse the workspace's ``.harness/gate-blocks.jsonl`` tolerantly. Missing file -> []. A
     malformed / non-object / required-field-missing line is skipped, never raised
     (mirrors the reducer / value-report tolerance)."""
+    path = _layout.gate_blocks(root)
     if not path.exists():
         return []
     try:

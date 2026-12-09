@@ -43,21 +43,21 @@ from keepsail.cli.output import json_envelope
 from keepsail.core.approval import ApprovalError, load_recognition, resolve_contract_base
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.effective_policy import load_effective_v2
-from keepsail.core.emit_validation import find_mixed_policy_ordering_violations
+from keepsail.core.emit_validation import (
+    EmitPreconditionError,
+    find_mixed_policy_ordering_violations,
+)
 from keepsail.core.events import Actor, Event
 from keepsail.core.git_objects import regular_blob_text
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    change_events_path,
     find_harness_root,
 )
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.slug import SlugError, validate_slug
 from keepsail.core.strict_yaml import parse_unique_yaml
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EmitPreconditionError, EventWriter
 from keepsail.engineering import gh
 from keepsail.engineering.pr_metadata import (
     REQUIRED_METADATA_KEYS,
@@ -77,6 +77,7 @@ from keepsail.sensors.dispatcher import (
     SensorDispatcher,
 )
 from keepsail.sensors.pr_decorator import PRDecorator
+from keepsail.store import changes
 
 # Frozen literal sensor list for `pr emit-opened` data envelope. Matches
 # on-merge's pattern: the dispatched-sensor LIST is the contract, not a
@@ -142,7 +143,8 @@ def pr_validate(ctx: click.Context, pr_number: int) -> None:
     valid_sequence = False
     merge_ready = False
     if change_id:
-        cs = derive_state(change_events_path(root, change_id)).get(change_id)
+        log = changes.read(root, change_id)
+        cs = derive_state(log).get(change_id)
         builtin_version = "keepsail-baseline/v1"
         try:
             if cs is not None and cs.effective_approval is not None:
@@ -157,7 +159,7 @@ def pr_validate(ctx: click.Context, pr_number: int) -> None:
             # The v2 ordering check replays each no-review decision against its
             # historical trusted policy and frozen subject.
             valid_sequence = not find_mixed_policy_ordering_violations(
-                change_events_path(root, change_id), change_id,
+                log, change_id,
                 builtin_version=builtin_version, repository_root=root,
             )
         except (ApprovalError, GitScopeError, OSError, ValueError) as exc:
@@ -221,9 +223,9 @@ def pr_validate(ctx: click.Context, pr_number: int) -> None:
 #
 # Flow:
 # 1. find_harness_root → exit 3 if absent (NO --json envelope on 3).
-# 2. Emit `pr_opened{change_id, pr_number}` via strict EventWriter; on
+# 2. Append `pr_opened{change_id, pr_number}` via strict `changes.emit`; on
 #    EmitPreconditionError → exit 1 + format_error (NO envelope).
-# 3. refresh_state_after_emit (mirror on-merge so dispatcher sees fresh state).
+# 3. changes.refresh with the appended log (mirror on-merge so dispatcher sees fresh state).
 # 4. One-shot SensorDispatcher([PRDecorator()]).on_event_emit(pr_opened_event)
 #    — PR-decorator synchronously calls gh.view_pr + gh.edit_pr_body to inject
 #    the §2.5 metadata block.
@@ -284,7 +286,6 @@ def pr_emit_opened(ctx: click.Context, pr_number: int, change: str) -> None:
         )
         sys.exit(EXIT_GENERIC)
 
-    writer = EventWriter(change_events_path(root, change))
     pr_opened_event = Event(
         event_id=new_event_id(),
         type="pr_opened",
@@ -297,7 +298,7 @@ def pr_emit_opened(ctx: click.Context, pr_number: int, change: str) -> None:
         payload={"pr_number": pr_number},
     )
     try:
-        writer.emit(pr_opened_event)
+        after = changes.emit(root, pr_opened_event)
     except EmitPreconditionError as e:
         # NO --json envelope on exit 1 (matches on-merge's
         # EmitPreconditionError path and verify's HarnessNotInitialized path:
@@ -314,14 +315,13 @@ def pr_emit_opened(ctx: click.Context, pr_number: int, change: str) -> None:
             err=True,
         )
         sys.exit(EXIT_GENERIC)
-    refresh_state_after_emit(root, change)
+    changes.refresh(root, change, after=after)
 
     ctx_ws = WorkspaceContext(
         workspace_root=root, git_branch=None, active_change_id=change
     )
     dispatcher = SensorDispatcher(
         [PRDecorator()],
-        writer=writer,
         context=ctx_ws,
         timeout_s=ONESHOT_DISPATCHER_TIMEOUT_S,
         max_parallelism=ONESHOT_DISPATCHER_PARALLELISM,

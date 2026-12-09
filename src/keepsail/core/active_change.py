@@ -1,4 +1,4 @@
-"""Resolve the *active* change_id from a workspace's state.yaml.
+"""Which Change is *active*: the pure pick over a workspace's derived Change states.
 
 The active change is the **most recently active** non-terminal change (by
 `last_event_at`; was previously the first/oldest, a v0.1 placeholder that let a
@@ -7,13 +7,12 @@ state.yaml is reducer-generated and carries NO top-level `active_change_id` fiel
 — "active" is a derived notion computed at read time. `pick_active_change` is the
 single definition, shared with `keepsail status` so the two never drift.
 
-Returns None if state.yaml is missing/unparseable or has no non-terminal change.
+Reading the state index is `store.state_index.read_active_change_id`'s job.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime, timezone
-from pathlib import Path
 
 from keepsail.core.parse_ts import parse_ts
 
@@ -38,43 +37,3 @@ def pick_active_change(candidates: Iterable[tuple[str, str, object]]) -> str | N
         return None
     return max(live, key=lambda t: (parse_ts(t[1]) or _TS_MIN, t[0]))[0]
 
-
-def read_active_change_id(root: Path) -> str | None:
-    """Resolve the active change_id from state.yaml's derived `changes` map — the
-    most recently active non-terminal change (via `pick_active_change`). Returns
-    None if state.yaml is missing/unparseable or has no non-terminal change.
-    Reads state.yaml directly — the same in-process snapshot seam the PreToolUse
-    gate uses (core.state_snapshot); there is no resident process to consult.
-    """
-    state_path = root / ".harness" / "state.yaml"
-    if not state_path.exists():
-        return None
-    try:
-        import yaml
-
-        data = yaml.safe_load(state_path.read_text(encoding="utf-8")) or {}
-    except Exception:
-        return None
-    if not isinstance(data, dict):
-        # Valid YAML but not a mapping (scalar / non-empty list) — same
-        # non-mapping guard state_yaml carries; this path feeds the
-        # PreToolUse hook, where an AttributeError would exit 1 = a NON-blocking
-        # error to Claude Code (silent fail-open).
-        return None
-    changes = data.get("changes")
-    if not isinstance(changes, dict):
-        return None
-    candidates = (
-        (str(cid), r.get("current_state", ""), r.get("last_event_at", ""))
-        for cid, r in changes.items()
-        if isinstance(r, dict)
-    )
-    # Guard the pick too: an unhashable `current_state` (list/dict) would raise
-    # TypeError from pick_active_change's TERMINAL_STATES membership test. The
-    # PreToolUse hot path uses core.state_snapshot (which guards this), but the
-    # `done`/`verify`/`change`/`status` callers of read_active_change_id would
-    # otherwise crash with a traceback on a hand-corrupted state.yaml.
-    try:
-        return pick_active_change(candidates)
-    except Exception:
-        return None

@@ -39,15 +39,13 @@ from keepsail.core.events import Actor, Event
 from keepsail.core.identity import resolve_identity
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    change_events_path,
     find_harness_root,
 )
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from keepsail.store import changes
 
 
 def _has_applicable_authority(root: Path, cs: object, *, subcommand: str) -> bool:
@@ -89,7 +87,7 @@ def start(ctx: click.Context, slug: str, first_commit: str | None) -> None:
         )
         sys.exit(EXIT_NO_CONFIG)
 
-    cs = derive_state(change_events_path(root, slug)).get(slug)
+    cs = derive_state(changes.read(root, slug)).get(slug)
     if cs is None or not _has_applicable_authority(
         root, cs, subcommand="implementation start"
     ):
@@ -116,7 +114,7 @@ def start(ctx: click.Context, slug: str, first_commit: str | None) -> None:
         payload=payload,
     )
     try:
-        EventWriter(change_events_path(root, ev.change_id)).emit(ev)
+        after = changes.emit(root, ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(
@@ -127,9 +125,9 @@ def start(ctx: click.Context, slug: str, first_commit: str | None) -> None:
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root, ev.change_id)
+    changes.refresh(root, ev.change_id, after=after)
 
-    new_cs = derive_state(change_events_path(root, slug)).get(slug)
+    new_cs = derive_state(after).get(slug)
     new_state = new_cs.current_state if new_cs is not None else None
     if ctx.obj.get("json"):
         click.echo(
@@ -204,7 +202,7 @@ def reopen(ctx: click.Context, slug: str, reason: str) -> None:
         )
         sys.exit(EXIT_NO_CONFIG)
 
-    cs = derive_state(change_events_path(root, slug)).get(slug)
+    cs = derive_state(changes.read(root, slug)).get(slug)
     current = cs.current_state if cs is not None else None
     # Checked here rather than left to the emit-time transition table, which would accept
     # every active state: this narrowing IS the policy, so it must fail before anything
@@ -252,7 +250,7 @@ def reopen(ctx: click.Context, slug: str, reason: str) -> None:
         payload={"reason": reason},
     )
     try:
-        EventWriter(change_events_path(root, ev.change_id)).emit(ev)
+        after = changes.emit(root, ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(
@@ -263,9 +261,9 @@ def reopen(ctx: click.Context, slug: str, reason: str) -> None:
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root, ev.change_id)
+    changes.refresh(root, ev.change_id, after=after)
 
-    new_cs = derive_state(change_events_path(root, slug)).get(slug)
+    new_cs = derive_state(after).get(slug)
     new_state = new_cs.current_state if new_cs is not None else None
     if ctx.obj.get("json"):
         click.echo(
@@ -316,7 +314,7 @@ def record(ctx: click.Context, slug: str, assessment: str, include_paths: tuple[
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    cs = derive_state(change_events_path(root, slug)).get(slug)
+    cs = derive_state(changes.read(root, slug)).get(slug)
     if cs is None or not _has_applicable_authority(
         root, cs, subcommand="implementation record"
     ):
@@ -405,11 +403,11 @@ def record(ctx: click.Context, slug: str, assessment: str, include_paths: tuple[
         payload=payload,
     )
     try:
-        EventWriter(change_events_path(root, ev.change_id)).emit(ev)
+        after = changes.emit(root, ev)
     except EmitPreconditionError as exc:
         click.echo(format_error(subcommand=subcommand, message=str(exc)), err=True)
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root, ev.change_id)
+    changes.refresh(root, ev.change_id, after=after)
     if ctx.obj.get("json"):
         click.echo(
             json_envelope(

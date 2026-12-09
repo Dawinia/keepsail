@@ -9,11 +9,10 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.approval import recognition_policy_digest
-from keepsail.core.paths import change_events_path
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.verification_config import parse_verification_config, required_check_contract
 from keepsail.engineering.attestation import parse_name_status_z, verify_attestations
-from tests.change_logs import derive_all
+from tests.change_logs import derive_all, value
 
 
 def git(root, *args):
@@ -90,7 +89,7 @@ def test_candidate_check_removal_runs_old_check_and_blocks_done(tmp_path):
     assert selected_json["status"] == "warning"
     assert selected_json["errors"][0]["code"] == "partial_verification"
     assert not any(event.type.startswith("verification_") for event in read_change_events(
-        change_events_path(root, "feature"), "feature"))
+        value(root, "feature"), "feature"))
     (harness / "verification.yaml").write_text("checks: [\n", encoding="utf-8")
     invalid_candidate = cli("--json", "verify", "feature", "--check", "trusted-test")
     assert invalid_candidate.exit_code == 0, invalid_candidate.output
@@ -107,7 +106,7 @@ def test_candidate_check_removal_runs_old_check_and_blocks_done(tmp_path):
     verified = cli("verify", "feature")
     assert verified.exit_code == 0, verified.output
     assert marker.read_text() == "ran"  # the trusted base's check, not the candidate's (none)
-    conclusions = read_change_events(change_events_path(root, "feature"), "feature")[
+    conclusions = read_change_events(value(root, "feature"), "feature")[
         -1].payload["check_conclusions"]
     assert conclusions["required_checks_digest"] == required_check_contract(
         parse_verification_config(original))["digest"]

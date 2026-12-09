@@ -91,10 +91,10 @@ class GroupAwareCommand(click.Command):
         try:
             return super().invoke(ctx)
         except Exception as exc:
-            # Not imported eagerly: log_switch pulls in the file lock (fcntl), which
+            # Not imported eagerly: the switch pulls in the file lock (fcntl), which
             # the lazy root/init path must not load. A LogSwitchError can only have
             # been raised if its module was imported.
-            log_switch = sys.modules.get("keepsail.core.log_switch")
+            log_switch = sys.modules.get("keepsail.store._switch")
             if log_switch is None or not isinstance(exc, log_switch.LogSwitchError):
                 raise
 

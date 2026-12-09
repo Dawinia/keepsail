@@ -67,15 +67,12 @@ import yaml
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.cli.verify_render import render_failure_summary
-from keepsail.core.active_change import read_active_change_id
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    change_events_path,
     find_harness_root,
     verification_yaml_path,
 )
 from keepsail.core.reducer import derive_state
-from keepsail.core.writer import EventWriter
 from keepsail.engineering import gh
 from keepsail.engineering.pr_metadata import (
     PrSlugLookupError,
@@ -99,6 +96,8 @@ from keepsail.sensors.verification_runner import (
     VerificationRunner,
     collectable_check_ids,
 )
+from keepsail.store import changes
+from keepsail.store.state_index import read_active_change_id
 
 
 @click.command("verify")
@@ -217,7 +216,7 @@ def verify_cmd(
         )
         sys.exit(EXIT_VALIDATION)
 
-    _cs = derive_state(change_events_path(root, resolved)).get(resolved)
+    _cs = derive_state(changes.read(root, resolved)).get(resolved)
     if _cs is not None and _cs.effective_approval is None:
         from keepsail.core.approval import ApprovalError
         from keepsail.core.transition_guard import validate_legacy_risk_boundary
@@ -306,10 +305,8 @@ def verify_cmd(
         active_change_id=resolved,
         framework=_cs.framework if _cs is not None else None,
     )
-    writer = EventWriter(change_events_path(root, resolved))
     dispatcher = SensorDispatcher(
         [VerificationRunner()],
-        writer=writer,
         context=ctx_ws,
         timeout_s=ONESHOT_DISPATCHER_TIMEOUT_S,
         max_parallelism=ONESHOT_DISPATCHER_PARALLELISM,

@@ -44,6 +44,9 @@ if TYPE_CHECKING:
 
 __all__ = ["CodexAdapter"]
 
+# The per-machine hook configuration this adapter owns (workspace-relative).
+from keepsail.adapters.agent.local_config import CODEX_LOCAL_CONFIG as LOCAL_CONFIG
+
 _HOOK_BINARY = "keepsail-hook"
 _CLI_BINARY = "keepsail"
 _CODEX_MATCHER = "^(apply_patch|Edit|Write)$"
@@ -205,7 +208,7 @@ class CodexAdapter(AgentAdapter):
     def plan_hook_install(
         self, workspace: Path, *, hook_executable: str, cli_executable: str
     ) -> SettingsMergePlan:
-        settings_path = workspace / ".codex" / "hooks.json"
+        settings_path = workspace / LOCAL_CONFIG
         windows = (self.target_os or os.name) == "nt"
         enabled = self.knowledge_context
         if enabled is None:
@@ -280,7 +283,7 @@ class CodexAdapter(AgentAdapter):
         return _AGENTS_MD_SUBSECTION
 
     def local_config_relpath(self) -> str:
-        return ".codex/hooks.json"
+        return LOCAL_CONFIG
 
     def installed_detail(self) -> str:
         if self.knowledge_context is True:
@@ -292,7 +295,7 @@ class CodexAdapter(AgentAdapter):
         )
 
     def on_uninstall(self, workspace: Path) -> None:
-        hooks_path = workspace / ".codex" / "hooks.json"
+        hooks_path = workspace / LOCAL_CONFIG
         original = hooks_path.read_bytes() if hooks_path.exists() else None
         restore_or_remove_managed_hooks(
             hooks_path,

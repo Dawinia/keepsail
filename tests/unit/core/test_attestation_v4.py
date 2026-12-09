@@ -42,6 +42,7 @@ def test_no_review_replay_checks_retained_failure_for_same_subject(
     tmp_path, monkeypatch, failed_subject, blocked,
 ):
     from keepsail.core import attestation_replay, no_review
+    from keepsail.core.change_log import ChangeLog
     from keepsail.core.events import Actor, Event
 
     base = "a" * 40
@@ -71,7 +72,7 @@ def test_no_review_replay_checks_retained_failure_for_same_subject(
     monkeypatch.setattr(no_review, "verify_no_review_binding", lambda *args: None)
     blockers = attestation_replay._new_contract_blockers(
         tmp_path, state, "delivery", [], recognition=SimpleNamespace(policy_digest=None),
-        base=base, head="b" * 40, attestation_path=tmp_path / "replay.jsonl",
+        base=base, head="b" * 40, replay=ChangeLog(tmp_path, "delivery"),
         code_review_required=False,
     )
     assert any("retained evidence contains a code review failure" in message

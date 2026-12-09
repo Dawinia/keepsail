@@ -5,7 +5,8 @@ malformed cache must resolve to None, never raise)."""
 from datetime import datetime, timezone
 from pathlib import Path
 
-from keepsail.core.active_change import pick_active_change, read_active_change_id
+from keepsail.core.active_change import pick_active_change
+from keepsail.store.state_index import read_active_change_id
 
 
 def test_most_recent_wins():

@@ -15,11 +15,17 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TypeVar
 
+from keepsail.adapters.agent.local_config import (
+    CLAUDE_CODE_LOCAL_CONFIG as CLAUDE_LOCAL_CONFIG,
+)
+from keepsail.adapters.agent.local_config import CODEX_LOCAL_CONFIG
 from keepsail.adapters.install import AgentIntegrationPlan, preview_agent_integration
 from keepsail.cli.init_models import (
     ReviewerModelCandidate,
     ReviewerModelDiscovery,
 )
+from keepsail.core.paths import harness_dir
+from keepsail.store import runtime_area
 
 
 class InteractionMode(str, Enum):
@@ -265,30 +271,28 @@ class _IntegrationDefinition:
     path: Path
 
 
+# Workspace-relative owner-input locations (display and planning text).
+_HARNESS = harness_dir(Path())
 _INTEGRATIONS: Mapping[str, _IntegrationDefinition] = MappingProxyType(
     {
-        "codex": _IntegrationDefinition("codex", Path(".codex/hooks.json")),
-        "claude-code": _IntegrationDefinition("claude", Path(".claude/settings.local.json")),
+        "codex": _IntegrationDefinition("codex", Path(CODEX_LOCAL_CONFIG)),
+        "claude-code": _IntegrationDefinition("claude", Path(CLAUDE_LOCAL_CONFIG)),
     }
 )
-_SCAFFOLD_FILES: tuple[tuple[Path, bytes], ...] = (
-    (Path(".harness/events.jsonl"), b""),
-    (Path(".harness/state.yaml"), b"version: 1\n"),
-    (Path(".harness/adapters.yaml"), b"version: 1\nadapters: []\n"),
-)
+_ADAPTERS_PATH = _HARNESS / "adapters.yaml"
 _SKELETON_PATHS = (
-    Path(".harness/review-recognition.yaml"),
-    Path(".harness/sensors.yaml"),
-    Path(".harness/gates.yaml"),
-    Path(".harness/source-paths.yaml"),
-    Path(".harness/derived-docs.yaml"),
-    Path(".harness/verification.yaml"),
-    Path(".harness/conventions.md"),
-    Path(".harness/plan-paths.yaml"),
+    _HARNESS / "review-recognition.yaml",
+    _HARNESS / "sensors.yaml",
+    _HARNESS / "gates.yaml",
+    _HARNESS / "source-paths.yaml",
+    _HARNESS / "derived-docs.yaml",
+    _HARNESS / "verification.yaml",
+    _HARNESS / "conventions.md",
+    _HARNESS / "plan-paths.yaml",
 )
 _REVIEW_PATHS = (
-    Path(".harness/review-governance.yaml"),
-    Path(".harness/review-profiles.local.yaml"),
+    _HARNESS / "review-governance.yaml",
+    _HARNESS / "review-profiles.local.yaml",
 )
 _USER_FILES = (Path("AGENTS.md"), Path(".gitignore"))
 _GITHUB_FILES: tuple[tuple[Path, bytes], ...] = (
@@ -302,12 +306,12 @@ _GITHUB_FILES: tuple[tuple[Path, bytes], ...] = (
     ),
 )
 _ALL_OBSERVED_PATHS = (
-    tuple(path for path, _ in _SCAFFOLD_FILES)
-    + _SKELETON_PATHS
-    + _REVIEW_PATHS
-    + tuple(definition.path for definition in _INTEGRATIONS.values())
-    + _USER_FILES
-    + tuple(path for path, _ in _GITHUB_FILES)
+    _ADAPTERS_PATH,
+    *_SKELETON_PATHS,
+    *_REVIEW_PATHS,
+    *(definition.path for definition in _INTEGRATIONS.values()),
+    *_USER_FILES,
+    *(path for path, _ in _GITHUB_FILES),
 )
 
 
@@ -321,16 +325,15 @@ def inspect_workspace(
 
     executable_lookup = executable_lookup or shutil.which
     root = request.workspace
-    harness = root / ".harness"
+    harness = harness_dir(root)
     if not harness.exists():
         harness_state = HarnessState.ABSENT
-    elif harness.is_dir() and ((harness / "events.jsonl").is_file()
-                               or (harness / "changes").is_dir()):
+    elif harness.is_dir() and runtime_area.has_runtime_area(root):
         harness_state = HarnessState.INITIALIZED
     else:
         harness_state = HarnessState.PARTIAL
 
-    existing: dict[str, bytes] = {}
+    existing: dict[str, bytes] = runtime_area.init_preview(root)
     integration_paths = {definition.path for definition in _INTEGRATIONS.values()}
     for relative in _ALL_OBSERVED_PATHS:
         if relative in integration_paths:
@@ -534,9 +537,10 @@ def build_init_plan(
     else:
         github_decision = GitHubDecision.SKIP
 
-    events_path, state_path, adapters_path = (path for path, _ in _SCAFFOLD_FILES)
-    events_content = preflight.existing_file_bytes.get(events_path.as_posix())
-    state_content = preflight.existing_file_bytes.get(state_path.as_posix())
+    events_text, state_text = runtime_area.init_display_texts()
+    events_path, state_path, adapters_path = Path(events_text), Path(state_text), _ADAPTERS_PATH
+    events_content = preflight.existing_file_bytes.get(events_text)
+    state_content = preflight.existing_file_bytes.get(state_text)
     adapters_content = preflight.existing_file_bytes.get(adapters_path.as_posix())
     actions: list[PlannedFileAction] = [
         PlannedFileAction(

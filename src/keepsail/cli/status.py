@@ -32,7 +32,6 @@ from keepsail.cli.output import json_envelope
 from keepsail.core.active_change import pick_active_change
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    change_events_path,
     find_harness_root,
 )
 from keepsail.core.reducer import derive_state
@@ -45,6 +44,8 @@ from keepsail.engineering.delivery_policy import (
 )
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 from keepsail.gates.decisions import SUGGESTIONS
+from keepsail.store import changes
+from keepsail.store.changes import ChangeLog
 
 
 class _ReviewProgress(TypedDict):
@@ -99,12 +100,13 @@ def _trusted_policy_error(root: Path) -> str | None:
     return None
 
 
-def _required_check_states(root: Path, cs: Any,
-                           summary: dict[str, Any] | None = None) -> dict[str, Any] | None:
+def _required_check_states(root: Path, cs: Any, summary: dict[str, Any] | None = None,
+                           log: ChangeLog | None = None) -> dict[str, Any] | None:
     """Each required check of the trusted base for the current candidate (plan C2.7).
 
     `summary` is the Change's derived summary (listing commands): its latest
-    conclusions per product tree stand in for reading the Change log."""
+    conclusions per product tree stand in for reading the Change log. Otherwise
+    `log` is the Change's log value (read here when not given)."""
     if not isinstance(getattr(cs, "effective_approval", None), dict):
         return None
     from keepsail.core.check_conclusions import (
@@ -129,8 +131,9 @@ def _required_check_states(root: Path, cs: Any,
         if isinstance(stored, dict):
             found_id, found_value = stored["event_id"], stored["check_conclusions"]
     else:
-        found = latest_conclusions(read_change_events(change_events_path(root, cs.change_id),
-                                                      cs.change_id), tree)
+        if log is None or log.change_id != cs.change_id:
+            log = changes.read(root, cs.change_id)
+        found = latest_conclusions(read_change_events(log, cs.change_id), tree)
         if found is not None:
             found_id, found_value = found[0].event_id, found[1]
     return {"candidate_commit": commit, "product_tree": tree,
@@ -209,11 +212,12 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    from keepsail.core.post_emit import index_state, load_summaries, refresh_state_after_emit
+    from keepsail.store.changes import index_state, load_summaries
 
     # Listing shapes (no Change, --all) read each Change's derived summary only
     # (plan C1.2); `status <change>` reads that Change's own log.
     listed: dict[str, dict[str, Any]] | None = None
+    one_log: ChangeLog | None = None
     if all_changes:
         listed = load_summaries(root)
         target = [index_state(s["state"]) for s in listed.values()
@@ -222,13 +226,13 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
         # A command about one Change reads only that Change's log and refreshes
         # only its index entry (plan C1.2).
         try:
-            log = change_events_path(root, slug)
+            one_log = changes.read(root, slug) if changes.has_log(root, slug) else None
         except ValueError:
-            log = None
+            one_log = None
         known = None
-        if log is not None and log.is_file():
-            refresh_state_after_emit(root, slug)
-            known = derive_state(log).get(slug)
+        if one_log is not None and one_log.exists:
+            changes.refresh(root, slug, after=one_log)
+            known = derive_state(one_log).get(slug)
         # Identifier semantics: a specific slug is an object identifier, NOT a
         # filter. When the user names a specific object that doesn't exist, exit
         # with EXIT_VALIDATION + actionable error — matches `change resume
@@ -265,7 +269,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
     def _risk(cs: Any) -> dict[str, Any] | None:
         summary = _summary(cs)
         if summary is None:
-            return risk_boundary_details(root, cs)
+            return risk_boundary_details(root, cs, log=one_log)
         return risk_boundary_details(root, cs,
                                      recorded_acceptance=summary["report"].get("acceptance"))
 
@@ -321,26 +325,20 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
     def _review_progress(
         change_id: str, reviewer: str, governance: Any
     ) -> _ReviewProgress:
-        from keepsail.core.paths import pending_reviews_dir
         from keepsail.core.review_verdict import read_change_events
         from keepsail.core.scope_match import resolve_commit
         from keepsail.engineering.review_profiles import load_review_profiles
         from keepsail.engineering.review_runs import derive_review_execution
 
-        events = read_change_events(change_events_path(root, change_id), change_id)
+        log = (one_log if one_log is not None and one_log.change_id == change_id
+               else changes.read(root, change_id))
+        events = read_change_events(log, change_id)
         execution = derive_review_execution(events, reviewer)
         role = governance.roles[reviewer]
-        packet_path = pending_reviews_dir(root, change_id) / reviewer / "draft.packet.json"
+        # The retired local draft packet (`.harness/pending-reviews/`) is no longer
+        # read: historical review data is shown without a packet.
         packet: dict[str, Any] | None = None
-        try:
-            raw_packet: object = json.loads(packet_path.read_text(encoding="utf-8"))
-            if isinstance(raw_packet, dict):
-                packet = raw_packet
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            pass
-        contract_digest = packet.get("contract_digest") if packet is not None else None
-        target_head = packet.get("target_head") if packet is not None else None
-        profile_digest = packet.get("profile_digest") if packet is not None else None
+        contract_digest = target_head = profile_digest = None
         try:
             current_head: str | None = resolve_commit(root)
         except GitScopeError:
@@ -427,25 +425,15 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
             "automatic_rounds_used": execution.automatic_rounds_this_change,
             "automatic_rounds_remaining": remaining_rounds,
             "available_authorizations": list(execution.available_authorization_ids),
-            "packet": (
-                {
-                    "path": str(packet_path),
-                    "contract_digest": contract_digest,
-                    "target_head": target_head,
-                    "current_head": current_head,
-                    "stale": packet_stale,
-                }
-                if packet is not None
-                else None
-            ),
+            "packet": None,
             "source_profiles": source_profiles,
             "next_command": next_command,
         }
 
     try:
         if ctx.obj.get("json"):
-            from keepsail.core.post_emit import SUMMARY_FIELDS
             from keepsail.core.state import TERMINAL_STATES
+            from keepsail.store.changes import SUMMARY_FIELDS
 
             changes_data = []
             for cs in target:
@@ -460,7 +448,8 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 entry["no_review_decision"] = _no_review_details(cs)
                 entry["delivery_policy"] = delivery_details(root, cs)
                 entry["risk_boundary"] = _risk(cs)
-                entry["required_check_states"] = _required_check_states(root, cs, _summary(cs))
+                entry["required_check_states"] = _required_check_states(
+                    root, cs, _summary(cs), one_log)
                 # Recognition is checked against the Change's log; listing reads no log
                 # (plan C1.2), so only `status <change>` reports it.
                 if slug:
@@ -529,7 +518,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                                f"{delivery['subject_matches']}")
                 elif delivery is not None:
                     click.echo(f"  delivery policy unavailable: {delivery['reason']}")
-                _echo_required_checks(_required_check_states(root, cs, _summary(cs)))
+                _echo_required_checks(_required_check_states(root, cs, _summary(cs), one_log))
                 recognition = approval_recognition(root, cs) if slug else None
                 if recognition is not None and not recognition["recognized"]:
                     click.echo(f"  plan approval not recognized: {recognition['reason']}")

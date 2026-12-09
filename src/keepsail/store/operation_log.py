@@ -4,7 +4,8 @@ Used by callers that need to persist an audit trail when a primary I/O path
 (``gh`` API call, follow-up PR creation, etc.) fails AND the failure must NOT
 escalate to a crash. The shared mechanism is intentionally tiny:
 
-1. Build ``<harness>/operation-logs/<subdir>/`` (mkdir -p).
+1. Build ``.harness/operation-logs/<subdir>/`` (mkdir -p); this module is the only
+   owner of that location (callers name the workspace root and the subdirectory).
 2. Sanitize the UTC timestamp's ``:`` to ``-`` for cross-filesystem portability
    (Windows / SMB-mounted dirs reject ``:`` in filenames).
 3. Write the caller-composed *body* string verbatim.
@@ -23,25 +24,28 @@ from __future__ import annotations
 from pathlib import Path
 
 from keepsail.core.clock import utc_now_iso
+from keepsail.store import _layout
 
 __all__ = ["write_operation_log"]
 
 
-def write_operation_log(harness: Path, subdir: str, body: str) -> None:
-    """Write *body* to ``<harness>/operation-logs/<subdir>/<utc-ts>.log``.
+def write_operation_log(root: Path, subdir: str, body: str) -> None:
+    """Write *body* to ``.harness/operation-logs/<subdir>/<utc-ts>.log``.
 
     Best-effort: any ``OSError`` along the way (full disk, unwritable parent,
     sub-path occupied by a regular file, etc.) is swallowed so the caller's
     non-fatal path stays non-fatal.
 
     Args:
-        harness: The ``.harness/`` directory of the workspace.
+        root: The workspace root.
         subdir: Domain-specific subdirectory under ``operation-logs/`` (e.g.
             ``"setup-github"``).
         body: Pre-composed log body (caller owns the format).
     """
     try:
-        log_dir = harness / "operation-logs" / subdir
+        if not subdir or any(c in subdir for c in "/\\:") or subdir.startswith("."):
+            return
+        log_dir = _layout.operation_logs(root) / subdir
         log_dir.mkdir(parents=True, exist_ok=True)
         ts = utc_now_iso().replace(":", "-")
         (log_dir / f"{ts}.log").write_text(body, encoding="utf-8")

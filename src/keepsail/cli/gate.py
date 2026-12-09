@@ -164,13 +164,13 @@ def gate_check(
         sys.exit(EXIT_GENERIC)
 
     from keepsail.core.plan_paths import patterns_for_state
-    from keepsail.core.state_snapshot import load_state_snapshot
     from keepsail.gates.decisions import PLAN_PATH_ALLOW_STATES
+    from keepsail.store.state_index import load_state_snapshot
 
     entry_context = None
     if agent == "codex":
-        from keepsail.core.state_snapshot import StateSnapshot
         from keepsail.daemon.hook_entry import decide_codex_patch
+        from keepsail.store.state_index import StateSnapshot
 
         result, state = decide_codex_patch(
             root, session_id or "", turn_id or "",
@@ -178,8 +178,8 @@ def gate_check(
         )
         snapshot = StateSnapshot(change_id=change_id, state=state)
     elif agent or session_id:
-        from keepsail.core.context import context_gate_inputs
-        from keepsail.core.state_snapshot import StateSnapshot
+        from keepsail.store.context import context_gate_inputs
+        from keepsail.store.state_index import StateSnapshot
 
         state, entry_context = context_gate_inputs(
             root, change_id or "", session_id or "", canonical_relpath(root, file),

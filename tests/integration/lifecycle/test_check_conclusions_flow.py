@@ -11,9 +11,9 @@ from typing import Any
 
 import pytest
 
-from keepsail.core.paths import change_events_path
 from keepsail.core.review_verdict import read_change_events
 from keepsail.engineering import gh
+from tests.change_logs import value
 from tests.integration.lifecycle.policy_repo import (
     OWNER_PROCESS,
     VERIFICATION,
@@ -66,7 +66,7 @@ def states(repo: PolicyRepo, change: str) -> dict[str, str]:
 
 
 def last_conclusions(repo: PolicyRepo, change: str) -> dict[str, Any]:
-    events = read_change_events(change_events_path(repo.root, change), change)
+    events = read_change_events(value(repo.root, change), change)
     return next(event.payload["check_conclusions"] for event in reversed(events)
                 if "check_conclusions" in event.payload)
 
@@ -130,7 +130,7 @@ def test_a_ci_check_that_did_not_pass_is_recorded_and_blocks(
     fake_github(monkeypatch, head, conclusion, status=status, workflow=workflow)
     imported = repo.cli("checks", "import", "feature")
     assert imported.exit_code == 2, imported.output
-    events = read_change_events(change_events_path(repo.root, "feature"), "feature")
+    events = read_change_events(value(repo.root, "feature"), "feature")
     assert events[-1].type == "verification_failed"
     assert states(repo, "feature")["tests"] == state
     repo.ok("verify", "feature")

@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from keepsail.core.state import ChangeState
-from keepsail.core.state_snapshot import StateSnapshot, load_state_snapshot
+from keepsail.store.state_index import StateSnapshot, load_state_snapshot
 
 
 def _write_state(root: Path, body: str) -> Path:

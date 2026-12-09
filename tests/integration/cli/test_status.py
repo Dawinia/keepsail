@@ -189,14 +189,12 @@ def test_status_shows_next_step_for_blocking_state(tmp_path: Path) -> None:
 
 def _seed_awaiting_plan_review(tmp_path: Path, slug: str) -> None:
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import change_events_path
-    from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
-    from keepsail.core.writer import EventWriter
+    from keepsail.store import changes
 
-    w = EventWriter(change_events_path(tmp_path, slug))
     for t in ("intent_declared", "plan_ready"):
-        w.emit(
+        changes.emit(
+            tmp_path,
             Event(
                 event_id=new_event_id(), type=t, change_id=slug,
                 timestamp="2026-06-02T00:00:00Z",
@@ -204,17 +202,14 @@ def _seed_awaiting_plan_review(tmp_path: Path, slug: str) -> None:
                 framework="plain", payload={},
             )
         )
-    refresh_state_after_emit(tmp_path)
+    changes.refresh(tmp_path)
 
 
 def _seed_awaiting_code_review(tmp_path: Path, slug: str) -> None:
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import change_events_path
-    from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
-    from keepsail.core.writer import EventWriter
+    from keepsail.store import changes
 
-    w = EventWriter(change_events_path(tmp_path, slug))
     for t in (
         "intent_declared",
         "plan_ready",
@@ -223,7 +218,8 @@ def _seed_awaiting_code_review(tmp_path: Path, slug: str) -> None:
         "verification_passed",
         "implementation_complete",
     ):
-        w.emit(
+        changes.emit(
+            tmp_path,
             Event(
                 event_id=new_event_id(), type=t, change_id=slug,
                 timestamp="2026-06-02T00:00:00Z",
@@ -231,7 +227,7 @@ def _seed_awaiting_code_review(tmp_path: Path, slug: str) -> None:
                 framework="plain", payload={},
             )
         )
-    refresh_state_after_emit(tmp_path)
+    changes.refresh(tmp_path)
 
 
 def _set_strategy(tmp_path: Path, reviewer: str, strategy: str) -> None:
@@ -295,15 +291,13 @@ def _set_code_review_independent_policy(tmp_path: Path) -> None:
 
 def _record_partial_review(tmp_path: Path, slug: str, source: str) -> None:
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import change_events_path
-    from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
-    from keepsail.core.writer import EventWriter
+    from keepsail.store import changes
 
-    events = read_change_events(change_events_path(tmp_path, slug), slug)
+    events = read_change_events(changes.read(tmp_path, slug), slug)
     epoch_id = next(event.event_id for event in reversed(events) if event.type == "plan_ready")
-    writer = EventWriter(change_events_path(tmp_path, slug))
-    writer.emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id=new_event_id(),
             type="review_round_started",
@@ -328,7 +322,8 @@ def _record_partial_review(tmp_path: Path, slug: str, source: str) -> None:
             },
         )
     )
-    writer.emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id=new_event_id(),
             type="review_result_imported",
@@ -359,22 +354,20 @@ def _record_partial_review(tmp_path: Path, slug: str, source: str) -> None:
             "profile_digest": "current-profiles",
         }) + "\n"
     )
-    refresh_state_after_emit(tmp_path)
+    changes.refresh(tmp_path)
 
 
 def _record_code_review_partial(tmp_path: Path, slug: str, source: str, digest: str) -> None:
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import change_events_path
-    from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
-    from keepsail.core.writer import EventWriter
+    from keepsail.store import changes
 
-    events = read_change_events(change_events_path(tmp_path, slug), slug)
+    events = read_change_events(changes.read(tmp_path, slug), slug)
     epoch_id = next(
         event.event_id for event in reversed(events) if event.type == "implementation_complete"
     )
-    writer = EventWriter(change_events_path(tmp_path, slug))
-    writer.emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id=new_event_id(),
             type="review_round_started",
@@ -399,7 +392,8 @@ def _record_code_review_partial(tmp_path: Path, slug: str, source: str, digest: 
             },
         )
     )
-    writer.emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id=new_event_id(),
             type="review_result_imported",
@@ -421,7 +415,7 @@ def _record_code_review_partial(tmp_path: Path, slug: str, source: str, digest: 
             },
         )
     )
-    refresh_state_after_emit(tmp_path)
+    changes.refresh(tmp_path)
 
 
 def _write_code_review_bundle(tmp_path: Path, slug: str, digest: str) -> None:
@@ -499,9 +493,13 @@ def test_status_shows_independent_review_progress(tmp_path: Path) -> None:
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "status", "demo"])
     assert r.exit_code == 0, r.output
     assert "review progress:" in r.output
-    assert "1/2 imported source(s)" in r.output
-    assert "imported: subagent" in r.output
-    assert "remaining: external" in r.output
+    # The retired local draft packet is no longer read, so no historical round
+    # matches a current packet: the imported run is reported as stale, not imported.
+    assert "0/2 imported source(s)" in r.output
+    assert "imported: subagent" not in r.output
+    assert "packet target:" not in r.output
+    assert "remaining: subagent, external" in r.output
+    assert "stale: subagent" in r.output
     assert "protocol: codex-cli" in r.output
     assert "model: gpt-review" in r.output
     assert "agent_options: reasoning_effort=medium, sandbox=read-only" in r.output
@@ -518,8 +516,11 @@ def test_status_json_carries_independent_review_progress(tmp_path: Path) -> None
     assert progress["reviewer"] == "plan-reviewer"
     assert progress["min_independent"] == 2
     assert progress["required_sources"] == ["subagent", "external"]
-    assert progress["imported_sources"] == ["subagent"]
+    # No packet is read any more: the historical import is stale, not current.
+    assert progress["imported_sources"] == []
+    assert progress["stale_sources"] == ["subagent"]
     assert progress["pending_sources"] == []
+    assert progress["packet"] is None
     assert progress["automatic_rounds_used"] == 1
     assert progress["automatic_rounds_remaining"] == 1
     assert progress["source_profiles"]["external"] == {
@@ -567,7 +568,8 @@ def test_status_shows_profile_even_without_source_instructions(tmp_path: Path) -
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "status", "demo"])
 
     assert r.exit_code == 0, r.output
-    assert "remaining: aux" in r.output
+    # No packet is read any more, so every required source remains outstanding.
+    assert "remaining: subagent, aux" in r.output
     assert "    aux:" in r.output
     assert "protocol: codex-cli" in r.output
     assert "model: gpt-review" in r.output
@@ -647,16 +649,13 @@ def _record_review_round(
     include_failed_claude: bool,
 ) -> None:
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import change_events_path
-    from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
-    from keepsail.core.writer import EventWriter
+    from keepsail.store import changes
 
-    events = read_change_events(change_events_path(tmp_path, slug), slug)
+    events = read_change_events(changes.read(tmp_path, slug), slug)
     epoch_id = next(
         event.event_id for event in reversed(events) if event.type == "implementation_complete"
     )
-    writer = EventWriter(change_events_path(tmp_path, slug))
     runs = [
         {
             "run_id": f"{round_id}-codex",
@@ -684,7 +683,8 @@ def _record_review_round(
         "target_head": target_head,
         "profile_digest": profile_digest,
     }
-    writer.emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id=new_event_id(),
             type="review_round_started",
@@ -695,7 +695,8 @@ def _record_review_round(
             payload={**common, "runs": runs},
         )
     )
-    writer.emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id=new_event_id(),
             type="review_result_imported",
@@ -718,7 +719,8 @@ def _record_review_round(
         )
     )
     if include_failed_claude:
-        writer.emit(
+        changes.emit(
+            tmp_path,
             Event(
                 event_id=new_event_id(),
                 type="review_run_failed",
@@ -734,7 +736,8 @@ def _record_review_round(
                 },
             )
         )
-    writer.emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id=new_event_id(),
             type="review_round_closed",
@@ -745,7 +748,7 @@ def _record_review_round(
             payload={**common, "outcome": "execution_failed"},
         )
     )
-    refresh_state_after_emit(tmp_path)
+    changes.refresh(tmp_path)
 
 
 def _write_current_code_packet(tmp_path: Path, slug: str) -> None:
@@ -764,7 +767,7 @@ def _write_current_code_packet(tmp_path: Path, slug: str) -> None:
     )
 
 
-def test_status_current_imported_source_is_not_also_stale_and_exhaustion_is_actionable(
+def test_status_ignores_retired_packet_and_exhaustion_is_actionable(
     tmp_path: Path,
 ) -> None:
     _init(tmp_path)
@@ -796,9 +799,12 @@ def test_status_current_imported_source_is_not_also_stale_and_exhaustion_is_acti
 
     assert result.exit_code == 0, result.output
     progress = json.loads(result.output)["data"]["changes"][0]["review_progress"]
-    assert progress["imported_sources"] == ["codex"]
-    assert progress["retained_sources"] == ["codex"]
-    assert progress["stale_sources"] == []
+    # The retired draft packet on disk is ignored: no round is "current", so the
+    # historical codex imports are stale and nothing is imported or retained.
+    assert progress["packet"] is None
+    assert progress["imported_sources"] == []
+    assert progress["retained_sources"] == []
+    assert progress["stale_sources"] == ["codex"]
     assert progress["automatic_rounds_remaining"] == 0
     assert "Historical review data only" in progress["next_command"]
     assert "review import demo --evidence" in progress["next_command"]
@@ -876,14 +882,6 @@ def test_status_invalidates_retained_receipts_when_packet_target_is_not_current_
     (tmp_path / "tracked.txt").write_text("current\n", encoding="utf-8")
     subprocess.run(["git", "add", "tracked.txt"], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-qm", "current head"], cwd=tmp_path, check=True)
-    current_head = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=tmp_path,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-
     _seed_awaiting_code_review(tmp_path, "demo")
     _write_exhausted_review_governance(tmp_path)
     _record_review_round(
@@ -920,9 +918,8 @@ def test_status_invalidates_retained_receipts_when_packet_target_is_not_current_
     assert progress["failed_sources"] == []
     assert progress["retained_sources"] == []
     assert progress["stale_sources"] == ["codex"]
-    assert progress["packet"]["target_head"] == "old-head"
-    assert progress["packet"]["current_head"] == current_head
-    assert progress["packet"]["stale"] is True
+    # The retired local draft packet is no longer read or reported.
+    assert progress["packet"] is None
     assert "Historical review data only" in progress["next_command"]
     assert "review import demo --evidence" in progress["next_command"]
 
@@ -930,7 +927,7 @@ def test_status_invalidates_retained_receipts_when_packet_target_is_not_current_
         main, ["--workspace", str(tmp_path), "status", "demo"]
     )
     assert rendered.exit_code == 0, rendered.output
-    assert f"packet target: old-head (current: {current_head}; stale)" in rendered.output
+    assert "packet target:" not in rendered.output
     assert "retained: codex" not in rendered.output
     assert "failed: claude" not in rendered.output
     assert "stale: codex" in rendered.output
@@ -971,12 +968,11 @@ def test_status_exhaustion_recommends_human_path_only_for_role_participant(
 
 def _emit(tmp_path: Path, slug: str, event_type: str, payload: dict) -> None:
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import change_events_path
-    from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
-    from keepsail.core.writer import EventWriter
+    from keepsail.store import changes
 
-    EventWriter(change_events_path(tmp_path, slug)).emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id=new_event_id(), type=event_type, change_id=slug,
             timestamp="2026-06-02T00:00:00Z",
@@ -984,7 +980,7 @@ def _emit(tmp_path: Path, slug: str, event_type: str, payload: dict) -> None:
             framework="plain", payload=payload,
         )
     )
-    refresh_state_after_emit(tmp_path)
+    changes.refresh(tmp_path)
 
 
 def test_status_remaining_rounds_uses_the_per_change_count(tmp_path: Path) -> None:
@@ -1027,7 +1023,7 @@ def test_status_remaining_rounds_uses_the_per_change_count(tmp_path: Path) -> No
 def test_status_all_json_shows_only_the_summary_of_terminal_changes(tmp_path: Path) -> None:
     """`--all` reads terminal Changes from the index summary (plan C1.2): it emits
     only the summary fields and says so, never defaults standing in for log facts."""
-    from keepsail.core.post_emit import SUMMARY_FIELDS
+    from keepsail.store.changes import SUMMARY_FIELDS
 
     _init(tmp_path)
     _start(tmp_path, "ch-active")

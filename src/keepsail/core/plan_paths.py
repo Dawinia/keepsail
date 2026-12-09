@@ -41,6 +41,7 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
+from keepsail.core.paths import plan_paths_path
 from keepsail.core.state import ChangeState
 
 _DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:")
@@ -65,7 +66,7 @@ SLUG_PLACEHOLDER = "{slug}"
 
 
 def plan_paths_file(workspace_root: Path) -> Path:
-    return workspace_root / ".harness" / "plan-paths.yaml"
+    return plan_paths_path(workspace_root)
 
 
 def _is_valid_pattern(pattern: object) -> bool:

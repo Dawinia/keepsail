@@ -27,18 +27,16 @@ from keepsail.cli.output import json_envelope
 from keepsail.core.events import (
     KNOWN_EVENT_TYPES,
     EventSchemaError,
-    effective_event_lines,
     parse_event_line,
 )
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    change_log_paths,
     find_harness_root,
 )
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.transitions import INVALID, compute_target_state
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from keepsail.store import changes
 
 
 @click.group("state")
@@ -70,12 +68,12 @@ def state_rebuild(ctx: click.Context, dry_run: bool, verify_flag: bool) -> None:
         )
         sys.exit(EXIT_NO_CONFIG)
     if dry_run:
-        for log in change_log_paths(root):
+        for log in changes.read_all(root):
             for cid, cs in derive_state(log).items():
                 click.echo(f"{cid}\t{cs.current_state}\t{cs.last_event_type}")
         sys.exit(EXIT_OK)
-    refresh_state_after_emit(root, full=True)
-    derived = change_log_paths(root)
+    changes.refresh(root, full=True)
+    derived = changes.change_ids(root)
     if ctx.obj.get("json"):
         click.echo(
             json_envelope(
@@ -109,18 +107,17 @@ def state_verify(ctx: click.Context) -> None:
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    logs = change_log_paths(root)
+    logs = changes.read_all(root)
     violations: list[str] = []
     parsed_events = []
-    for f in logs:
-        for ln, line in enumerate(effective_event_lines(
-                f.read_bytes().decode("utf-8").splitlines(keepends=True)), start=1):
+    for log in logs:
+        for ln, line in enumerate(log.effective_lines, start=1):
             if not line.strip():
                 continue
             try:
                 parsed_events.append(parse_event_line(line))
             except EventSchemaError as e:
-                violations.append(f"{f.parent.name} line {ln}: malformed event ({e})")
+                violations.append(f"{log.change_id} line {ln}: malformed event ({e})")
 
     # Check transition legality by replaying through the table directly
     # (independent of the reducer's tolerance — verify is strict).
@@ -138,9 +135,9 @@ def state_verify(ctx: click.Context) -> None:
     # Reducer idempotency check (invariant 1 of §3.8.5).
     s1: dict[str, Any] = {}
     s2: dict[str, Any] = {}
-    for f in logs:
-        s1.update(derive_state(f))
-        s2.update(derive_state(f))
+    for log in logs:
+        s1.update(derive_state(log))
+        s2.update(derive_state(log))
     if s1 != s2:
         violations.append(
             "reducer not idempotent (derive_state(events) != derive_state(events))"
@@ -187,12 +184,12 @@ def state_switch(ctx: click.Context, abandon_open: bool) -> None:
     it, the owner confirms interactively that the former log's unfinished Changes
     are left behind; the confirmation and the list are kept in the switch record.
     """
-    from keepsail.core.log_switch import (
+    from keepsail.store.changes import (
         LogSwitchError,
         ensure_switched,
         open_legacy_changes,
+        read_switch_record,
         switch_abandoning,
-        switch_record_path,
     )
 
     try:
@@ -210,7 +207,7 @@ def state_switch(ctx: click.Context, abandon_open: bool) -> None:
             sys.exit(EXIT_VALIDATION)
         click.echo("state switch: per-Change logs in use")
         sys.exit(EXIT_OK)
-    if switch_record_path(root).is_file():
+    if read_switch_record(root) is not None:
         # After the switch the former log is never read again.
         click.echo("state switch: per-Change logs already in use")
         sys.exit(EXIT_OK)

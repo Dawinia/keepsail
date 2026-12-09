@@ -21,7 +21,7 @@ Scope deltas baked in per spec §3.5:
 - **DELTA 2026-05-28 (Phase 5)**: no ``.sh`` script is written — the hook
   ``command`` is the resolved binary path directly.
 - **SessionStart wired (Phase 7)**: powered by ``change resume``'s no-arg
-  "resolve active change" mode (``core.active_change.read_active_change_id``).
+  "resolve active change" mode (``store.state_index.read_active_change_id``).
 
 This module only returns the AGENTS.md subsection CONTENT
 (``agents_md_subsection``); the actual injection is wired in ``cli/init.py``
@@ -66,6 +66,11 @@ from keepsail.adapters.agent._settings_merge import (
 __all__ = [
     "ClaudeCodeAdapter",
 ]
+
+# The per-machine hook configuration this adapter owns (workspace-relative).
+from keepsail.adapters.agent.local_config import (
+    CLAUDE_CODE_LOCAL_CONFIG as LOCAL_CONFIG,
+)
 
 # The binary the PreToolUse hook invokes. A click-less entry point that imports
 # the gate directly to skip the ~10ms click-group dispatch cold start (daemon
@@ -322,7 +327,7 @@ class ClaudeCodeAdapter(AgentAdapter):
     def plan_hook_install(
         self, workspace: Path, *, hook_executable: str, cli_executable: str
     ) -> SettingsMergePlan:
-        settings_path = workspace / ".claude" / "settings.local.json"
+        settings_path = workspace / LOCAL_CONFIG
         enabled = self.knowledge_context
         if enabled is None:
             original = settings_path.read_bytes() if settings_path.exists() else None
@@ -413,7 +418,7 @@ class ClaudeCodeAdapter(AgentAdapter):
         return _AGENTS_MD_SUBSECTION
 
     def local_config_relpath(self) -> str:
-        return ".claude/settings.local.json"
+        return LOCAL_CONFIG
 
     def installed_detail(self) -> str:
         verified = (
@@ -429,7 +434,7 @@ class ClaudeCodeAdapter(AgentAdapter):
 
     def on_uninstall(self, workspace: Path) -> None:
         """Restore the earliest pristine backup or remove keepsail-owned hooks."""
-        settings_path = workspace / ".claude" / "settings.local.json"
+        settings_path = workspace / LOCAL_CONFIG
         original = settings_path.read_bytes() if settings_path.exists() else None
         restore_or_remove_managed_hooks(
             settings_path,

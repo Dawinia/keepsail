@@ -1,4 +1,4 @@
-"""F4 regression: EventWriter validate→append must be atomic across writers.
+"""F4 regression: ChangeWriter validate→append must be atomic across writers.
 
 Before the flock fix, `EventWriter.emit` read-validated the stream OUTSIDE the
 critical section and only the append was under the per-instance `threading.Lock`.
@@ -41,7 +41,9 @@ from pathlib import Path
 from keepsail.core.emit_validation import find_ordering_violations
 from keepsail.core.events import Actor, Event
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EmitPreconditionError, EventWriter
+from keepsail.store import _layout
+from keepsail.store._writer import ChangeWriter, EmitPreconditionError
+from tests.change_logs import as_log
 
 # Window (seconds) injected after the real validation returns, to make the
 # post-validate/pre-append race deterministic regardless of scheduling skew.
@@ -60,9 +62,11 @@ def _event(change_id: str, event_type: str) -> Event:
     )
 
 
-def _seed_intent_declared(events_file: Path, change_id: str) -> None:
-    """Serially write the seed event that reaches INTENT_DECLARED."""
-    EventWriter(events_file).emit(_event(change_id, "intent_declared"))
+def _seed_intent_declared(root: Path, change_id: str) -> Path:
+    """Serially write the seed event that reaches INTENT_DECLARED; returns the log file."""
+    writer = ChangeWriter(root, change_id)
+    writer.emit(_event(change_id, "intent_declared"))
+    return writer.path
 
 
 def _lines_for(events_file: Path, change_id: str) -> list[dict]:
@@ -77,12 +81,11 @@ def _lines_for(events_file: Path, change_id: str) -> list[dict]:
 
 def test_emit_holds_events_lock_across_validate_and_append(tmp_path, monkeypatch):
     """The lock interface context spans the whole validate→append operation."""
-    events_file = tmp_path / ".harness" / "events.jsonl"
     change_id = "lock-scope"
-    _seed_intent_declared(events_file, change_id)
-    sentinel = events_file.parent / ".events.lock"
+    _seed_intent_declared(tmp_path, change_id)
+    sentinel = _layout.change_lock(tmp_path, change_id)
 
-    import keepsail.core.writer as writer_mod
+    import keepsail.store._writer as writer_mod
 
     real_validate = writer_mod.validate_preconditions
     observed: dict[str, bool] = {}
@@ -98,21 +101,21 @@ def test_emit_holds_events_lock_across_validate_and_append(tmp_path, monkeypatch
         finally:
             active = False
 
-    def probing_validate(path, event, **kwargs):
+    def probing_validate(log, event, **kwargs):
         observed["held_during_validate"] = active
-        real_validate(path, event, **kwargs)
+        real_validate(log, event, **kwargs)
 
     monkeypatch.setattr(writer_mod, "exclusive_file_lock", observing_lock)
     monkeypatch.setattr(writer_mod, "validate_preconditions", probing_validate)
 
-    EventWriter(events_file).emit(_event(change_id, "plan_ready"))
+    ChangeWriter(tmp_path, change_id).emit(_event(change_id, "plan_ready"))
 
     assert observed.get("held_during_validate") is True, observed
     assert active is False
 
 
 def test_thread_race_single_slot_stays_ordered(tmp_path, monkeypatch):
-    """Two threads, two SEPARATE EventWriter instances (so the process lock, not the
+    """Two threads, two SEPARATE ChangeWriter instances (so the process lock, not the
     per-instance threading.Lock — is the layer under test) race one plan_ready.
 
     Pre-fix: both validate the seeded INTENT_DECLARED stream outside any shared
@@ -120,16 +123,15 @@ def test_thread_race_single_slot_stays_ordered(tmp_path, monkeypatch):
     Post-fix: the lock loser validates the appended AWAITING_PLAN_REVIEW stream
     and raises EmitPreconditionError (GREEN).
     """
-    events_file = tmp_path / ".harness" / "events.jsonl"
     change_id = "race-thread"
-    _seed_intent_declared(events_file, change_id)
+    events_file = _seed_intent_declared(tmp_path, change_id)
 
-    import keepsail.core.writer as writer_mod
+    import keepsail.store._writer as writer_mod
 
     real_validate = writer_mod.validate_preconditions
 
-    def slow_validate(path, event, **kwargs):
-        real_validate(path, event, **kwargs)
+    def slow_validate(log, event, **kwargs):
+        real_validate(log, event, **kwargs)
         time.sleep(_WIDEN)  # widen the post-validate/pre-append window
 
     monkeypatch.setattr(writer_mod, "validate_preconditions", slow_validate)
@@ -139,7 +141,7 @@ def test_thread_race_single_slot_stays_ordered(tmp_path, monkeypatch):
     results_lock = threading.Lock()
 
     def worker() -> None:
-        writer = EventWriter(events_file)  # OWN instance -> own threading.Lock
+        writer = ChangeWriter(tmp_path, change_id)  # OWN instance -> own threading.Lock
         barrier.wait()
         try:
             writer.emit(_event(change_id, "plan_ready"))
@@ -160,7 +162,7 @@ def test_thread_race_single_slot_stays_ordered(tmp_path, monkeypatch):
 
     assert results.count("ok") == 1, results
     assert results.count("rejected") == 1, results
-    assert find_ordering_violations(events_file, change_id) == []
+    assert find_ordering_violations(as_log(events_file, change_id, root=tmp_path), change_id) == []
     # seed intent_declared + exactly one raced plan_ready
     assert len(_lines_for(events_file, change_id)) == 2
 
@@ -170,17 +172,17 @@ _WORKER_SRC = textwrap.dedent(
     import sys, time
     from pathlib import Path
 
-    events_file, change_id, ready_dir, wid = sys.argv[1:5]
-    ready_dir = Path(ready_dir)
+    root, change_id, ready_dir, wid = sys.argv[1:5]
+    root, ready_dir = Path(root), Path(ready_dir)
 
-    import keepsail.core.writer as writer_mod
+    import keepsail.store._writer as writer_mod
     from keepsail.core.events import Actor, Event
     from keepsail.core.ulid import new_event_id
-    from keepsail.core.writer import EmitPreconditionError, EventWriter
+    from keepsail.store._writer import ChangeWriter, EmitPreconditionError
 
     _real = writer_mod.validate_preconditions
-    def _slow(path, event, **kwargs):
-        _real(path, event, **kwargs)
+    def _slow(log, event, **kwargs):
+        _real(log, event, **kwargs)
         time.sleep({widen})           # widen post-validate/pre-append window
     writer_mod.validate_preconditions = _slow
 
@@ -203,7 +205,7 @@ _WORKER_SRC = textwrap.dedent(
         framework="plain", payload={{"description": "x"}},
     )
     try:
-        EventWriter(events_file).emit(ev)
+        ChangeWriter(root, change_id).emit(ev)
         sys.exit(0)                   # appended
     except EmitPreconditionError:
         sys.exit(3)                   # correctly rejected (serialized loser)
@@ -219,9 +221,8 @@ def test_process_race_single_slot_stays_ordered(tmp_path):
     Pre-fix: both append -> ordering violation + two exit-0 (RED).
     Post-fix: the process lock serializes -> one exit-0, one exit-3, clean stream (GREEN).
     """
-    events_file = tmp_path / ".harness" / "events.jsonl"
     change_id = "race-proc"
-    _seed_intent_declared(events_file, change_id)
+    events_file = _seed_intent_declared(tmp_path, change_id)
 
     worker_script = tmp_path / "race_worker.py"
     worker_script.write_text(_WORKER_SRC)
@@ -230,7 +231,7 @@ def test_process_race_single_slot_stays_ordered(tmp_path):
 
     procs = [
         subprocess.Popen(
-            [sys.executable, str(worker_script), str(events_file), change_id,
+            [sys.executable, str(worker_script), str(tmp_path), change_id,
              str(ready_dir), str(wid)],
             env={**os.environ},
             stderr=subprocess.PIPE,
@@ -250,6 +251,6 @@ def test_process_race_single_slot_stays_ordered(tmp_path):
         codes.append(p.returncode)
 
     assert sorted(codes) == [0, 3], f"expected one append (0) + one reject (3), got {codes}"
-    assert find_ordering_violations(events_file, change_id) == []
+    assert find_ordering_violations(as_log(events_file, change_id, root=tmp_path), change_id) == []
     # seed intent_declared + exactly one raced plan_ready
     assert len(_lines_for(events_file, change_id)) == 2

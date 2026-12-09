@@ -17,7 +17,6 @@ from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.core.parse_ts import parse_ts
 from keepsail.core.paths import HarnessNotInitialized, find_harness_root
-from keepsail.core.post_emit import index_state, load_index
 from keepsail.engineering.delivery_policy import delivery_details, risk_boundary_details
 from keepsail.engineering.value_report import (
     AuthorizationRecord,
@@ -26,6 +25,7 @@ from keepsail.engineering.value_report import (
     build_value_report_from_summaries,
 )
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK
+from keepsail.store.changes import index_state, load_index
 
 
 def _fmt_tokens(n: int | None) -> str:

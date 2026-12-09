@@ -18,14 +18,14 @@ from keepsail.core import events as events_module
 from keepsail.core.emit_validation import (
     _change_event_types,
     _current_state,
-    ledger_snapshot,
 )
 from keepsail.core.events import effective_event_lines
-from keepsail.core.paths import change_events_path
 from keepsail.core.reducer import derive_state, derive_state_from_lines
 from keepsail.core.review_verdict import read_change_events
-from keepsail.core.writer import EventWriter
-from tests.change_logs import all_bytes
+from keepsail.store import changes
+from keepsail.store._writer import ChangeWriter
+from tests.change_logs import all_bytes, as_log
+from tests.change_logs import log as change_log
 from tests.integration.lifecycle.policy_repo import (
     OWNER_PROCESS,
     PolicyRepo,
@@ -34,7 +34,7 @@ from tests.integration.lifecycle.policy_repo import (
 
 MODULES = ["keepsail.core.reducer", "keepsail.core.emit_validation",
            "keepsail.core.review_verdict", "keepsail.core.knowledge", "keepsail.cli.change",
-           "keepsail.core.writer", "keepsail.core.transition_guard", "keepsail.core.events"]
+           "keepsail.store._writer", "keepsail.core.transition_guard", "keepsail.core.events"]
 # Module-level mutable containers before C5 (captured from the pre-change tree).
 BASELINE_GLOBALS = {"keepsail.core.emit_validation": {"_HARD_PREREQ_EVENTS"},
                     "keepsail.core.review_verdict": {"_DISPOSITIONS", "_SEVERITIES",
@@ -71,7 +71,7 @@ def delivered(tmp_path_factory):
     repo.record("delivered", ["feature.txt"])
     repo.ok("done", "delivered")
     repo.approve("second", OWNER_PROCESS, policy)
-    assert b"completion-transaction/v1" in change_events_path(repo.root, "delivered").read_bytes()
+    assert b"completion-transaction/v1" in change_log(repo.root, "delivered").read_bytes()
     return repo
 
 
@@ -86,7 +86,7 @@ def test_one_strict_write_expands_each_snapshot_at_most_once(delivered, expansio
                                                              monkeypatch):
     """Count inside each real strict write made by CLI commands (validation included)."""
     per_write = []
-    original = EventWriter.emit_many
+    original = ChangeWriter.emit_many
 
     def measured(self, events, *args, **kwargs):
         before = collections.Counter(expansions)
@@ -96,7 +96,7 @@ def test_one_strict_write_expands_each_snapshot_at_most_once(delivered, expansio
             per_write.append((tuple(event.type for event in events),
                               collections.Counter(expansions) - before))
 
-    monkeypatch.setattr(EventWriter, "emit_many", measured)
+    monkeypatch.setattr(ChangeWriter, "emit_many", measured)
     (delivered.root / "second.txt").write_bytes(b"second\n")
     delivered.commit("second change")
     delivered.record("second", ["second.txt"])
@@ -126,19 +126,22 @@ def test_passing_lines_or_not_gives_identical_states_and_events(delivered, tmp_p
     from keepsail.cli.change import _tail_events_for_change
 
     for path in _ledgers(delivered, tmp_path):
-        _, lines = ledger_snapshot(path)
-        assert derive_state(path) == derive_state_from_lines(list(lines), _effective=True)
+        log = as_log(path)
+        lines = log.effective_lines
+        assert derive_state(log) == derive_state_from_lines(list(lines), _effective=True)
         for change in ("delivered", "second", "absent"):
-            assert read_change_events(path, change) == read_change_events(path, change,
-                                                                          lines=lines)
-            assert _current_state(path, change) == _current_state(path, change, lines=lines)
-            assert _change_event_types(path, change) == _change_event_types(
-                path, change, lines=lines)
-            assert _tail_events_for_change(path, change, 5) == _tail_events_for_change(
-                path, change, 5, lines=lines)
-    missing = tmp_path / "missing/.harness/events.jsonl"
-    assert ledger_snapshot(missing) == (b"", ())
-    assert _current_state(missing, "x") is None and _change_event_types(missing, "x") == set()
+            events = read_change_events(log, change)
+            assert events == read_change_events(log, change, lines=lines)
+            # A fresh value over the same bytes derives the same facts.
+            fresh = as_log(path).effective_lines
+            assert _current_state(lines, change) == _current_state(fresh, change)
+            assert _change_event_types(lines, change) == _change_event_types(fresh, change)
+            assert _change_event_types(lines, change) == {e.type for e in events}
+            assert _tail_events_for_change(log, change, 5) == events[-5:]
+    missing = as_log(tmp_path / "missing/.harness/events.jsonl")
+    assert (missing.content, missing.effective_lines) == (b"", ())
+    assert (_current_state(missing.effective_lines, "x") is None
+            and _change_event_types(missing.effective_lines, "x") == set())
 
 
 def test_expansion_errors_are_unchanged(delivered, tmp_path):
@@ -147,8 +150,9 @@ def test_expansion_errors_are_unchanged(delivered, tmp_path):
     broken.parent.mkdir(parents=True)
     broken.write_bytes(data + b'{"schema_version": "completion-transaction/v1", "x": 1}\n')
     errors = []
-    for call in (lambda: derive_state(broken), lambda: ledger_snapshot(broken),
-                 lambda: read_change_events(broken, "second"),
+    for call in (lambda: derive_state(as_log(broken)),
+                 lambda: as_log(broken).effective_lines,
+                 lambda: read_change_events(as_log(broken), "second"),
                  lambda: list(effective_event_lines(
                      broken.read_bytes().decode().splitlines(keepends=True)))):
         with pytest.raises(Exception) as caught:
@@ -161,19 +165,21 @@ def test_ledger_prefix_hash_revision_and_snapshot_isolation(delivered, tmp_path)
     from keepsail.core.knowledge import load_ledger, policy_configuration, read_inputs
 
     root = delivered.root
-    path = change_events_path(root, "second")
+    path = change_log(root, "second")
     policy, _ = policy_configuration(root)
-    content, lines = ledger_snapshot(path)
-    direct = read_inputs(root, "second")
-    held = read_inputs(root, "second", snapshot=(content, lines))
-    assert load_ledger(path, policy) == (direct.ledger, direct.revision)
+    held_log = changes.read(root, "second")
+    direct = read_inputs(changes.read(root, "second"))
+    held = read_inputs(held_log)
+    assert load_ledger(held_log, policy) == (direct.ledger, direct.revision)
     assert (held.ledger, held.revision) == (direct.ledger, direct.revision)
     assert held.states == direct.states and held.effective_lines == direct.effective_lines
+    assert list(held.effective_lines) == list(held_log.effective_lines)
     # Appending after the read does not leak into the held snapshot.
     original = path.read_bytes()
     try:
         path.write_bytes(original + original.splitlines(keepends=True)[-1])
-        again = read_inputs(root, "second", snapshot=(content, lines))
+        assert changes.read(root, "second").content != held_log.content  # the append landed
+        again = read_inputs(held_log)
         assert again.revision == held.revision and again.states == held.states
     finally:
         path.write_bytes(original)

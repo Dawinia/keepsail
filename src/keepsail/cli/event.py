@@ -20,14 +20,13 @@ import click
 
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
-from keepsail.core.events import Event, EventSchemaError, effective_event_lines, parse_event_line
+from keepsail.core.events import Event, EventSchemaError, parse_event_line
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    change_events_path,
-    change_log_paths,
     find_harness_root,
 )
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK
+from keepsail.store import changes
 
 
 @click.group("event")
@@ -66,14 +65,11 @@ def event_log(
         sys.exit(EXIT_NO_CONFIG)
     per_log: list[list[Event]] = []
     # One Change: its own log. No slug: every Change log (an explicit inspection).
-    files = [change_events_path(root, slug)] if slug else change_log_paths(root)
-    for f in files:
+    logs = [changes.read(root, slug)] if slug else changes.read_all(root)
+    for log in logs:
         events: list[Event] = []
         per_log.append(events)
-        if not f.exists():
-            continue
-        lines = f.read_bytes().decode("utf-8").splitlines(keepends=True)
-        for line in effective_event_lines(lines):
+        for line in log.effective_lines:
             if not line.strip():
                 continue
             try:

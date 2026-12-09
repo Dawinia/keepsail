@@ -9,9 +9,9 @@ import pytest
 
 from keepsail.core.reducer import derive_state
 from keepsail.core.state import ChangeState
-from keepsail.core.state_yaml import read_state_yaml, write_state_yaml
-from keepsail.core.writer import EventWriter
-from tests.unit.core.test_writer import _make_event
+from keepsail.store import changes
+from keepsail.store._index import read_state_yaml, write_state_yaml
+from tests.unit.store.test_writer import _make_event
 
 
 def test_write_then_read_round_trip(tmp_path: Path) -> None:
@@ -44,12 +44,10 @@ def test_write_is_atomic(tmp_path: Path) -> None:
 
 def test_reducer_round_trip_via_state_yaml(tmp_path: Path) -> None:
     """Invariant 2 (§3.8.5): derive_state(events) round-trips losslessly through state.yaml."""
-    events_file = tmp_path / "events.jsonl"
-    w = EventWriter(events_file)
     for t in ["intent_declared", "plan_ready", "plan_approved", "implementation_started"]:
-        w.emit(_make_event("c1", t))
+        changes.emit(tmp_path, _make_event("c1", t))
 
-    derived = derive_state(events_file)
+    derived = derive_state(changes.read(tmp_path, "c1"))
     state_file = tmp_path / "state.yaml"
     write_state_yaml(state_file, derived, last_reduced_event_id=derived["c1"].last_event_id)
     reloaded = read_state_yaml(state_file)

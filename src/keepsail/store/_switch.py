@@ -1,5 +1,8 @@
 """The one-time switch from the single `.harness/events.jsonl` to per-Change logs.
 
+Private to `keepsail.store` (the Change records' owner); public through
+`keepsail.store.changes`.
+
 Plan docs/plans/2026-12-06-delivery-cost-from-axioms.md C1.4 (owner decision
 2026-12-06/07): history is not migrated. The former single log is read exactly
 once, here, to decide whether the switch can happen:
@@ -23,7 +26,8 @@ from pathlib import Path
 from typing import Any
 
 from keepsail.core.clock import utc_now_iso
-from keepsail.core.file_lock import exclusive_file_lock
+from keepsail.store import _layout
+from keepsail.store._lock import exclusive_file_lock
 
 SWITCH_VERSION = "per-change-log-switch/v1"
 
@@ -41,17 +45,23 @@ class LogSwitchError(RuntimeError):
         return f"{self.message}. {self.hint}"
 
 
-def switch_record_path(root: Path) -> Path:
-    return root / ".harness" / "changes" / ".switch.json"
+def switch_recorded(root: Path) -> bool:
+    """Whether this workspace has switched to per-Change logs."""
+    return _layout.switch_record(root).is_file()
 
 
-def _legacy(root: Path) -> Path:
-    return root / ".harness" / "events.jsonl"
+def read_switch_record(root: Path) -> dict[str, Any] | None:
+    """The switch record, or None before the switch."""
+    path = _layout.switch_record(root)
+    if not path.is_file():
+        return None
+    record: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return record
 
 
 def open_legacy_changes(root: Path) -> tuple[str | None, list[str]]:
     """(sha256 of the former log or None, unfinished Changes in it)."""
-    legacy = _legacy(root)
+    legacy = _layout.legacy_log(root)
     if not os.path.lexists(legacy):
         return None, []
     if legacy.is_symlink() or not legacy.is_file():
@@ -73,8 +83,8 @@ def open_legacy_changes(root: Path) -> tuple[str | None, list[str]]:
     # The former log is folded by the previous release's reader (frozen copy):
     # it legitimately holds attestation/v2 lines and recovery envelopes that the
     # current per-Change reader refuses.
-    from keepsail.core._legacy_log import legacy_states
     from keepsail.core.state import TERMINAL_STATES
+    from keepsail.store._legacy_log import legacy_states
 
     try:
         states = legacy_states(content.decode("utf-8"))
@@ -86,13 +96,9 @@ def open_legacy_changes(root: Path) -> tuple[str | None, list[str]]:
                           if cs.current_state not in TERMINAL_STATES)
 
 
-def _switch_lock(root: Path) -> Path:
-    return root / ".harness" / "changes" / ".switch.lock"
-
-
 def _write_record(root: Path, record: dict[str, Any]) -> None:
     """Publish the record atomically; called only while holding the switch lock."""
-    path = switch_record_path(root)
+    path = _layout.switch_record(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".switch.", suffix=".tmp", dir=path.parent)
     try:
@@ -114,20 +120,25 @@ def _drop_unlogged_index_entries(root: Path) -> None:
     drops) again. Lock order is switch -> state; no state-lock holder waits for
     the switch lock (post_emit decides the switch before taking the state lock).
     """
-    from keepsail.core.paths import changes_dir, lock_path, state_path
+    from keepsail.store._index import read_entries, write_entries
 
-    path = state_path(root)
+    path = _layout.state_index(root)
     if not path.exists():
         return
-    from keepsail.core.post_emit import _read_entries, _write_entries
-
-    with exclusive_file_lock(lock_path(root, "state")):
+    with exclusive_file_lock(_layout.state_lock(root)):
         if not path.exists():
             return
-        entries = _read_entries(path)
+        entries = read_entries(path)
         kept = {cid: record for cid, record in entries.items()
-                if isinstance(cid, str) and (changes_dir(root) / cid / "events.jsonl").is_file()}
-        _write_entries(path, kept)
+                if isinstance(cid, str) and _has_log(root, cid)}
+        write_entries(path, kept)
+
+
+def _has_log(root: Path, change_id: str) -> bool:
+    try:
+        return _layout.change_log(root, change_id).is_file()
+    except ValueError:
+        return False
 
 
 def ensure_switched(root: Path) -> None:
@@ -136,10 +147,10 @@ def ensure_switched(root: Path) -> None:
     The decision is serialized by a lock under .harness/changes/ and the record
     is re-checked once the lock is held, so concurrent first runs decide once.
     """
-    if switch_record_path(root).is_file():
+    if switch_recorded(root):
         return
-    with exclusive_file_lock(_switch_lock(root)):
-        if switch_record_path(root).is_file():
+    with exclusive_file_lock(_layout.switch_lock(root)):
+        if switch_recorded(root):
             return
         _decide(root)
 
@@ -168,10 +179,9 @@ def switch_abandoning(root: Path, *, confirmed: list[str],
     between), nothing is recorded and LogSwitchError is raised. An empty
     `confirmed` list is accepted only when nothing is unfinished.
     """
-    with exclusive_file_lock(_switch_lock(root)):
-        if switch_record_path(root).is_file():
-            existing: dict[str, Any] = json.loads(
-                switch_record_path(root).read_text(encoding="utf-8"))
+    with exclusive_file_lock(_layout.switch_lock(root)):
+        existing = read_switch_record(root)
+        if existing is not None:
             return existing
         record = _decide_abandoning(root, sorted(confirmed), confirmation)
     return record

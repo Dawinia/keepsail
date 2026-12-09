@@ -18,6 +18,7 @@ from typing import Any
 
 import yaml
 
+from keepsail.core.paths import derived_docs_path
 from keepsail.core.shell_runner import run_command, scrubbed_environ
 from keepsail.exit_codes import (
     EXIT_EXTERNAL_TOOL,
@@ -47,7 +48,7 @@ class RegistryError:
 
 
 def derived_docs_file(workspace_root: Path) -> Path:
-    return workspace_root / ".harness" / "derived-docs.yaml"
+    return derived_docs_path(workspace_root)
 
 
 def _escapes_repo(workspace_root: Path, rel: str) -> bool:

@@ -30,10 +30,23 @@ from pathlib import Path
 from click.testing import CliRunner
 
 from keepsail.cli import main
-from keepsail.core.writer import EventWriter
+from keepsail.core.events import Actor, Event
+from keepsail.core.ulid import new_event_id
 from keepsail.exit_codes import EXIT_VALIDATION
+from keepsail.store import changes
 from tests.change_logs import emit, log
-from tests.unit.core.test_writer import _make_event
+
+
+def _make_event(change_id: str, event_type: str = "intent_declared") -> Event:
+    return Event(
+        event_id=new_event_id(),
+        type=event_type,
+        change_id=change_id,
+        timestamp="2026-05-27T10:00:00Z",
+        actor=Actor(type="adapter", identifier="test"),
+        framework="plain",
+        payload={"description": "x"},
+    )
 
 
 def test_state_rebuild_dry_run_outputs_yaml(tmp_path: Path) -> None:
@@ -108,7 +121,7 @@ def test_state_verify_detects_malformed_json(tmp_path: Path) -> None:
     # walking and the violation is recorded for line 1 specifically.
     bad_line = '{"event_id": "01H0000000000000000000BAD", "type":'
     good_event = _make_event("c1")
-    EventWriter(events_file).emit(good_event)
+    changes.emit(tmp_path, good_event)
     # Prepend the bad line so it occupies line 1.
     original = events_file.read_text()
     events_file.write_text(bad_line + "\n" + original)
@@ -135,7 +148,7 @@ def test_state_verify_detects_illegal_transition(tmp_path: Path) -> None:
     events_file = log(tmp_path, "c1")
     # First event: legal intent_declared via the writer (also pins the
     # writer-side append-order semantics for the test).
-    EventWriter(events_file).emit(_make_event("c1", "intent_declared"))
+    changes.emit(tmp_path, _make_event("c1", "intent_declared"))
     # Second event: raw-write `merged` for the same change — illegal from
     # INTENT_DECLARED per `compute_target_state`. Use a known event_id so
     # the assertion can pin "the violation names this specific event".

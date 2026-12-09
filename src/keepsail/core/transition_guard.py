@@ -8,7 +8,6 @@ and additionally needs its plan declaration and the owner's matching recorded
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +18,7 @@ from keepsail.core.approval import (
     validate_approval,
     validate_code_subject,
 )
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.risk_boundary import (
     ACCEPTANCE_EVENT,
@@ -76,8 +76,7 @@ def delivery_boundary(root: Path, *, base: str, head: str) -> RiskBoundary:
 
 
 def validate_delivery_obligations(
-    root: Path, events_file: Path, state: Any, subject: object, *,
-    lines: Sequence[str] | None = None,
+    root: Path, log: ChangeLog, state: Any, subject: object,
 ) -> dict[str, Any]:
     """Recompute trusted and candidate obligations before accepting completion."""
     if state is None or not isinstance(state.effective_approval, dict):
@@ -103,12 +102,11 @@ def validate_delivery_obligations(
                        "code_review_required": required, "code_review_reason": reason})
     if not boundary.changed:
         return result
-    latest = require_owner_acceptance(boundary, state, events_file, lines=lines)
+    latest = require_owner_acceptance(boundary, state, log)
     return {**result, "mode": "accepted", "acceptance_event_id": latest.event_id}
 
 
-def require_owner_acceptance(boundary: RiskBoundary, state: Any, events_file: Path, *,
-                             lines: Sequence[str] | None = None) -> Any:
+def require_owner_acceptance(boundary: RiskBoundary, state: Any, log: ChangeLog) -> Any:
     """A changed boundary needs the plan's declaration and the owner's matching record.
 
     Returns the latest `policy_change_accepted` event, which must match the
@@ -116,7 +114,7 @@ def require_owner_acceptance(boundary: RiskBoundary, state: Any, events_file: Pa
     """
     approval = validate_approval(state.effective_approval, change_id=state.change_id)
     require_risk_boundary_declaration(approval["subject"], change_id=state.change_id)
-    accepted = [event for event in read_change_events(events_file, state.change_id, lines=lines)
+    accepted = [event for event in read_change_events(log, state.change_id)
                 if event.type == ACCEPTANCE_EVENT]
     if not accepted:
         raise ApprovalError(

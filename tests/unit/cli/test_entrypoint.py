@@ -37,8 +37,8 @@ COMMAND_MODULES = {f"keepsail.cli.{name.replace('-', '_')}" for name in COMMAND_
 
 FORBIDDEN_INIT_IMPORTS = {
     "fcntl",
-    "keepsail.core.writer",
-    "keepsail.core.post_emit",
+    "keepsail.store._writer",
+    "keepsail.store._index",
     "keepsail.daemon.server",
     "keepsail.daemon.supervisor",
 }
@@ -104,8 +104,8 @@ import sys
 import click
 
 blocked = {
-    "keepsail.core.writer",
-    "keepsail.core.post_emit",
+    "keepsail.store._writer",
+    "keepsail.store._index",
 }
 
 class Blocker(importlib.abc.MetaPathFinder):

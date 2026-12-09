@@ -6,6 +6,8 @@ import os
 import re
 import shlex
 import tempfile
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -19,8 +21,7 @@ from keepsail.core.approval import (
     resolve_contract_base,
     validate_approval,
 )
-from keepsail.core.events import EventSchemaError, effective_event_lines, parse_event_line
-from keepsail.core.file_lock import exclusive_file_lock
+from keepsail.core.events import EventSchemaError, parse_event_line
 from keepsail.core.knowledge import (
     CODEX_RETURN_TRANSPORT as CODEX_RETURN_TRANSPORT,
 )
@@ -37,13 +38,14 @@ from keepsail.core.knowledge import (
 from keepsail.core.paths import (
     HarnessNotInitialized,
     canonical_relpath,
-    change_events_path,
     find_harness_root,
 )
 from keepsail.core.scope_match import resolve_commit
 from keepsail.core.slug import validate_slug
 from keepsail.core.state import ChangeState
 from keepsail.core.ulid import new_event_id
+from keepsail.store import _layout, changes
+from keepsail.store._lock import exclusive_file_lock
 
 SCHEMA = "agent-context/v2"
 AUTHORITY_SCHEMA = "context-authority/v4"
@@ -119,10 +121,14 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def context_path(root: Path, *parts: str) -> Path:
-    """Only the existing operation-log area; refuse links/reparse-point escapes."""
-    path = root.resolve()
-    for part in (".harness", "operation-logs", "context", *parts):
+def _context_path(root: Path, *parts: str) -> Path:
+    """Only the existing operation-log area; refuse links/reparse-point escapes.
+
+    Private to this owner module: other code reads records with `read_record`,
+    tests existence with `record_exists` and serializes with `session_lock`."""
+    base = root.resolve()
+    path = base
+    for part in (*_layout.context_root(base).relative_to(base).parts, *parts):
         if part in {".", ".."} or "/" in part or "\\" in part:
             raise KnowledgeError("invalid context path")
         path = path / part
@@ -136,9 +142,9 @@ def context_path(root: Path, *parts: str) -> Path:
 def save_context_record(root: Path, parts: tuple[str, ...], value: dict[str, Any], *,
                         pointer: bool = False) -> None:
     """Receipts are immutable. Only reconstructible current pointers are replaced."""
-    path = context_path(root, *parts)
+    path = _context_path(root, *parts)
     path.parent.mkdir(parents=True, exist_ok=True)
-    context_path(root, *parts)
+    _context_path(root, *parts)
     body = canonical_json(value).encode("utf-8")
     if not pointer:
         try:
@@ -152,23 +158,40 @@ def save_context_record(root: Path, parts: tuple[str, ...], value: dict[str, Any
     try:
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(body)
-        context_path(root, *parts)
+        _context_path(root, *parts)
         os.replace(name, path)
     finally:
         if os.path.exists(name):
             os.unlink(name)
 
 
+def read_record(root: Path, *parts: str) -> dict[str, Any]:
+    """One context record (JSON object) by its identifying parts."""
+    record: dict[str, Any] = load_json_record(_context_path(root, *parts))
+    return record
+
+
+def record_exists(root: Path, *parts: str) -> bool:
+    return _context_path(root, *parts).exists()
+
+
+@contextmanager
+def session_lock(root: Path, session: str) -> Iterator[None]:
+    """The per-session lock that serializes a session's pointer and receipts."""
+    with exclusive_file_lock(_context_path(root, "sessions", digest_record(session) + ".lock")):
+        yield
+
+
 def read_entry(root: Path, entry_id: str) -> dict[str, Any]:
     if not _ID.fullmatch(entry_id):
         raise KnowledgeError("invalid entry identity", code="entry_unbound")
-    entry = load_json_record(context_path(root, entry_id, "entry.json"))
+    entry = load_json_record(_context_path(root, entry_id, "entry.json"))
     if entry.get("root") != root.resolve().as_posix() or entry.get("entry_id") != entry_id:
         raise KnowledgeError("entry belongs to another workspace", code="entry_unbound")
     session = entry.get("session_id")
     if not isinstance(session, str) or not _ID.fullmatch(session):
         raise KnowledgeError("invalid session identity", code="entry_unbound")
-    pointer = load_json_record(context_path(root, "sessions", digest_record(session) + ".json"))
+    pointer = load_json_record(_context_path(root, "sessions", digest_record(session) + ".json"))
     if pointer != {"entry_id": entry_id}:
         raise KnowledgeError("entry was replaced by a new session epoch", code="context_stale")
     return entry
@@ -210,10 +233,10 @@ def capture_codex_startup(root: Path, payload: dict[str, Any], cli: str) -> dict
                "callback": {k: payload[k] for k in (
                    "hook_event_name", "session_id", "source", "cwd", "model",
                ) if k in payload}}
-    with exclusive_file_lock(context_path(root, "sessions", digest_record(session) + ".lock")):
+    with exclusive_file_lock(_context_path(root, "sessions", digest_record(session) + ".lock")):
         continuing = None
-        pointer_path = context_path(root, "sessions", digest_record(session) + ".json")
-        turn_path = context_path(root, "sessions", digest_record(session) + "-turn.json")
+        pointer_path = _context_path(root, "sessions", digest_record(session) + ".json")
+        turn_path = _context_path(root, "sessions", digest_record(session) + "-turn.json")
         if source == "compact" and pointer_path.exists() and turn_path.exists():
             prior_pointer = load_json_record(pointer_path)
             prior_turn = load_json_record(turn_path)
@@ -241,15 +264,16 @@ def capture_codex_startup(root: Path, payload: dict[str, Any], cli: str) -> dict
 def bind_startup(root: Path, change: str, startup_id: str) -> dict[str, Any]:
     if not _ID.fullmatch(startup_id):
         raise KnowledgeError("invalid startup identity", code="entry_unbound")
-    startup = load_json_record(context_path(root, "startups", startup_id + ".json"))
+    startup = load_json_record(_context_path(root, "startups", startup_id + ".json"))
     if (startup.get("root") != root.resolve().as_posix()
             or startup.get("startup_id") != startup_id or startup.get("harness") != "codex"):
         raise KnowledgeError("startup workspace mismatch", code="entry_unbound")
     if startup.get("return_transport") != CODEX_RETURN_TRANSPORT:
         raise KnowledgeError("Codex transport changed; resume for a fresh real SessionStart")
     session = startup["session_id"]
-    with exclusive_file_lock(context_path(root, "sessions", digest_record(session) + ".lock")):
-        pointer = load_json_record(context_path(root, "sessions", digest_record(session) + ".json"))
+    with exclusive_file_lock(_context_path(root, "sessions", digest_record(session) + ".lock")):
+        pointer = load_json_record(
+            _context_path(root, "sessions", digest_record(session) + ".json"))
         if pointer == {"entry_id": startup_id}:
             entry = read_entry(root, startup_id)
             if entry["change_id"] != change:
@@ -265,7 +289,7 @@ def bind_startup(root: Path, change: str, startup_id: str) -> dict[str, Any]:
 def session_entry(root: Path, session: str) -> dict[str, Any]:
     if not isinstance(session, str) or not _ID.fullmatch(session):
         raise KnowledgeError("missing session identity", code="entry_unbound")
-    value = load_json_record(context_path(root, "sessions", digest_record(session) + ".json"))
+    value = load_json_record(_context_path(root, "sessions", digest_record(session) + ".json"))
     return read_entry(root, value["entry_id"])
 
 
@@ -335,7 +359,7 @@ def codex_root_turn(root: Path, startup_id: str, payload: dict[str, Any], *,
             or not isinstance(session, str) or not _ID.fullmatch(session)):
         raise KnowledgeError("Codex root turn unavailable")
     key = digest_record([session, turn, startup_id])
-    record = load_json_record(context_path(root, "turns", key + ".json"))
+    record = load_json_record(_context_path(root, "turns", key + ".json"))
     if any(record.get(k) != v for k, v in {
         "session_id": session, "turn_id": turn, "startup_id": startup_id,
     }.items()):
@@ -345,7 +369,7 @@ def codex_root_turn(root: Path, startup_id: str, payload: dict[str, Any], *,
             or callback.get("session_id") != session or callback.get("turn_id") != turn
             or not callback_matches_workspace(root, callback.get("cwd"))):
         raise KnowledgeError("Codex root prompt provenance unavailable")
-    if current and load_json_record(context_path(root, "sessions",
+    if current and load_json_record(_context_path(root, "sessions",
                                                 digest_record(session) + "-turn.json")) != record:
         raise KnowledgeError("Codex callback is not the current observed root turn")
 
@@ -427,14 +451,14 @@ def make_manifest(projection: dict[str, Any], entry: dict[str, Any],
 
 
 def read_manifest(root: Path, entry: dict[str, Any]) -> dict[str, Any]:
-    selected = load_json_record(context_path(root, entry["entry_id"], "current.json"))
+    selected = load_json_record(_context_path(root, entry["entry_id"], "current.json"))
     return _manifest_at(root, entry, selected["manifest_id"])
 
 
 def _manifest_at(root: Path, entry: dict[str, Any], mid: str) -> dict[str, Any]:
     if not isinstance(mid, str) or not re.fullmatch(r"[0-9a-f]{64}", mid):
         raise KnowledgeError("invalid manifest identity")
-    manifest = load_json_record(context_path(root, entry["entry_id"], mid + ".json"))
+    manifest = load_json_record(_context_path(root, entry["entry_id"], mid + ".json"))
     if (manifest.get("entry_id") != entry["entry_id"]
             or manifest.get("session_id") != entry["session_id"]
             or manifest.get("change_id") != entry["change_id"]
@@ -473,15 +497,15 @@ def _project_statements(root: Path, change: str,
     # ponytail: scan this Change's retained entry declarations; index only if measured costly.
     for entry_id in sorted(entry_ids):
         try:
-            directory = context_path(root, entry_id, "statements")
+            directory = _context_path(root, entry_id, "statements")
             if not directory.exists():
                 continue
-            entry = load_json_record(context_path(root, entry_id, "entry.json"))
+            entry = load_json_record(_context_path(root, entry_id, "entry.json"))
             if (entry.get("entry_id") != entry_id or entry.get("change_id") != change
                     or entry.get("root") != root.resolve().as_posix()):
                 raise KnowledgeError("historical entry identity mismatch")
             for path in sorted(directory.glob("*.json")):
-                statement = load_json_record(context_path(root, entry_id, "statements", path.name))
+                statement = load_json_record(_context_path(root, entry_id, "statements", path.name))
                 manifest = _manifest_at(root, entry, statement["manifest_id"])
                 if (statement.get("schema_version") != "entry-statement/v1"
                         or statement.get("entry_id") != entry_id
@@ -576,14 +600,14 @@ def cleanup_context_returns(root: Path, entry: dict[str, Any], manifest: dict[st
         raise KnowledgeError("unknown temporary return lifecycle")
     for name in ("receipts-v2", "rejected-v2"):
         parts = (entry["entry_id"], name, manifest["manifest_id"])
-        directory = context_path(root, *parts)
+        directory = _context_path(root, *parts)
         if not directory.exists():
             continue
         for path in directory.glob("*.json"):
             if re.fullmatch(r"[0-9a-f]{64}\.json", path.name):
                 if name == "rejected-v2":
                     try:
-                        failure = load_json_record(context_path(root, *parts, path.name)).get(
+                        failure = load_json_record(_context_path(root, *parts, path.name)).get(
                             "error_code", "context_return_rejected")
                     except ValueError:
                         failure = "corrupt_temporary_return"
@@ -595,7 +619,7 @@ def cleanup_context_returns(root: Path, entry: dict[str, Any], manifest: dict[st
                         "entry_id": entry["entry_id"], "manifest_id": manifest["manifest_id"],
                         "failure_type": failure, "category": "not-acquisition",
                     })
-                context_path(root, *parts, path.name).unlink(missing_ok=True)
+                _context_path(root, *parts, path.name).unlink(missing_ok=True)
         try:
             directory.rmdir()
         except FileNotFoundError:
@@ -610,13 +634,13 @@ def cleanup_context_returns(root: Path, entry: dict[str, Any], manifest: dict[st
 
 def invalidate_temporary_returns(root: Path, session: str, *, reason: str = "invalidated",
                                  harness: str | None = None) -> None:
-    pointer = context_path(root, "sessions", digest_record(session) + ".json")
+    pointer = _context_path(root, "sessions", digest_record(session) + ".json")
     if not pointer.exists() or "entry_id" not in load_json_record(pointer):
         return
     entry = session_entry(root, session)
     if harness is not None and entry.get("harness", "claude-code") != harness:
         return
-    if context_path(root, entry["entry_id"], "current.json").exists():
+    if _context_path(root, entry["entry_id"], "current.json").exists():
         cleanup_context_returns(root, entry, read_manifest(root, entry), reason=reason)
 
 
@@ -631,13 +655,13 @@ def invalidate_for_new_epoch(root: Path, session: str) -> str | None:
 
 def retire_context_returns(root: Path, harness: str) -> None:
     """An explicit native opt-out clears only owned v2 temporary returns for that harness."""
-    directory = context_path(root)
+    directory = _context_path(root)
     if not directory.exists():
         return
     for candidate in directory.iterdir():
         if not _ID.fullmatch(candidate.name):
             continue
-        entry_path = context_path(root, candidate.name, "entry.json")
+        entry_path = _context_path(root, candidate.name, "entry.json")
         if not entry_path.is_file():
             continue
         entry = load_json_record(entry_path)
@@ -646,10 +670,10 @@ def retire_context_returns(root: Path, harness: str) -> None:
             raise KnowledgeError("temporary context entry identity mismatch")
         if entry.get("harness", "claude-code") != harness:
             continue
-        for path in context_path(root, candidate.name).glob("*.json"):
+        for path in _context_path(root, candidate.name).glob("*.json"):
             if not re.fullmatch(r"[0-9a-f]{64}\.json", path.name):
                 continue
-            raw = load_json_record(context_path(root, candidate.name, path.name))
+            raw = load_json_record(_context_path(root, candidate.name, path.name))
             if raw.get("observation_schema") == CONTEXT_OBSERVATION_SCHEMA:
                 cleanup_context_returns(root, entry, _manifest_at(root, entry, path.stem),
                                         reason="opt-out")
@@ -680,10 +704,10 @@ def compact_context_observation(ledger: dict[str, Any], entry: dict[str, Any],
 def observed_pages(root: Path, entry: dict[str, Any],
                    manifest: dict[str, Any]) -> list[dict[str, Any]]:
     parts = receipt_parts(entry, manifest)
-    directory = context_path(root, *parts)
+    directory = _context_path(root, *parts)
     receipts = []
     for path in sorted(directory.glob("*.json")) if directory.exists() else []:
-        receipt = load_json_record(context_path(root, *parts, path.name))
+        receipt = load_json_record(_context_path(root, *parts, path.name))
         validate_return(root, entry, manifest, receipt)
         receipts.append(receipt)
     return receipts
@@ -705,7 +729,7 @@ def entry_readiness(root: Path, change: str, session: str,
             raise KnowledgeError("Codex return transport changed; fresh real startup required")
         if entry["change_id"] != change:
             raise KnowledgeError("session is bound to another Change", code="entry_unbound")
-        replay = inputs or read_inputs(root, change)
+        replay = inputs or changes.knowledge_inputs(root, change)
         current = project_context(root, change, inputs=replay)
         manifest = read_manifest(root, entry)
         if manifest["authority_digest"] != current["authority_digest"]:
@@ -783,19 +807,11 @@ def context_gate_inputs(root: Path, change: str, session: str,
     """The same current-state/readiness seam for the selected hook and gate CLI."""
     try:
         validate_slug(change)
-        from keepsail.core.paths import change_events_path
-
-        log = change_events_path(root, change)
-        for _attempt in range(2):
-            before = sha256(log.read_bytes()).hexdigest() if log.exists() else None
-            replay = read_inputs(root, change, events_file=log)
-            state = replay.states.get(change)
-            value = entry_readiness(root, change, session, action_path, inputs=replay)
-            after = sha256(log.read_bytes()).hexdigest() if log.exists() else None
-            if before == after:
-                break
-        else:
-            raise KnowledgeError("knowledge changed during action; retry with current facts")
+        # One read: the state and the readiness are both derived from this one log
+        # value, so they cannot disagree about the Change (no re-read to compare).
+        replay = read_inputs(changes.read(root, change))
+        state = replay.states.get(change)
+        value = entry_readiness(root, change, session, action_path, inputs=replay)
         reasons = list(value["blocking_reasons"])
         if not action_path:
             reasons.append("selected edit path unavailable")
@@ -855,18 +871,14 @@ def codex_patch_paths(root: Path, patch: Any) -> list[str]:
     return paths
 
 
-def _approval_lineage(root: Path, change: str, approval: dict[str, Any] | None, *,
-                      lines: list[str] | None = None,
-                      effective: bool = False,
-                      ) -> list[dict[str, Any]]:
+def _approval_lineage(change: str, approval: dict[str, Any] | None,
+                      effective_lines: Sequence[str]) -> list[dict[str, Any]]:
+    """The prior approvals an approval continues, from the Change's expanded lines."""
     prior_id = (approval or {}).get("subject", {}).get("prior_approval")
     if not prior_id:
         return []
     approvals = {}
-    source = lines if lines is not None else change_events_path(root, change).read_bytes().decode(
-        "utf-8"
-    ).splitlines(keepends=True)
-    for line in source if effective else effective_event_lines(source):
+    for line in effective_lines:
         try:
             event = parse_event_line(line)
         except EventSchemaError:
@@ -892,7 +904,7 @@ def project_context(root: Path, change: str, *,
     """Read current authority and historical grounds, without creating supply."""
     validate_slug(change)
     root = root.resolve()
-    replay = inputs or read_inputs(root, change)
+    replay = inputs or changes.knowledge_inputs(root, change)
     state = replay.states.get(change)
     if state is None:
         raise KnowledgeError("unknown Change", code="entry_unbound")
@@ -933,8 +945,7 @@ def project_context(root: Path, change: str, *,
         }
     authority = {
         "identity": identity, "authorization": approval,
-        "authorization_lineage": _approval_lineage(
-            root, change, approval, lines=replay.effective_lines, effective=True),
+        "authorization_lineage": _approval_lineage(change, approval, replay.effective_lines),
         "policy_digest": policy["policy_digest"] if policy else None,
         "pending_revision": state.pending_revision,
         "conventions": conventions, "knowledge": current, "problems": problems,

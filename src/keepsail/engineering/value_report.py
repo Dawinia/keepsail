@@ -20,11 +20,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.events import Event, effective_event_lines
-from keepsail.core.gate_blocks import GateBlockRecord, read_blocks
+from keepsail.core.change_log import ChangeLog
+from keepsail.core.events import Event
 from keepsail.core.parse_ts import parse_ts
-from keepsail.core.paths import gate_blocks_path
 from keepsail.core.report_facts import read_log_events, summary_events
+from keepsail.store.gate_blocks import GateBlockRecord, read_blocks
 
 # A bare `YYYY-MM-DD` upper bound means "through the end of that day" — parse_ts
 # gives midnight, which would silently drop the rest of the day (CODX-008).
@@ -154,19 +154,17 @@ class ReopenRecord:
     actor: str
 
 
-def _read_all_events(events_files: Path | Sequence[Path]) -> list[Event]:
+def _read_all_events(logs: ChangeLog | Sequence[ChangeLog]) -> list[Event]:
     """Parse every event tolerantly (skip malformed), one Change log after another,
     each in append order — order within a Change is load-bearing for
     bypass-disclosure causality; no fact relates events of different Changes."""
-    files = [events_files] if isinstance(events_files, Path) else list(events_files)
+    values = [logs] if isinstance(logs, ChangeLog) else list(logs)
     lines: list[str] = []
-    for events_file in files:
-        if events_file.exists():
-            # Expanded per log: an event id is unique within one Change's log
-            # only (plan C1.3), so completion transactions of different logs
-            # must not be checked against each other.
-            lines.extend(effective_event_lines(
-                events_file.read_bytes().decode("utf-8").splitlines(keepends=True)))
+    for log in values:
+        # Expanded per log: an event id is unique within one Change's log
+        # only (plan C1.3), so completion transactions of different logs
+        # must not be checked against each other.
+        lines.extend(log.effective_lines)
     return read_log_events(lines)
 
 
@@ -568,14 +566,14 @@ def _armed_decisions(workspace_root: Path) -> int:
 
 
 def build_value_report(
-    events_file: Path | Sequence[Path],
+    logs: ChangeLog | Sequence[ChangeLog],
     *,
     since: str | None,
     until: str | None,
     workspace_root: Path,
 ) -> ValueReport:
-    """The report over event log files (read in full)."""
-    return _build(_read_all_events(events_file), [], since=since, until=until,
+    """The report over Change log values (read in full)."""
+    return _build(_read_all_events(logs), [], since=since, until=until,
                   workspace_root=workspace_root)
 
 
@@ -614,7 +612,7 @@ def _build(
     windowed = [e for e in all_events if _in_window(e, lo, hi)]
     touched = {e.change_id for e in windowed} | {
         change_id for change_id, ts in other_timestamps if _ts_in_window(ts, lo, hi)}
-    block_records = read_blocks(gate_blocks_path(workspace_root))
+    block_records = read_blocks(workspace_root)
     findings_resolved, findings_wontfix, findings_open_undisposed = _finding_counts(
         windowed, all_events
     )

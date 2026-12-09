@@ -57,12 +57,13 @@ if TYPE_CHECKING:
     from keepsail.core.state import ChangeState
     from keepsail.gates import GateResult
 
-from keepsail.core.active_change import read_active_change_id
 from keepsail.core.paths import (
     HarnessNotInitialized,
     canonical_relpath,
     find_harness_root,
+    gate_disabled_path,
 )
+from keepsail.store.state_index import read_active_change_id
 
 _HALT_HINT = (
     "Stop and tell the human — run `keepsail status` for the next valid step. "
@@ -219,21 +220,21 @@ def decide_codex_edit(root: Path, session: str, turn: str, tool: str,
                       tool_input: dict[str, Any], change: str | None = None
                       ) -> tuple[GateResult, ChangeState | None]:
     """Use each selected tool's actual paths with the same context and lifecycle gate."""
-    from keepsail.core.context import (
+    from keepsail.core.plan_paths import patterns_for_state
+    from keepsail.gates import GateDecision, GateResult, ProposedAction
+    from keepsail.gates.decisions import PLAN_PATH_ALLOW_STATES
+    from keepsail.gates.pre_tool_use import PreToolUseGate
+    from keepsail.store.context import (
         codex_patch_paths,
         codex_root_turn,
         context_gate_inputs,
         session_entry,
     )
-    from keepsail.core.plan_paths import patterns_for_state
-    from keepsail.gates import GateDecision, GateResult, ProposedAction
-    from keepsail.gates.decisions import PLAN_PATH_ALLOW_STATES
-    from keepsail.gates.pre_tool_use import PreToolUseGate
 
     try:
         if tool not in {"apply_patch", "Edit", "Write"}:
             raise ValueError("selected edit tool unavailable")
-        if (root / ".harness/gate-disabled").exists():
+        if gate_disabled_path(root).exists():
             _record_bypass(root, tool=tool, file=None)
             return GateResult(decision=GateDecision.ALLOW, reason="gate disabled (disclosed)"), None
         entry = session_entry(root, session)
@@ -285,7 +286,7 @@ def _run_stop(adapter: AgentAdapter) -> None:
         root = find_harness_root(Path.cwd())
     except HarnessNotInitialized:
         sys.exit(0)
-    if (root / ".harness" / "gate-disabled").exists():
+    if gate_disabled_path(root).exists():
         sys.exit(0)  # kill switch → allow
     try:
         # Inside the try so a buggy adapter guard fails open (allow), not break the agent.
@@ -319,7 +320,7 @@ def _decide(
     except HarnessNotInitialized:
         return "allow", "no .harness in workspace", None
 
-    if (root / ".harness" / "gate-disabled").exists():
+    if gate_disabled_path(root).exists():
         _record_bypass(root, tool=tool, file=file)
         return "allow", "gate disabled (.harness/gate-disabled present)", None
 
@@ -329,18 +330,18 @@ def _decide(
     # `keepsail-hook` cold-start light when `_decide` is never reached
     # (empty argv / unknown --agent return before this point).
     from keepsail.core.plan_paths import patterns_for_state
-    from keepsail.core.state_snapshot import load_state_snapshot
     from keepsail.gates import GateDecision, ProposedAction
     from keepsail.gates.decisions import PLAN_PATH_ALLOW_STATES
     from keepsail.gates.pre_tool_use import PreToolUseGate
+    from keepsail.store.state_index import load_state_snapshot
 
     override = os.environ.get("KEEPSAIL_CHANGE_ID")
     entry_context = None
     if context_session is None:
         snapshot = load_state_snapshot(root, change_id_override=override)
     else:
-        from keepsail.core.context import context_gate_inputs
-        from keepsail.core.state_snapshot import StateSnapshot
+        from keepsail.store.context import context_gate_inputs
+        from keepsail.store.state_index import StateSnapshot
 
         state, entry_context = context_gate_inputs(
             root, context_change or "", context_session, canonical_relpath(root, file),
@@ -382,7 +383,7 @@ def _record_block(
     try:
         if not change_id:
             return
-        from keepsail.core.gate_blocks import record_block
+        from keepsail.store.gate_blocks import record_block
 
         record_block(
             root, change_id=change_id, state=state, tool=tool, file=file, reason=reason
@@ -400,9 +401,8 @@ def _record_bypass(root: Path, *, tool: str, file: str | None) -> None:
 
         from keepsail.core.clock import utc_now_iso
         from keepsail.core.events import Actor, Event
-        from keepsail.core.paths import change_events_path
         from keepsail.core.ulid import new_event_id
-        from keepsail.core.writer import EventWriter
+        from keepsail.store import changes
 
         change_id = os.environ.get("KEEPSAIL_CHANGE_ID") or _read_active_change_id(root)
         if not change_id:
@@ -416,17 +416,17 @@ def _record_bypass(root: Path, *, tool: str, file: str | None) -> None:
             framework="plain",
             payload={"tool": tool, "file": file or ""},
         )
-        EventWriter(change_events_path(root, ev.change_id)).emit(ev, skip_validation=True)
+        changes.emit(root, ev, skip_validation=True)
     except Exception:
         pass
 
 
 def _read_active_change_id(root: Path) -> str | None:
-    """Thin delegating alias for `core.active_change.read_active_change_id`.
+    """Thin delegating alias for `store.state_index.read_active_change_id`.
 
     Kept as a live callable (the hook's state-resolution is exercised through
     this name by `tests/integration/daemon/test_hook_entry.py`). The shared
-    logic now lives in `core.active_change` so the `gate check` CLI resolves
+    logic lives in `store.state_index` so the `gate check` CLI resolves
     the same active change.
     """
     return read_active_change_id(root)

@@ -25,13 +25,13 @@ from keepsail.core.approval import (
 )
 from keepsail.core.attestation_v4 import parse_v4_line
 from keepsail.core.clock import utc_now_iso
-from keepsail.core.events import Actor, Event
-from keepsail.core.paths import change_events_path
-from keepsail.core.post_emit import refresh_state_after_emit
+from keepsail.core.emit_validation import EmitPreconditionError
+from keepsail.core.events import Actor, Event, serialize_event
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EmitPreconditionError, EventWriter
 from keepsail.sensors import Activity, WorkspaceContext
+from keepsail.store import changes
 from tests.change_logs import derive_all
+from tests.change_logs import log as change_log
 
 try:
     import tomllib
@@ -144,13 +144,13 @@ def test_added_fixture_completes_real_verification_under_same_approval(
     def cli(*args: str):
         return runner.invoke(main, ["--workspace", str(root), *args])
 
-    EventWriter(change_events_path(root, "c")).emit(_event("c", "intent_declared"))
+    changes.emit(root, _event("c", "intent_declared"))
     ready = cli("plan", "ready", "c", "--plan", "plan.md", "--scope", "[plan.md]",
                 "--commitment", "goal=Read and verify the answer fixture")
     assert ready.exit_code == 0, ready.output
     if historical_round:
         # Retained old protocol activity must not select the current contract.
-        EventWriter(change_events_path(root, "c")).emit(_event("c", "review_round_started", {
+        changes.emit(root, _event("c", "review_round_started", {
             "reviewer": "plan-reviewer", "epoch_id": "old-epoch", "round_id": "old-round",
             "contract_digest": "old-contract", "target_head": "old-head",
             "profile_digest": "old-profiles", "runs": [],
@@ -204,12 +204,12 @@ def test_added_fixture_completes_real_verification_under_same_approval(
                               evidence_id="code-rejected", decision="reject")
         result = cli("review", "import", "c", "--evidence", str(rejection))
         assert result.exit_code == 0, result.output
-        prefix = change_events_path(root, "c").read_bytes()
+        prefix = change_log(root, "c").read_bytes()
         original_approval = state.effective_approval
         # The rejected candidate cannot be frozen again unchanged.
         unchanged = cli("done", "c")
         assert unchanged.exit_code != 0 and "was rejected" in unchanged.output, unchanged.output
-        assert change_events_path(root, "c").read_bytes() == prefix
+        assert change_log(root, "c").read_bytes() == prefix
         # New committed implementation B; A stays frozen until done freezes B.
         check = root / "check.py"
         check.write_text(check.read_text() + "# corrected implementation B\n")
@@ -242,16 +242,16 @@ def test_added_fixture_completes_real_verification_under_same_approval(
         assert marker.read_text() == "executed"  # the failure was not hidden by the pass
         stale = _evidence(root, kind="code", subject_id=old_subject["subject_id"],
                           evidence_id="stale-approval")
-        before = change_events_path(root, "c").read_bytes()
+        before = change_log(root, "c").read_bytes()
         assert cli("review", "import", "c", "--evidence", str(stale)).exit_code != 0
-        assert change_events_path(root, "c").read_bytes() == before
+        assert change_log(root, "c").read_bytes() == before
         assert before.startswith(prefix)
     code = _evidence(root, kind="code", subject_id=state.current_code_subject["subject_id"],
                      evidence_id="code-1")
     assert cli("review", "import", "c", "--evidence", str(code)).exit_code == 0
     assert derive_all(root)["c"].current_state == "READY_TO_MERGE"
     types = [json.loads(line)["type"]
-             for line in change_events_path(root, "c").read_text().splitlines()]
+             for line in change_log(root, "c").read_text().splitlines()]
     assert types.count("plan_approved") == types.count("plan_ready") == 1
     assert "plan_revision_submitted" not in types
     assert "verification_failed" in types and "verification_passed" in types
@@ -347,10 +347,10 @@ def test_external_failure_and_empty_output_emit_no_core_review_events(tmp_path: 
     def cli(*args: str):
         return runner.invoke(main, ["--workspace", str(tmp_path), *args])
 
-    EventWriter(change_events_path(tmp_path, "c")).emit(_event("c", "intent_declared"))
+    changes.emit(tmp_path, _event("c", "intent_declared"))
     assert cli("plan", "ready", "c", "--plan", "plan.md",
                "--commitment", "goal=ship").exit_code == 0
-    before = change_events_path(tmp_path, "c").read_bytes()
+    before = change_log(tmp_path, "c").read_bytes()
     # Real failing external process, not a core run or synthetic core failure event.
     failure = subprocess.run([sys.executable, "-c", "raise SystemExit(23)"], check=False)
     assert failure.returncode == 23
@@ -358,11 +358,11 @@ def test_external_failure_and_empty_output_emit_no_core_review_events(tmp_path: 
         evidence = tmp_path / "failed.json"
         evidence.write_text(contents)
         assert cli("review", "import", "c", "--evidence", str(evidence)).exit_code != 0
-        assert change_events_path(tmp_path, "c").read_bytes() == before
+        assert change_log(tmp_path, "c").read_bytes() == before
     for command in ("prepare", "begin", "authorize", "skip", "approve"):
         result = cli("review", command, "c")
         assert result.exit_code != 0 and "removed" in result.output
-        assert change_events_path(tmp_path, "c").read_bytes() == before
+        assert change_log(tmp_path, "c").read_bytes() == before
     state = derive_all(tmp_path)["c"]
     assert state.current_state == "AWAITING_PLAN_REVIEW"
     assert state.effective_approval is None
@@ -386,8 +386,7 @@ def test_external_plan_and_code_evidence_drive_only_matching_subjects(tmp_path: 
     base = _git(root, "rev-parse", "HEAD")
     subprocess.run(["git", "switch", "-qc", "candidate"], cwd=root, check=True)
 
-    writer = EventWriter(change_events_path(root, "c"))
-    writer.emit(_event("c", "intent_declared"))
+    changes.emit(root, _event("c", "intent_declared"))
     ready = CliRunner().invoke(
         main,
         [
@@ -425,7 +424,7 @@ def test_external_plan_and_code_evidence_drive_only_matching_subjects(tmp_path: 
         "decision": "reject",
     }
     with pytest.raises(EmitPreconditionError, match="supersede"):
-        writer.emit(
+        changes.emit(root, 
             _event(
                 "c",
                 "review_evidence_imported",
@@ -439,7 +438,7 @@ def test_external_plan_and_code_evidence_drive_only_matching_subjects(tmp_path: 
 
     # A new-contract raw milestone cannot be smuggled through the writer.
     with pytest.raises(EmitPreconditionError):
-        writer.emit(_event("c", "implementation_started"), skip_validation=True)
+        changes.emit(root, _event("c", "implementation_started"), skip_validation=True)
     started = CliRunner().invoke(main, ["--workspace", str(root), "implementation", "start", "c"])
     assert started.exit_code == 0, started.output
 
@@ -451,16 +450,17 @@ def test_external_plan_and_code_evidence_drive_only_matching_subjects(tmp_path: 
         change_id="c",
         approval_id=derive_all(root)["c"].effective_approval["approval_id"],
         base=base,
+        knowledge_inputs=changes.knowledge_inputs(root, "c"),
     )
     # Subject-bound verification records are retired (plan C2): the live writer
     # refuses them; check conclusions are recorded by verify / checks import.
     with pytest.raises(EmitPreconditionError, match="retired"):
-        writer.emit(_event("c", "verification_passed", {"verification": {
+        changes.emit(root, _event("c", "verification_passed", {"verification": {
             "subject_id": code_subject["subject_id"], "code_subject": code_subject,
             "outcome": "passed", "snapshot_unchanged": True}}))
     with pytest.raises(EmitPreconditionError, match="implementation assessment"):
-        writer.emit(_event("c", "implementation_complete", {"code_subject": code_subject}))
-    writer.emit(
+        changes.emit(root, _event("c", "implementation_complete", {"code_subject": code_subject}))
+    changes.emit(root, 
         _event(
             "c",
             "implementation_recorded",
@@ -481,9 +481,9 @@ def test_external_plan_and_code_evidence_drive_only_matching_subjects(tmp_path: 
     git_head = _git(root, "rev-parse", "HEAD")
     subprocess.run(["git", "update-ref", "refs/heads/main", git_head], cwd=root, check=True)
     with pytest.raises(EmitPreconditionError, match="current complete Git diff"):
-        writer.emit(_event("c", "implementation_complete", {"code_subject": code_subject}))
+        changes.emit(root, _event("c", "implementation_complete", {"code_subject": code_subject}))
     subprocess.run(["git", "update-ref", "refs/heads/main", base], cwd=root, check=True)
-    writer.emit(_event("c", "implementation_complete", {"code_subject": code_subject}))
+    changes.emit(root, _event("c", "implementation_complete", {"code_subject": code_subject}))
     code_evidence = _evidence(
         root, kind="code", subject_id=code_subject["subject_id"], evidence_id="code-1"
     )
@@ -494,7 +494,7 @@ def test_external_plan_and_code_evidence_drive_only_matching_subjects(tmp_path: 
     assert imported_code.exit_code == 0, imported_code.output
     assert derive_all(root)["c"].current_state == "READY_TO_MERGE"
 
-    refresh_state_after_emit(root)
+    changes.refresh(root)
     assert derive_all(root)["c"].evidence_references
 
 
@@ -509,8 +509,7 @@ def test_plan_redeclare_withdraws_previous_authority(tmp_path: Path) -> None:
     subprocess.run(["git", "add", "-A"], cwd=root, check=True)
     subprocess.run(["git", "commit", "-qm", "base"], cwd=root, check=True)
 
-    writer = EventWriter(change_events_path(root, "c"))
-    writer.emit(_event("c", "intent_declared"))
+    changes.emit(root, _event("c", "intent_declared"))
     ready = CliRunner().invoke(
         main,
         [
@@ -596,8 +595,7 @@ adapter_provided: []
     subprocess.run(["git", "add", "src/a.py"], cwd=root, check=True)
     subprocess.run(["git", "commit", "-qm", "implementation"], cwd=root, check=True)
 
-    writer = EventWriter(change_events_path(root, "c"))
-    writer.emit(_event("c", "intent_declared"))
+    changes.emit(root, _event("c", "intent_declared"))
     ready = CliRunner().invoke(
         main,
         [
@@ -649,9 +647,8 @@ def test_active_recognition_does_not_accept_legacy_authority(tmp_path: Path) -> 
     root = tmp_path
     (root / ".harness").mkdir()
     _recognition(root)
-    writer = EventWriter(change_events_path(root, "c"))
     for event_type in ("intent_declared", "plan_ready", "plan_approved"):
-        writer.emit(_event("c", event_type), skip_validation=True, historical_replay=True)
+        changes.emit(root, _event("c", event_type), skip_validation=True, historical_replay=True)
     blocked = CliRunner().invoke(
         main, ["--workspace", str(root), "implementation", "start", "c"]
     )
@@ -778,10 +775,10 @@ def test_a17_candidate_import_path_cannot_replace_trusted_verifier(tmp_path: Pat
     later_change = tmp_path / "later-change"
     (later_change / ".harness").mkdir(parents=True)
     _recognition(later_change)
-    later_writer = EventWriter(change_events_path(later_change, "later-change"))
     for event_type in ("intent_declared", "plan_ready", "plan_approved"):
-        later_writer.emit(
-            _event("later-change", event_type), skip_validation=True, historical_replay=True
+        changes.emit(
+            later_change, _event("later-change", event_type),
+            skip_validation=True, historical_replay=True,
         )
     new_cli_script = (
         "import sys; sys.path.insert(0, sys.argv[1]); "
@@ -829,7 +826,6 @@ def test_a17_candidate_import_path_cannot_replace_trusted_verifier(tmp_path: Pat
     )
     (subsequent_checkout / "app.py").write_text("value = 2\n", encoding="utf-8")
     legacy_attestation = subsequent_checkout / ".harness" / "attestations" / "legacy.jsonl"
-    legacy_writer = EventWriter(legacy_attestation)
     for event_type, payload in (
         ("intent_declared", {}),
         ("plan_ready", {"scope": {"files": ["app.py"]}}),
@@ -839,11 +835,10 @@ def test_a17_candidate_import_path_cannot_replace_trusted_verifier(tmp_path: Pat
         ("implementation_complete", {}),
         ("code_review_passed", {}),
     ):
-        legacy_writer.emit(
-            _event("legacy", event_type, payload),
-            skip_validation=True,
-            historical_replay=True,
-        )
+        # A legacy attestation is a raw historical log: append it as an old writer did.
+        with legacy_attestation.open("a", encoding="utf-8", newline="") as handle:
+            line = serialize_event(_event("legacy", event_type, payload))
+            handle.write(line if line.endswith("\n") else line + "\n")
     subprocess.run(["git", "add", "-A"], cwd=subsequent_checkout, check=True)
     subprocess.run(
         ["git", "commit", "-qm", "legacy candidate"], cwd=subsequent_checkout, check=True

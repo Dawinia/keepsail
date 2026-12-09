@@ -16,8 +16,6 @@ from typing import ClassVar
 import pytest
 
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import change_events_path
-from keepsail.core.writer import EventWriter
 from keepsail.sensors import (
     Activity,
     ActivityType,
@@ -27,6 +25,7 @@ from keepsail.sensors import (
     WorkspaceContext,
 )
 from keepsail.sensors.dispatcher import SensorDispatcher
+from keepsail.store import _layout, changes
 
 # --- helpers ---------------------------------------------------------------
 
@@ -48,14 +47,13 @@ def _mk_event(etype: str = "plan_ready", change_id: str = "c1") -> Event:
     )
 
 
-def _setup_harness(tmp_path: Path) -> tuple[EventWriter, WorkspaceContext, Path]:
-    """Create `.harness/` so refresh_state_after_emit can write state.yaml."""
+def _setup_harness(tmp_path: Path) -> tuple[WorkspaceContext, Path]:
+    """Create `.harness/` so the store's refresh can write state.yaml."""
     harness = tmp_path / ".harness"
     harness.mkdir()
-    events_file = change_events_path(tmp_path, "c1")
-    writer = EventWriter(events_file)
+    events_file = _layout.change_log(tmp_path, "c1")
     ctx = WorkspaceContext(workspace_root=tmp_path)
-    return writer, ctx, events_file
+    return ctx, events_file
 
 
 # --- sensor fixtures -------------------------------------------------------
@@ -205,15 +203,13 @@ class _ParallelTwoB(Sensor):
 
 
 def test_dispatcher_runs_matching(tmp_path: Path) -> None:
-    writer = EventWriter(tmp_path / "events.jsonl")
     d = SensorDispatcher(
         [_Slow()],
-        writer=writer,
         context=WorkspaceContext(workspace_root=tmp_path),
     )
     results = d.on_event_emit(_mk_event())
     # _Slow returns pass with no emit_events → events.jsonl stays empty.
-    assert _read_events(tmp_path / "events.jsonl") == []
+    assert _read_events(_layout.change_log(tmp_path, "c1")) == []
     # A completed sensor's SensorResult is returned to the caller.
     assert len(results) == 1
     assert results[0].status == "pass"
@@ -221,14 +217,12 @@ def test_dispatcher_runs_matching(tmp_path: Path) -> None:
 
 
 def test_dispatcher_emits_sensor_crashed(tmp_path: Path) -> None:
-    writer = EventWriter(tmp_path / "events.jsonl")
     d = SensorDispatcher(
         [_Boom()],
-        writer=writer,
         context=WorkspaceContext(workspace_root=tmp_path),
     )
     results = d.on_event_emit(_mk_event())
-    lines = _read_events(tmp_path / "events.jsonl")
+    lines = _read_events(_layout.change_log(tmp_path, "c1"))
     assert any('"type":"sensor_crashed"' in line for line in lines)
     # actor.type=sensor + identifier carries name@version
     assert any('"identifier":"boom@0.1.0"' in line for line in lines)
@@ -237,15 +231,13 @@ def test_dispatcher_emits_sensor_crashed(tmp_path: Path) -> None:
 
 
 def test_dispatcher_emits_sensor_timeout_exceeded(tmp_path: Path) -> None:
-    writer = EventWriter(tmp_path / "events.jsonl")
     d = SensorDispatcher(
         [_Sleeper()],
-        writer=writer,
         context=WorkspaceContext(workspace_root=tmp_path),
         timeout_s=0.1,
     )
     results = d.on_event_emit(_mk_event())
-    lines = _read_events(tmp_path / "events.jsonl")
+    lines = _read_events(_layout.change_log(tmp_path, "c1"))
     assert any('"type":"sensor_timeout_exceeded"' in line for line in lines)
     assert any('"identifier":"sleeper@0.1.0"' in line for line in lines)
     # A timed-out sensor contributes NO SensorResult to the returned list.
@@ -262,10 +254,8 @@ def test_dispatcher_runs_sensors_in_parallel(tmp_path: Path) -> None:
     sleep parallel run was observed at ~0.24s on a loaded macOS CI box).
     """
     _PARALLEL_STARTS.clear()
-    writer = EventWriter(tmp_path / "events.jsonl")
     d = SensorDispatcher(
         [_ParallelTwoA(), _ParallelTwoB()],
-        writer=writer,
         context=WorkspaceContext(workspace_root=tmp_path),
     )
     results = d.on_event_emit(_mk_event())
@@ -284,9 +274,10 @@ def test_dispatcher_runs_sensors_in_parallel(tmp_path: Path) -> None:
 
 
 def test_dispatcher_emits_extension_events_from_sensor_result(tmp_path: Path) -> None:
-    writer, ctx, events_file = _setup_harness(tmp_path)
+    ctx, events_file = _setup_harness(tmp_path)
     # Seed: intent_declared + plan_ready so plan_approved is legal next.
-    EventWriter(events_file).emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id="ev_seed1",
             type="intent_declared",
@@ -296,7 +287,8 @@ def test_dispatcher_emits_extension_events_from_sensor_result(tmp_path: Path) ->
             framework="plain",
         )
     )
-    EventWriter(events_file).emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id="ev_seed2",
             type="plan_ready",
@@ -307,7 +299,7 @@ def test_dispatcher_emits_extension_events_from_sensor_result(tmp_path: Path) ->
         )
     )
 
-    d = SensorDispatcher([_Emits()], writer=writer, context=ctx)
+    d = SensorDispatcher([_Emits()], context=ctx)
     results = d.on_event_emit(_mk_event(etype="plan_ready", change_id="c1"))
 
     # The emitting sensor's SensorResult is returned (with its emit_events).
@@ -325,26 +317,22 @@ def test_dispatcher_emits_extension_events_from_sensor_result(tmp_path: Path) ->
 
 
 def test_dispatcher_skips_non_matching_sensors(tmp_path: Path) -> None:
-    writer = EventWriter(tmp_path / "events.jsonl")
     sensor = _NonMatcher()
     d = SensorDispatcher(
         [sensor],
-        writer=writer,
         context=WorkspaceContext(workspace_root=tmp_path),
     )
     results = d.on_event_emit(_mk_event(etype="plan_ready"))  # sensor triggers on "foo"
     assert sensor.called == 0
-    assert _read_events(tmp_path / "events.jsonl") == []
+    assert _read_events(_layout.change_log(tmp_path, "c1")) == []
     # No matching sensors → empty result list.
     assert results == []
 
 
 def test_dispatcher_handles_activity_trigger(tmp_path: Path) -> None:
-    writer = EventWriter(tmp_path / "events.jsonl")
     sensor = _ActivityEcho()
     d = SensorDispatcher(
         [sensor],
-        writer=writer,
         context=WorkspaceContext(workspace_root=tmp_path),
     )
     results = d.on_activity(Activity(type="commit", change_id="c1"))
@@ -357,10 +345,11 @@ def test_dispatcher_handles_activity_trigger(tmp_path: Path) -> None:
 def test_dispatcher_handles_emit_precondition_error_gracefully(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    writer, ctx, events_file = _setup_harness(tmp_path)
+    ctx, events_file = _setup_harness(tmp_path)
     # Seed intent_declared + plan_ready so AWAITING_PLAN_REVIEW is current;
     # _BadEmit will then try to emit merged → illegal.
-    EventWriter(events_file).emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id="ev_seed1",
             type="intent_declared",
@@ -370,7 +359,8 @@ def test_dispatcher_handles_emit_precondition_error_gracefully(
             framework="plain",
         )
     )
-    EventWriter(events_file).emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id="ev_seed2",
             type="plan_ready",
@@ -381,7 +371,7 @@ def test_dispatcher_handles_emit_precondition_error_gracefully(
         )
     )
 
-    d = SensorDispatcher([_BadEmit()], writer=writer, context=ctx)
+    d = SensorDispatcher([_BadEmit()], context=ctx)
     import logging as _logging
 
     with caplog.at_level(_logging.WARNING):
@@ -399,22 +389,21 @@ def test_dispatcher_handles_emit_precondition_error_gracefully(
 
 
 def test_dispatcher_with_empty_sensors_list(tmp_path: Path) -> None:
-    writer = EventWriter(tmp_path / "events.jsonl")
     d = SensorDispatcher(
         [],
-        writer=writer,
         context=WorkspaceContext(workspace_root=tmp_path),
     )
     # No-op for both event and activity triggers; both return empty lists.
     assert d.on_event_emit(_mk_event()) == []
     assert d.on_activity(Activity(type="commit", change_id="c1")) == []
-    assert _read_events(tmp_path / "events.jsonl") == []
+    assert _read_events(_layout.change_log(tmp_path, "c1")) == []
 
 
 def test_dispatcher_refreshes_state_after_emit(tmp_path: Path) -> None:
     """A successful sensor emit must trigger state.yaml refresh (B-3 wiring)."""
-    writer, ctx, events_file = _setup_harness(tmp_path)
-    EventWriter(events_file).emit(
+    ctx, _events_file = _setup_harness(tmp_path)
+    changes.emit(
+        tmp_path,
         Event(
             event_id="ev_seed1",
             type="intent_declared",
@@ -422,9 +411,10 @@ def test_dispatcher_refreshes_state_after_emit(tmp_path: Path) -> None:
             timestamp="2026-05-27T10:00:00Z",
             actor=Actor(type="human", identifier="me"),
             framework="plain",
-        )
+        ),
     )
-    EventWriter(events_file).emit(
+    changes.emit(
+        tmp_path,
         Event(
             event_id="ev_seed2",
             type="plan_ready",
@@ -432,16 +422,16 @@ def test_dispatcher_refreshes_state_after_emit(tmp_path: Path) -> None:
             timestamp="2026-05-27T10:01:00Z",
             actor=Actor(type="human", identifier="me"),
             framework="plain",
-        )
+        ),
     )
 
-    d = SensorDispatcher([_Emits()], writer=writer, context=ctx)
+    d = SensorDispatcher([_Emits()], context=ctx)
     d.on_event_emit(_mk_event(etype="plan_ready", change_id="c1"))
 
-    state_file = tmp_path / ".harness" / "state.yaml"
-    assert state_file.exists(), "refresh_state_after_emit was not called"
+    state_file = _layout.state_index(tmp_path)
+    assert state_file.exists(), "changes.refresh was not called"
     # After plan_approved, state must be PLAN_APPROVED.
-    from keepsail.core.state_yaml import read_state_yaml
+    from keepsail.store._index import read_state_yaml
 
     data = read_state_yaml(state_file)
     assert data["changes"]["c1"]["current_state"] == "PLAN_APPROVED"

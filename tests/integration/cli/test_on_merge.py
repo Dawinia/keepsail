@@ -37,15 +37,13 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import change_events_path, state_path
-from keepsail.core.post_emit import refresh_state_after_emit, summary_path
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import (
     EXIT_GENERIC,
     EXIT_NO_CONFIG,
     EXIT_OK,
 )
+from keepsail.store import _layout, changes
 from tests.change_logs import all_lines
 
 # --------------------------------------------------------------------------- #
@@ -77,7 +75,6 @@ def _drive_to_ready_to_merge(root: Path, change_id: str) -> None:
     ``verification_passed`` per ``_HARD_PREREQ_EVENTS``.)
     """
     (root / ".harness").mkdir(parents=True, exist_ok=True)
-    writer = EventWriter(change_events_path(root, change_id))
     sequence: list[tuple[str, dict[str, Any]]] = [
         ("intent_declared", {"description": "x"}),
         ("plan_ready", {}),
@@ -88,8 +85,8 @@ def _drive_to_ready_to_merge(root: Path, change_id: str) -> None:
         ("code_review_passed", {}),
     ]
     for evt_type, payload in sequence:
-        writer.emit(_evt(change_id, evt_type, payload))
-    refresh_state_after_emit(root)
+        changes.emit(root, _evt(change_id, evt_type, payload))
+    changes.refresh(root)
 
 
 def _read_events(root: Path) -> list[dict[str, Any]]:
@@ -281,9 +278,9 @@ def test_emits_merged_event_then_refreshes_state(tmp_path: Path) -> None:
 
     # The refresh reflects the merge: the Change's derived summary is ARCHIVED and
     # state.yaml (unfinished Changes only, plan C1.2) no longer carries it.
-    state_doc = yaml.safe_load(state_path(tmp_path).read_text())
+    state_doc = yaml.safe_load(_layout.state_index(tmp_path).read_text())
     assert CHANGE_ID not in state_doc.get("changes", {})
-    summary = json.loads(summary_path(tmp_path, CHANGE_ID).read_text(encoding="utf-8"))
+    summary = json.loads(_layout.change_summary(tmp_path, CHANGE_ID).read_text(encoding="utf-8"))
     assert summary["state"]["current_state"] == "ARCHIVED"
 
 

@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-from keepsail.core.paths import change_events_path
 from tests.unit.core.test_knowledge import git
 
 
@@ -161,14 +160,14 @@ def test_lifecycle_snapshot_round_trip_and_malformed_structures(knowledge_worksp
         inactive_knowledge_checkpoint,
         make_snapshot,
     )
-    from keepsail.core.context import _approval_lineage
-    from keepsail.core.knowledge import read_inputs
     from keepsail.core.reducer import derive_state_from_lines
+    from keepsail.store import changes
+    from keepsail.store.context import _approval_lineage
 
     w = knowledge_workspace
-    inputs = read_inputs(w.root, events_file=change_events_path(w.root, "change-a"))
+    inputs = changes.knowledge_inputs(w.root, "change-a")
     approval = inputs.states["change-a"].effective_approval
-    lineage = _approval_lineage(w.root, "change-a", approval, lines=inputs.effective_lines)
+    lineage = _approval_lineage("change-a", approval, inputs.effective_lines)
     original = make_snapshot("change-a", inputs, inactive_knowledge_checkpoint(), lineage)
     assert original["schema_version"] == "lifecycle-snapshot/v4"
     restored = derive_state_from_lines(expand_snapshot(original), _effective=True)["change-a"]
@@ -209,6 +208,7 @@ def test_retained_lineage_rejects_malformed_reviewed_json(tmp_path, declaration)
         make_plan_subject,
         validate_retained_lineage,
     )
+    from keepsail.store import changes
 
     if declaration.startswith("{") and declaration != "{":
         declaration = json.dumps({
@@ -222,7 +222,8 @@ def test_retained_lineage_rejects_malformed_reviewed_json(tmp_path, declaration)
         encoding="utf-8",
     )
     subject = make_plan_subject(tmp_path, change_id="fixture", artifacts=[("plan.md", "plan")],
-                                commitments=[], prior_approval="approval:previous")
+                                commitments=[], prior_approval="approval:previous",
+                                knowledge_inputs=changes.knowledge_inputs(tmp_path, "fixture"))
     approval = approval_record(subject=subject, evidence_id="fixture", evidence_digest="0" * 64)
     with pytest.raises(ApprovalError):
         validate_retained_lineage(approval, [{"schema_version": "approval-lineage-projection/v1",

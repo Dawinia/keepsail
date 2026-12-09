@@ -46,9 +46,7 @@ from click.testing import CliRunner
 from keepsail.cli import main
 from keepsail.cli.pr import pr_group
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import change_events_path, change_log_paths
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.engineering.gh import GhError
 from keepsail.engineering.pr_metadata import METADATA_BEGIN, METADATA_END
 from keepsail.exit_codes import (
@@ -57,6 +55,7 @@ from keepsail.exit_codes import (
     EXIT_NO_CONFIG,
     EXIT_OK,
 )
+from keepsail.store import changes
 from tests.change_logs import all_lines
 
 # Mock at the SENSOR import site (Phase 12 pattern): the dispatcher
@@ -95,8 +94,7 @@ def _seed_intent_declared(root: Path, change_id: str) -> None:
     at least one ``intent_declared`` on the change before ``pr_opened`` is legal.
     """
     (root / ".harness").mkdir(parents=True, exist_ok=True)
-    writer = EventWriter(change_events_path(root, change_id))
-    writer.emit(_evt(change_id, "intent_declared", {"description": "x"}))
+    changes.emit(root, _evt(change_id, "intent_declared", {"description": "x"}))
 
 
 def _read_events(root: Path) -> list[dict[str, Any]]:
@@ -490,5 +488,5 @@ def test_invalid_slug_exits_1_before_emit(tmp_path: Path) -> None:
     err = (r.stderr or "") + r.output
     assert "invalid change" in err
     assert "feature/foo" in err
-    # No event file should have been touched (gate fires before EventWriter).
-    assert all(not log.read_text().strip() for log in change_log_paths(tmp_path))
+    # No event file should have been touched (gate fires before the store append).
+    assert all(not log.content.strip() for log in changes.read_all(tmp_path))

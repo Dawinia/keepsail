@@ -1,5 +1,7 @@
-# src/keepsail/core/state_snapshot.py
-"""The single I/O seam for the in-process PreToolUse gate (design 2026-07-03).
+"""The state index, read: the single I/O seam for the in-process PreToolUse gate.
+
+Owned by `keepsail.store` (the index is written by `keepsail.store._index`);
+design 2026-07-03.
 
 `load_state_snapshot` performs ONE `state.yaml` parse and returns the active
 change's reconstructed `ChangeState`. It consolidates the three historical
@@ -22,6 +24,7 @@ from pathlib import Path
 
 from keepsail.core.active_change import pick_active_change
 from keepsail.core.state import ChangeState
+from keepsail.store import _layout
 
 
 @dataclass(frozen=True)
@@ -51,8 +54,8 @@ def _safe_load(text: str) -> object:
 def load_state_snapshot(
     root: Path, *, change_id_override: str | None = None
 ) -> StateSnapshot:
-    """Read `.harness/state.yaml` once and resolve the active change. NEVER raises."""
-    state_path = root / ".harness" / "state.yaml"
+    """Read the state index once and resolve the active change. NEVER raises."""
+    state_path = _layout.state_index(root)
     try:
         # errors="replace" so non-UTF-8 bytes NEVER raise UnicodeDecodeError (a
         # ValueError, NOT an OSError — it would escape a bare `except OSError` and
@@ -116,3 +119,38 @@ def load_state_snapshot(
         return StateSnapshot(change_id=cid, state=ChangeState(**record))
     except Exception:
         return StateSnapshot(change_id=cid, state=None)
+
+
+def read_active_change_id(root: Path) -> str | None:
+    """Resolve the active change_id from the state index's derived `changes` map — the
+    most recently active non-terminal change (via `pick_active_change`). Returns
+    None if the index is missing/unparseable or has no non-terminal change.
+    """
+    state_path = _layout.state_index(root)
+    if not state_path.exists():
+        return None
+    try:
+        import yaml
+
+        data = yaml.safe_load(state_path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        # Valid YAML but not a mapping (scalar / non-empty list): this path feeds
+        # the PreToolUse hook, where an AttributeError would exit 1 = a
+        # NON-blocking error to Claude Code (silent fail-open).
+        return None
+    changes = data.get("changes")
+    if not isinstance(changes, dict):
+        return None
+    candidates = (
+        (str(cid), r.get("current_state", ""), r.get("last_event_at", ""))
+        for cid, r in changes.items()
+        if isinstance(r, dict)
+    )
+    # Guard the pick too: an unhashable `current_state` (list/dict) would raise
+    # TypeError from pick_active_change's TERMINAL_STATES membership test.
+    try:
+        return pick_active_change(candidates)
+    except Exception:
+        return None

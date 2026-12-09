@@ -27,13 +27,13 @@ from keepsail.core.approval import (
     load_json_input,
     resolve_contract_base,
 )
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.events import (
     KNOWLEDGE_EVENT_TYPES,
     Event,
     _event_from_object,
     effective_event_lines,
 )
-from keepsail.core.paths import change_events_path, workspace_of_log
 from keepsail.core.reconcile import RECONCILE_KIND, validate_reconcile_note
 from keepsail.core.scope_match import GitScopeError, covered_by_scope, file_text_at_commit
 
@@ -599,21 +599,16 @@ def _validate_capture_note(record: dict[str, Any]) -> None:
                   "a close-out without candidates needs a none_reason (--none \"<why>\")")
 
 
-def _read_ledger_content(path: Path, policy: dict[str, Any] | None) -> bytes:
-    """One Change's log; a Change with no events yet has an empty trace."""
-    return path.read_bytes() if path.exists() else b""
-
-
-def load_ledger(path: Path, policy: dict[str, Any] | None, *,
-                _content: bytes | None = None) -> tuple[dict[str, Any], str]:
-    """Replay the knowledge trace in one Change's log.
+def load_ledger(log: ChangeLog, policy: dict[str, Any] | None) -> tuple[dict[str, Any], str]:
+    """Replay the knowledge trace in one Change's log (a Change with no events has
+    an empty trace).
 
     Historical knowledge event types (the former ledger-wide protocol) are kept
     in the log untouched and are not read. The revision is the digest of the
     knowledge operations in order: a concurrency token, not a proof.
     """
     ledger = _empty()
-    content = _content if _content is not None else _read_ledger_content(path, policy)
+    content = log.content
     for number, raw_line in enumerate(content.splitlines(keepends=True), 1):
         line = raw_line.decode("utf-8")
         if not line.strip() or not any(t in line for t in EVENT_TYPES):
@@ -833,39 +828,19 @@ class KnowledgeInputs:
     versions: dict[str, list[dict[str, Any]]] | None = None
 
 
-def read_inputs(root: Path, change: str | None = None, *, events_file: Path | None = None,
-                snapshot: tuple[bytes, Sequence[str]] | None = None) -> KnowledgeInputs:
-    """One Change's inputs: its log (or the given file) plus the trusted policy."""
-    if events_file is None:
-        if change is None:
-            raise ValueError("read_inputs needs a Change or an events file")
-        from keepsail.core.paths import change_events_path
-
-        events_file = change_events_path(root, change)
-    path = events_file
-    policy, candidate = policy_configuration(root)
-    if snapshot is not None:
-        held, effective = snapshot
-        ledger, revision = load_ledger(path, policy, _content=held)
-        return _inputs_from_content(policy, candidate, ledger, revision, held,
-                                    effective_lines=effective)
-    content = _read_ledger_content(path, policy)
-    ledger, revision = load_ledger(path, policy, _content=content)
-    text = content.decode("utf-8")
-    del content
-    lines = text.splitlines(keepends=True)
-    del text
-    return _inputs_from_lines(policy, candidate, ledger, revision, lines)
+def read_inputs(log: ChangeLog) -> KnowledgeInputs:
+    """One Change's inputs: its log value plus the trusted policy of its workspace."""
+    policy, candidate = policy_configuration(log.root)
+    ledger, revision = load_ledger(log, policy)
+    return _inputs_from_log(policy, candidate, ledger, revision, log)
 
 
-def _inputs_from_content(
+def _inputs_from_log(
     policy: dict[str, Any] | None, candidate: dict[str, Any] | None,
-    ledger: dict[str, Any], revision: str, content: bytes, *,
-    effective_lines: Sequence[str] | None = None,
+    ledger: dict[str, Any], revision: str, log: ChangeLog,
 ) -> KnowledgeInputs:
-    return _inputs_from_lines(policy, candidate, ledger, revision,
-                              content.decode("utf-8").splitlines(keepends=True),
-                              effective_lines=effective_lines)
+    return _inputs_from_lines(policy, candidate, ledger, revision, list(log.lines),
+                              effective_lines=log.effective_lines)
 
 
 def _inputs_from_lines(
@@ -890,10 +865,10 @@ def _versions(root: Path, inputs: KnowledgeInputs, change: str) -> list[dict[str
     return inputs.versions[change]
 
 
-def report(root: Path, change: str, *, events_file: Path | None = None,
+def report(root: Path, change: str, *, inputs: KnowledgeInputs,
            extra_paths: list[str] | None = None, scope: list[str] | None = None,
-           inputs: KnowledgeInputs | None = None) -> dict[str, Any]:
-    replay = inputs or read_inputs(root, change, events_file=events_file)
+           ) -> dict[str, Any]:
+    replay = inputs
     policy, candidate = replay.policy, replay.candidate
     if policy is None:
         view: dict[str, Any] = {"coverage": "not_recorded", "revision": replay.revision}
@@ -912,16 +887,15 @@ def report(root: Path, change: str, *, events_file: Path | None = None,
 
 
 def prepare(
-    root: Path, event_type: str, request: dict[str, Any], *, events_file: Path | None = None,
-    snapshot: tuple[bytes, Sequence[str]] | None = None,
+    root: Path, event_type: str, request: dict[str, Any], *, log: ChangeLog,
 ) -> tuple[dict[str, Any], bool]:
-    """The exact payload for a new knowledge operation, or the original one on replay."""
-    path = events_file or change_events_path(root, str(request.get("change_id")))
+    """The exact payload for a new knowledge operation, or the original one on replay.
+
+    `log` is the governing Change's log value the operation is prepared against."""
     policy = load_policy(root)
     _need(policy is not None, "no owner-activated knowledge policy")
     assert policy is not None
-    content = snapshot[0] if snapshot is not None else _read_ledger_content(path, policy)
-    ledger, revision = load_ledger(path, policy, _content=content)
+    ledger, revision = load_ledger(log, policy)
     normalized = {k: v for k, v in request.items() if k != "_input_digest"}
     op = _operation(normalized)
     prior = ledger["operations"].get(op)
@@ -942,8 +916,7 @@ def prepare(
     current_revision = change_revision(ledger, str(normalized.get("change_id")))
     if request.get("expected_revision") != current_revision:
         raise KnowledgeError("knowledge revision conflict", code="knowledge_conflict", exit_code=5)
-    inputs = _inputs_from_content(policy, None, ledger, revision, content,
-                                  effective_lines=snapshot[1] if snapshot else None)
+    inputs = _inputs_from_log(policy, None, ledger, revision, log)
     state = inputs.states.get(str(normalized.get("change_id")))
     _need(state is not None, "unknown governing Change")
     if event_type == SUPPLY_EVENT:
@@ -968,13 +941,14 @@ def prepare(
     return {"policy_digest": policy["policy_digest"], "request": request, "result": result}, False
 
 
-def validate_event(events_file: Path, event: Event, *,
-                   snapshot: tuple[bytes, Sequence[str]] | None = None,
+def validate_event(log: ChangeLog, event: Event, *,
                    inputs_factory: Callable[[], KnowledgeInputs] | None = None) -> None:
-    """Strict-writer check: knowledge operations and the delivery prerequisites."""
+    """Strict-writer check: knowledge operations and the delivery prerequisites.
+
+    `log` is the log value the event is validated against (the writer's in-lock read)."""
     from keepsail.core.events import HISTORICAL_KNOWLEDGE_EVENT_TYPES
 
-    root = workspace_of_log(events_file)
+    root = log.root
     if event.type in HISTORICAL_KNOWLEDGE_EVENT_TYPES:
         raise KnowledgeError(f"{event.type} belongs to the retired ledger-wide knowledge "
                              "protocol and is no longer written")
@@ -982,12 +956,10 @@ def validate_event(events_file: Path, event: Event, *,
         request = event.payload.get("request", {})
         _need(isinstance(request, dict) and event.change_id == request.get("change_id"),
               "knowledge governing Change mismatch")
-        payload, replay = prepare(root, event.type, request, events_file=events_file,
-                                  snapshot=snapshot)
+        payload, replay = prepare(root, event.type, request, log=log)
         _need(not replay and payload == event.payload, "duplicate or corrupted knowledge event")
     elif event.type in PREREQUISITES:
-        held = (inputs_factory() if inputs_factory is not None else
-                read_inputs(root, events_file=events_file, snapshot=snapshot))
+        held = inputs_factory() if inputs_factory is not None else read_inputs(log)
         scope = plan_ready_scope(event)
         view = report(root, event.change_id, inputs=held, scope=scope)
         if view["coverage"] == "not_recorded":
@@ -1200,9 +1172,9 @@ def plan_ready_scope(event: Event) -> list[str] | None:
     return [f for f in files if isinstance(f, str)] if isinstance(files, list) else []
 
 
-def check(root: Path, change: str, *, paths: list[str] | None = None,
-          inputs: KnowledgeInputs | None = None) -> dict[str, Any]:
-    replay = inputs or read_inputs(root, change)
+def check(root: Path, change: str, *, inputs: KnowledgeInputs,
+          paths: list[str] | None = None) -> dict[str, Any]:
+    replay = inputs
     view = report(root, change, inputs=replay)
     if view["coverage"] == "not_recorded":
         return view
@@ -1245,7 +1217,7 @@ EXPORT_KINDS = ("plan", "code")
 
 
 def export_for_review(root: Path, change: str, kind: str, *,
-                      inputs: KnowledgeInputs | None = None) -> dict[str, Any]:
+                      inputs: KnowledgeInputs) -> dict[str, Any]:
     """The applicable constraints bound to the subject now awaiting review.
 
     Only valid while that exact subject awaits its review conclusion: the basis embeds
@@ -1255,7 +1227,7 @@ def export_for_review(root: Path, change: str, kind: str, *,
     from keepsail.core.decisions import compute_body_hash
 
     _need(kind in EXPORT_KINDS, "export is for a plan or a code subject")
-    replay = inputs or read_inputs(root, change)
+    replay = inputs
     if replay.policy is None:
         raise KnowledgeError("no owner-activated knowledge policy: no delivery obligation, "
                              "nothing to export", exit_code=3)

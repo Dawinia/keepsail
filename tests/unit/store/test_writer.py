@@ -8,9 +8,11 @@ from pathlib import Path
 
 import pytest
 
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.events import Actor, Event, serialize_event
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EmitPreconditionError, EventWriter, _remove_staged
+from keepsail.store import _layout
+from keepsail.store._writer import ChangeWriter, EmitPreconditionError, _remove_staged
 
 
 def _make_event(change_id: str, event_type: str = "intent_declared") -> Event:
@@ -26,17 +28,18 @@ def _make_event(change_id: str, event_type: str = "intent_declared") -> Event:
 
 
 def test_writer_creates_parent_dir(tmp_path: Path):
-    events_file = tmp_path / ".harness" / "events.jsonl"
+    events_file = _layout.change_log(tmp_path, "c1")
     assert not events_file.parent.exists()
-    EventWriter(events_file)  # constructor should mkdir parents
+    ChangeWriter(tmp_path, "c1")  # constructor should mkdir parents
     assert events_file.parent.exists()
 
 
 def test_writer_appends_one_event(tmp_path: Path):
-    events_file = tmp_path / "events.jsonl"
-    w = EventWriter(events_file)
-    w.emit(_make_event("c1"))
+    w = ChangeWriter(tmp_path, "c1")
+    events_file = w.path
+    after = w.emit(_make_event("c1"))
     lines = events_file.read_text().splitlines()
+    assert after.content == events_file.read_bytes()  # returned value == the log after append
     assert len(lines) == 1
     parsed = json.loads(lines[0])
     assert parsed["change_id"] == "c1"
@@ -74,16 +77,16 @@ def test_journal_staging_retries_windows_sharing_lock(tmp_path, monkeypatch, rel
 
 @pytest.mark.parametrize("second_type", ["plan_ready", "implementation_started"])
 def test_writer_validates_batch_without_staging(tmp_path, monkeypatch, second_type):
-    events = tmp_path / ".harness/events.jsonl"
-    writer = EventWriter(events)
-    writer.emit(_make_event("existing"))
+    writer = ChangeWriter(tmp_path, "new")
+    events = writer.path
+    writer.emit(_make_event("new"))  # existing prefix: INTENT_DECLARED
     prefix = events.read_bytes()
     batch = [_make_event("new"), _make_event("new", second_type)]
 
     def unexpected_staging(*args, **kwargs):
         pytest.fail("ordinary batch validation opened a temporary file")
 
-    monkeypatch.setattr("keepsail.core.writer.tempfile.NamedTemporaryFile", unexpected_staging)
+    monkeypatch.setattr("keepsail.store._writer.tempfile.NamedTemporaryFile", unexpected_staging)
     if second_type == "plan_ready":
         writer.emit_many(batch)
         appended = "".join(serialize_event(event) + "\n" for event in batch).encode("utf-8")
@@ -95,43 +98,53 @@ def test_writer_validates_batch_without_staging(tmp_path, monkeypatch, second_ty
 
 
 def test_ordinary_batch_git_subject_keeps_the_live_knowledge_basis(tmp_path, monkeypatch):
-    events = tmp_path / ".harness/events.jsonl"
-    writer = EventWriter(events)
-    writer.emit(_make_event("existing"))
+    writer = ChangeWriter(tmp_path, "c1")
+    events = writer.path
+    writer.emit(_make_event("c1"))
     prefix = events.read_bytes()
+    first, second = _make_event("c1"), _make_event("c1")
+    validated: list[bytes] = []
     git_knowledge = []
 
-    def observe_authority(path, event, *, lines, ledger_inputs):
-        assert path == events
-        assert path.read_bytes() == prefix
-        git_knowledge.append(ledger_inputs().revision if ledger_inputs is not None else None)
+    def observe_authority(log, event, *, ledger_inputs):
+        # Nothing hits disk before the whole batch validates.
+        assert events.read_bytes() == prefix
+        validated.append(log.content)
+        inputs = ledger_inputs()
+        git_knowledge.append((inputs.revision, inputs.lines))
 
     monkeypatch.setattr("keepsail.core.emit_validation._validate_authority", observe_authority)
-    writer.emit_many([_make_event("first"), _make_event("second")])
+    writer.emit_many([first, second])
     from keepsail.core.knowledge import load_ledger
 
-    assert git_knowledge == [load_ledger(events, None, _content=prefix)[1], None]
+    # The second candidate is validated against the log including the first ...
+    assert validated == [prefix, prefix + (serialize_event(first) + "\n").encode("utf-8")]
+    # ... but both Git subjects use the unappended (live) ledger's knowledge basis.
+    prefix_log = ChangeLog(tmp_path, "c1", prefix)
+    basis = (load_ledger(prefix_log, None)[1], list(prefix_log.lines))
+    assert git_knowledge == [basis, basis]
 
 
 def test_writer_appends_multiple_events(tmp_path: Path):
-    events_file = tmp_path / "events.jsonl"
-    w = EventWriter(events_file)
-    for i in range(5):
-        w.emit(_make_event(f"c{i}"))
+    w = ChangeWriter(tmp_path, "c1")
+    events_file = w.path
+    emitted = [_make_event("c1") for _ in range(5)]
+    for event in emitted:
+        w.emit(event)
     lines = events_file.read_text().splitlines()
     assert len(lines) == 5
-    ids = [json.loads(line)["change_id"] for line in lines]
-    assert ids == ["c0", "c1", "c2", "c3", "c4"]  # append order preserved
+    ids = [json.loads(line)["event_id"] for line in lines]
+    assert ids == [e.event_id for e in emitted]  # append order preserved
 
 
 def test_writer_threaded_concurrent_append_no_loss(tmp_path: Path):
     """Multi-thread same-process: 100 threads x 1 event each, 0 loss + 0 torn lines."""
-    events_file = tmp_path / "events.jsonl"
-    w = EventWriter(events_file)
+    w = ChangeWriter(tmp_path, "c1")
+    events_file = w.path
     n = 100
 
     def emit_one(i: int) -> None:
-        w.emit(_make_event(f"c{i}"))
+        w.emit(_make_event("c1"))  # intent_declared self-loops: every append is legal
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(as_completed([pool.submit(emit_one, i) for i in range(n)]))
@@ -139,7 +152,7 @@ def test_writer_threaded_concurrent_append_no_loss(tmp_path: Path):
     lines = events_file.read_text().splitlines()
     assert len(lines) == n
     parsed = [json.loads(line) for line in lines]  # all parse as valid JSON
-    assert len({p["change_id"] for p in parsed}) == n  # no dupes
+    assert len({p["event_id"] for p in parsed}) == n  # no dupes
 
 
 def test_writer_multi_process_append_no_loss(tmp_path: Path):
@@ -149,21 +162,22 @@ def test_writer_multi_process_append_no_loss(tmp_path: Path):
     actual write() syscall, so it doesn't truly exercise spec §3.9 #1
     (multi-agent concurrent append). This spawns real subprocesses.
     """
-    events_file = tmp_path / "events.jsonl"
+    events_file = _layout.change_log(tmp_path, "shared")
     worker_script = tmp_path / "worker.py"
     worker_script.write_text(textwrap.dedent(f"""
         import sys
+        from pathlib import Path
         from keepsail.core.events import Actor, Event
         from keepsail.core.ulid import new_event_id
-        from keepsail.core.writer import EventWriter
+        from keepsail.store._writer import ChangeWriter
 
         wid = sys.argv[1]
-        w = EventWriter(r"{events_file}")
+        w = ChangeWriter(Path(r"{tmp_path}"), "shared")
         for i in range(25):
             w.emit(Event(
                 event_id=new_event_id(),
                 type="intent_declared",
-                change_id=f"w{{wid}}-{{i}}",
+                change_id="shared",
                 timestamp="2026-05-27T10:00:00Z",
                 actor=Actor(type="adapter", identifier=f"worker{{wid}}"),
                 framework="plain",
@@ -189,8 +203,8 @@ def test_writer_multi_process_append_no_loss(tmp_path: Path):
     assert len(lines) == 100, f"expected 100 lines, got {len(lines)}"
     # Each line must parse cleanly (no torn writes mid-line)
     parsed = [json.loads(line) for line in lines]
-    # All 100 change_ids unique (no event loss, no duplicates)
-    assert len({p["change_id"] for p in parsed}) == 100
+    # All 100 event_ids unique (no event loss, no duplicates)
+    assert len({p["event_id"] for p in parsed}) == 100
     # All 4 workers represented
     workers = {p["actor"]["identifier"] for p in parsed}
     assert workers == {"worker0", "worker1", "worker2", "worker3"}
@@ -200,8 +214,8 @@ def test_writer_skip_validation_kwarg_exists(tmp_path: Path):
     """Task 1.5 will add emit-time validation; for now, skip_validation kwarg
     is a no-op pass-through (defaults False). This test pins the API shape so
     Task 1.5 can wire validation without breaking existing callers."""
-    events_file = tmp_path / "events.jsonl"
-    w = EventWriter(events_file)
+    w = ChangeWriter(tmp_path, "c1")
+    events_file = w.path
     w.emit(_make_event("c1"), skip_validation=True)  # must not raise
     assert events_file.exists()
 
@@ -214,8 +228,8 @@ def test_writer_skip_validation_bypasses_illegal(tmp_path: Path):
     could be silently inverted and the existing happy-path test would still
     pass.)
     """
-    events_file = tmp_path / "events.jsonl"
-    w = EventWriter(events_file)
+    w = ChangeWriter(tmp_path, "c1")
+    events_file = w.path
     # plan_ready as first event is illegal (must follow intent_declared);
     # default emit would raise EmitPreconditionError. skip_validation=True bypasses.
     w.emit(_make_event("c1", "plan_ready"), skip_validation=True)
@@ -224,16 +238,16 @@ def test_writer_skip_validation_bypasses_illegal(tmp_path: Path):
 
 def test_writer_skip_validation_cannot_create_authorizing_event(tmp_path: Path):
     """A normal bypass must not manufacture lifecycle authority."""
-    events_file = tmp_path / "events.jsonl"
-    w = EventWriter(events_file)
+    w = ChangeWriter(tmp_path, "c1")
+    events_file = w.path
     with pytest.raises(EmitPreconditionError, match="authorizing"):
         w.emit(_make_event("c1", "plan_approved"), skip_validation=True)
     assert not events_file.exists() or events_file.read_text() == ""
 
 
 def test_writer_historical_replay_is_explicit(tmp_path: Path):
-    events_file = tmp_path / "events.jsonl"
-    w = EventWriter(events_file)
+    w = ChangeWriter(tmp_path, "c1")
+    events_file = w.path
     w.emit(
         _make_event("c1", "plan_approved"),
         skip_validation=True,
@@ -251,10 +265,10 @@ def test_writer_rejects_non_string_timestamp(tmp_path: Path):
     import dataclasses
     from datetime import datetime, timezone
 
-    from keepsail.core.writer import EmitPreconditionError
+    from keepsail.store._writer import EmitPreconditionError
 
-    events_file = tmp_path / "events.jsonl"
-    w = EventWriter(events_file)
+    w = ChangeWriter(tmp_path, "c1")
+    events_file = w.path
     for bad_ts in (123, datetime(2026, 5, 27, tzinfo=timezone.utc)):
         ev = dataclasses.replace(_make_event("c1"), timestamp=bad_ts)  # type: ignore[arg-type]
         with pytest.raises(EmitPreconditionError, match="timestamp"):
@@ -263,24 +277,22 @@ def test_writer_rejects_non_string_timestamp(tmp_path: Path):
 
 
 # F4 (review 2026-07-02): emit takes a process lock on a `.events.lock` sentinel
-# spanning validate+append. These pin the sentinel naming (== paths.lock_path(
-# root, "events")) and that the lock is engaged even on the skip_validation path.
+# spanning validate+append. These pin the sentinel naming (== _layout.change_lock(
+# root, change)) and that the lock is engaged even on the skip_validation path.
 
 def test_writer_lock_path_is_events_lock_sibling(tmp_path: Path):
-    from keepsail.core.paths import lock_path
-
-    events_file = tmp_path / ".harness" / "events.jsonl"
-    w = EventWriter(events_file)
+    w = ChangeWriter(tmp_path, "c1")
+    events_file = _layout.change_log(tmp_path, "c1")
     assert w._lock_path == events_file.parent / ".events.lock"
-    # canonical sentinel path == paths.lock_path(root, "events")
-    assert w._lock_path == lock_path(tmp_path, "events")
+    # canonical sentinel path == the Change's lock in the store layout
+    assert w._lock_path == _layout.change_lock(tmp_path, "c1")
 
 
 def test_writer_skip_validation_still_creates_lock_sentinel(tmp_path: Path):
     """skip_validation bypasses validation but the append still holds the process lock,
     so the `.events.lock` sentinel is created next to events.jsonl."""
-    events_file = tmp_path / ".harness" / "events.jsonl"
-    w = EventWriter(events_file)
+    w = ChangeWriter(tmp_path, "c1")
+    events_file = w.path
     w.emit(_make_event("c1"), skip_validation=True)
     assert (events_file.parent / ".events.lock").exists()
 
@@ -289,7 +301,7 @@ def test_writer_accepts_empty_string_timestamp(tmp_path: Path):
     # type-only guard: "" is a str (the dispatcher stamps blanks before emit)
     import dataclasses
 
-    events_file = tmp_path / "events.jsonl"
-    w = EventWriter(events_file)
+    w = ChangeWriter(tmp_path, "c1")
+    events_file = w.path
     w.emit(dataclasses.replace(_make_event("c1"), timestamp=""), skip_validation=True)
     assert events_file.read_text().count("\n") == 1

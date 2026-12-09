@@ -22,6 +22,7 @@ from keepsail.core.approval import (
     validate_implementation_assessment,
     validate_plan_subject,
 )
+from keepsail.store import changes
 
 
 def test_plan_subject_rejects_duplicate_artifacts_and_tampered_digest(tmp_path: Path) -> None:
@@ -32,6 +33,7 @@ def test_plan_subject_rejects_duplicate_artifacts_and_tampered_digest(tmp_path: 
         change_id="c",
         artifacts=[("plan.md", "plan")],
         commitments=[{"id": "goal", "text": "ship it"}],
+        knowledge_inputs=changes.knowledge_inputs(tmp_path, "c"),
     )
     assert validate_plan_subject(subject, change_id="c")["subject_id"] == subject["subject_id"]
     subject["artifacts"][0]["content"] = "changed\n"
@@ -213,6 +215,7 @@ def test_code_subject_contains_rename_mode_and_blob_identity(tmp_path: Path) -> 
         change_id="c",
         approval_id="approval:e1",
         base=base,
+        knowledge_inputs=changes.knowledge_inputs(tmp_path, "c"),
     )
     assert subject["manifest"]
     assert subject["manifest"][0]["path"] == "new.py"
@@ -252,6 +255,7 @@ def test_code_subject_uses_merge_base_when_target_branch_advances(tmp_path: Path
         approval_id="approval:e1",
         base=advanced_base,
         head=candidate_head,
+        knowledge_inputs=changes.knowledge_inputs(tmp_path, "c"),
     )
 
     merge_base = subprocess.check_output(
@@ -475,6 +479,7 @@ def test_implementation_assessment_requires_auditable_references(tmp_path: Path)
         change_id="c",
         artifacts=[("plan.md", "plan")],
         commitments=[{"id": "goal", "text": "ship it"}],
+        knowledge_inputs=changes.knowledge_inputs(tmp_path, "c"),
     )
     approval = approval_record(subject=subject, evidence_id="e1", evidence_digest="digest")
     valid = {

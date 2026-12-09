@@ -11,11 +11,12 @@ from keepsail.core.approval import (
 )
 from keepsail.core.effective_policy import load_effective_v2
 from keepsail.core.git_objects import optional_regular_blob_text
-from keepsail.core.paths import change_events_path
 from keepsail.core.policy_snapshot import PolicySnapshot as PolicySnapshot
 from keepsail.core.policy_snapshot import read_policy_snapshot as read_policy_snapshot
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.strict_yaml import parse_unique_yaml
+from keepsail.store import changes
+from keepsail.store.changes import ChangeLog
 
 
 def delivery_details(root: Path, state: Any) -> dict[str, Any] | None:
@@ -65,13 +66,15 @@ _ACTIVE_DELIVERY_STATES = frozenset({
 
 
 def risk_boundary_details(root: Path, state: Any, *,
-                          recorded_acceptance: dict[str, Any] | None | bool = False
+                          recorded_acceptance: dict[str, Any] | None | bool = False,
+                          log: ChangeLog | None = None,
                           ) -> dict[str, Any] | None:
     """Show a committed risk-boundary change, its differences and the owner's record.
 
     `recorded_acceptance` is the Change's latest acceptance as kept in its
     state.yaml report summary (None: none recorded) for listing commands that
-    must not read Change logs; the default (False) reads the Change's own log.
+    must not read Change logs; the default (False) uses the Change's own log
+    (`log`, read when not given).
     """
     from keepsail.core.approval import validate_approval
     from keepsail.core.review_verdict import read_change_events
@@ -101,7 +104,8 @@ def risk_boundary_details(root: Path, state: Any, *,
                                        plan_subject_id=approval["subject_id"])
         acceptance = None
         if recorded_acceptance is False:
-            log = change_events_path(root, state.change_id)
+            if log is None or log.change_id != state.change_id:
+                log = changes.read(root, state.change_id)
             accepted = [event for event in read_change_events(log, state.change_id)
                         if event.type == ACCEPTANCE_EVENT]
             if accepted:
@@ -132,8 +136,7 @@ def approval_recognition(root: Path, state: Any) -> dict[str, Any] | None:
     if not isinstance(state.effective_approval, dict):
         return None
     try:
-        basis = validate_effective_plan_basis(root, change_events_path(root, state.change_id),
-                                              state)
+        basis = validate_effective_plan_basis(root, state)
     except (ApprovalError, GitScopeError, OSError, ValueError, KeyError, TypeError) as exc:
         return {"recognized": False, "reason": str(exc)}
     return {"recognized": True, "policy_digest": basis["policy_digest"]}

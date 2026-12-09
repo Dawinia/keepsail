@@ -4,8 +4,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import digest_record, load_json_record
-from keepsail.core.context import (
+from keepsail.core.approval import digest_record
+from keepsail.core.knowledge import (
+    CONTEXT_OBSERVATION_SCHEMA,
+    KnowledgeError,
+    load_ledger,
+    load_policy,
+)
+from keepsail.store import changes
+from keepsail.store.context import (
     CODEX_RETURN_TRANSPORT,
     acquired_versions,
     callback_matches_workspace,
@@ -13,24 +20,17 @@ from keepsail.core.context import (
     codex_root_turn,
     compact_context_observation,
     context_invocation,
-    context_path,
     entry_command,
     observed_pages,
     project_context,
     read_manifest,
+    read_record,
     save_codex_root_turn,
     save_context_record,
     session_entry,
+    session_lock,
     validate_return,
 )
-from keepsail.core.file_lock import exclusive_file_lock
-from keepsail.core.knowledge import (
-    CONTEXT_OBSERVATION_SCHEMA,
-    KnowledgeError,
-    load_ledger,
-    load_policy,
-)
-from keepsail.core.paths import change_events_path
 
 
 def start_session(root: Path, payload: dict[str, Any], *, cli_executable: str) -> dict[str, Any]:
@@ -44,12 +44,12 @@ def record_prompt(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             or not isinstance(session, str) or not session
             or not isinstance(turn, str) or not turn):
         raise KnowledgeError("root prompt identity unavailable")
-    with exclusive_file_lock(context_path(root, "sessions", digest_record(session) + ".lock")):
-        pointer = load_json_record(context_path(root, "sessions", digest_record(session) + ".json"))
+    with session_lock(root, session):
+        pointer = read_record(root, "sessions", digest_record(session) + ".json")
         startup = pointer.get("startup_id", pointer.get("entry_id"))
         if not isinstance(startup, str):
             raise KnowledgeError("root prompt startup unavailable")
-        original = load_json_record(context_path(root, "startups", startup + ".json"))
+        original = read_record(root, "startups", startup + ".json")
         if (original.get("session_id") != session
                 or original.get("root") != root.resolve().as_posix()):
             raise KnowledgeError("root prompt startup identity mismatch")
@@ -65,7 +65,7 @@ def observe_return(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     from keepsail.daemon.context_hook import observe_return as observe
 
     session = payload.get("session_id", "")
-    pointer = load_json_record(context_path(root, "sessions", digest_record(session) + ".json"))
+    pointer = read_record(root, "sessions", digest_record(session) + ".json")
     if set(pointer) == {"startup_id"}:
         return {"ignored": True}  # An unbound startup cannot have a context return yet.
     entry = session_entry(root, session)
@@ -92,9 +92,9 @@ def observe_return(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _hint(root: Path, session: str) -> dict[str, Any] | None:
-    pointer = load_json_record(context_path(root, "sessions", digest_record(session) + ".json"))
+    pointer = read_record(root, "sessions", digest_record(session) + ".json")
     if "entry_id" not in pointer:
-        startup = load_json_record(context_path(root, "startups", pointer["startup_id"] + ".json"))
+        startup = read_record(root, "startups", pointer["startup_id"] + ".json")
         provisional = {**startup, "entry_id": startup["startup_id"], "change_id": "<CHANGE_ID>"}
         return {"startup_id": startup["startup_id"], "session_id": session,
                 "next_command": entry_command(provisional, bind=True),
@@ -110,7 +110,7 @@ def _hint(root: Path, session: str) -> dict[str, Any] | None:
     projection = project_context(root, entry["change_id"])
     try:
         manifest = read_manifest(root, entry)
-        ledger, _ = load_ledger(change_events_path(root, entry["change_id"]), load_policy(root))
+        ledger, _ = load_ledger(changes.read(root, entry["change_id"]), load_policy(root))
         compact = compact_context_observation(ledger, entry, manifest)
         complete = compact is not None or len({
             validate_return(root, entry, manifest, r)

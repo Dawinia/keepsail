@@ -13,10 +13,8 @@ from keepsail.core.events import (
     Event,
     EventSchemaError,
     Framework,
-    effective_event_lines,
     parse_event_line,
 )
-from keepsail.core.paths import change_events_path
 from keepsail.core.ulid import new_event_id
 
 # Adapter-emitted events carry a synthetic actor (verified against the CLI emit
@@ -161,13 +159,15 @@ class _SeenInChangeLogs:
         change_id, event_type = item
         if change_id not in self._types:
             types: set[str] = set()
+            # Function-local: resolving the CLI's adapter registry must not load the writer.
+            from keepsail.store import changes
+
             try:
-                path = change_events_path(self._workspace, str(change_id))
+                log = changes.read(self._workspace, str(change_id))
             except ValueError:
-                path = None
-            if path is not None and path.exists():
-                for line in effective_event_lines(
-                        path.read_bytes().decode("utf-8").splitlines(keepends=True)):
+                log = None
+            if log is not None:
+                for line in log.effective_lines:
                     if not line.strip():
                         continue
                     try:
@@ -227,7 +227,7 @@ class OpenSpecAdapter(FrameworkAdapter):
         Mirrors PlainAdapter.observe's iterator contract — this is a one-shot
         scan, NOT a long-running loop. Computes `seen` from events.jsonl (absent
         -> empty) and delegates to the pure `scan_changes`. Read-only: it only
-        YIELDS events; writing (EventWriter.emit + refresh) happens at callers.
+        YIELDS events; writing (changes.emit + refresh) happens at callers.
         """
         seen = _seen_from_events(workspace)
         yield from scan_changes(workspace, seen)

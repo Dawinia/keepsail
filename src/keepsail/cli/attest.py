@@ -26,7 +26,6 @@ from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    change_events_path,
     find_harness_root,
 )
 from keepsail.core.scope_match import GitScopeError
@@ -42,6 +41,7 @@ from keepsail.exit_codes import (
     EXIT_OK,
     EXIT_VALIDATION,
 )
+from keepsail.store import changes
 
 
 class _GitError(Exception):
@@ -118,7 +118,6 @@ def attest_write(ctx: click.Context, slug: str, disclose_reason: str | None) -> 
         from keepsail.core.events import Actor, Event
         from keepsail.core.identity import resolve_identity
         from keepsail.core.ulid import new_event_id
-        from keepsail.core.writer import EventWriter
 
         # Informational event through the strict writer (it changes no lifecycle
         # state); derived state is not refreshed here.
@@ -131,7 +130,7 @@ def attest_write(ctx: click.Context, slug: str, disclose_reason: str | None) -> 
             framework="plain",
             payload={"reason": disclose_reason},
         )
-        EventWriter(change_events_path(root, ev.change_id)).emit(ev)
+        changes.emit(root, ev)
     try:
         out = write_attestation(root, slug)
     except (ValueError, GitScopeError, OSError) as e:

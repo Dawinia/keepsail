@@ -16,10 +16,11 @@ from keepsail.core.approval import ApprovalError, make_code_subject, recognition
 from keepsail.core.attestation_replay import _knowledge_attestation
 from keepsail.core.attestation_v4 import parse_v4_line
 from keepsail.core.knowledge import KnowledgeError, load_policy, policy_digest
-from keepsail.core.paths import change_events_path, change_log_paths
 from keepsail.core.reducer import derive_state
 from keepsail.engineering.attestation import parse_name_status, verify_attestations
-from tests.change_logs import all_bytes
+from keepsail.store import _layout, changes
+from tests.change_logs import all_bytes, as_log
+from tests.change_logs import log as change_log
 from tests.unit.core.test_knowledge import Workspace, git, policy
 
 
@@ -87,7 +88,7 @@ class BootstrapWorkspace(Workspace):
         self.cli("plan", "ready", slug, "--plan", "plan.md", "--scope",
                  "[plan.md, .harness/knowledge-recognition.yaml]", "--commitment",
                  "P1=Deliver an owner-controlled first policy candidate")
-        state = derive_state(change_events_path(self.root, slug))[slug]
+        state = derive_state(changes.read(self.root, slug))[slug]
         self.approve(slug, "plan", state.pending_revision["subject"]["subject_id"])
 
 
@@ -102,12 +103,13 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
         w.candidate()
     git(tmp_path, "add", ".harness/knowledge-recognition.yaml")
     git(tmp_path, "commit", "-qm", "deliver candidate without activating it")
-    log = change_events_path(tmp_path, "change-a")
-    state = derive_state(log)["change-a"]
+    log = change_log(tmp_path, "change-a")
+    state = derive_state(as_log(log, "change-a", root=tmp_path))["change-a"]
     original_plan = state.effective_approval.copy()
     assert "knowledge_basis" not in state.effective_approval["subject"]
     subject = make_code_subject(tmp_path, change_id="change-a",
-                                approval_id=state.effective_approval["approval_id"], base="main")
+                                approval_id=state.effective_approval["approval_id"], base="main",
+                                knowledge_inputs=changes.knowledge_inputs(tmp_path, "change-a"))
     assert ".harness/knowledge-recognition.yaml" in {r["path"] for r in subject["manifest"]}
     assert "knowledge_basis" not in subject
     assessment = {
@@ -132,7 +134,7 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
     assert not w.marker.exists()  # done freezes only; the project's checks run in verify
     w.cli("verify", "change-a")
     assert w.marker.read_text() == "validated candidate"
-    state = derive_state(log)["change-a"]
+    state = derive_state(as_log(log, "change-a", root=tmp_path))["change-a"]
     w.approve("change-a", "code", state.current_code_subject["subject_id"])
     w.cli("attest", "write", "change-a")
     from tests.integration.lifecycle.test_knowledge_gate import replay
@@ -160,18 +162,22 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
     verdict = verify_attestations(tmp_path, diff, base="main", head=valid_head)
     assert verdict.ok, verdict.blockers
     with pytest.raises(KnowledgeError, match="explicitly enable"):
-        _knowledge_attestation(tmp_path, att, state, base="main", head="HEAD")
+        _knowledge_attestation(tmp_path, as_log(att, "change-a"), state, base="main", head="HEAD")
     # Forged basis/checkpoint must not confer authority, even for a valid candidate.
     forged = deepcopy(state)
     forged.current_code_subject["knowledge_basis"] = {"digest": "forged"}
     with pytest.raises(ApprovalError, match="not activated"):
-        _knowledge_attestation(tmp_path, att, forged, base="main", head=valid_head)
+        _knowledge_attestation(
+            tmp_path, as_log(att, "change-a"), forged, base="main", head=valid_head
+        )
     original_attestation = att.read_text(encoding="utf-8")
     event = json.loads(original_attestation.splitlines()[-1])
     event.update(type="knowledge_checkpointed", payload={})
     att.write_text(original_attestation + json.dumps(event) + "\n", encoding="utf-8")
     with pytest.raises(ApprovalError, match="retired knowledge checkpoint"):
-        _knowledge_attestation(tmp_path, att, state, base="main", head=valid_head)
+        _knowledge_attestation(
+            tmp_path, as_log(att, "change-a"), state, base="main", head=valid_head
+        )
     att.write_text(original_attestation, encoding="utf-8")
     w.candidate()
     git(tmp_path, "add", ".harness/knowledge-recognition.yaml")
@@ -179,22 +185,50 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
     # Simulate owner-controlled baseline advancement only inside this fixture.
     git(tmp_path, "branch", "-f", "main", "HEAD")
     assert load_policy(tmp_path) == policy()
-    assert derive_state(log)["change-a"].effective_approval == original_plan
+    assert (
+        derive_state(as_log(log, "change-a", root=tmp_path))["change-a"].effective_approval
+        == original_plan
+    )
     w.cli("change", "start", "change-b", "--framework", "plain")
-    w.cli("plan", "ready", "change-b", "--plan", "plan.md", "--scope",
-          "[plan.md, .harness/knowledge-recognition.yaml]", "--commitment", "P1=test", code=2)
-    w.cli("knowledge", "deliver", "change-b", "--operation-id", "plan-time-delivery",
-          "--expected-revision", w.revision("change-b"), "--scope",
-          "[plan.md, .harness/knowledge-recognition.yaml]")
+    w.cli(
+        "plan",
+        "ready",
+        "change-b",
+        "--plan",
+        "plan.md",
+        "--scope",
+        "[plan.md, .harness/knowledge-recognition.yaml]",
+        "--commitment",
+        "P1=test",
+        code=2,
+    )
+    w.cli(
+        "knowledge",
+        "deliver",
+        "change-b",
+        "--operation-id",
+        "plan-time-delivery",
+        "--expected-revision",
+        w.revision("change-b"),
+        "--scope",
+        "[plan.md, .harness/knowledge-recognition.yaml]",
+    )
     w.plan("change-b")
     w.cli("implementation", "start", "change-b", code=2)
-    w.cli("knowledge", "deliver", "change-b", "--operation-id", "empty-set-delivery",
-          "--expected-revision", w.revision("change-b"))
+    w.cli(
+        "knowledge",
+        "deliver",
+        "change-b",
+        "--operation-id",
+        "empty-set-delivery",
+        "--expected-revision",
+        w.revision("change-b"),
+    )
     w.cli("implementation", "start", "change-b")
     candidate.unlink()
     w.cli("knowledge", "show", code=3)
-    for path in change_log_paths(tmp_path):
-        path.unlink()
+    for change_id in changes.change_ids(tmp_path):
+        _layout.change_log(tmp_path, change_id).unlink()
     (tmp_path / ".harness/state.yaml").unlink(missing_ok=True)
     verdict = verify_attestations(tmp_path, diff, base=inactive_base, head="HEAD")
     assert verdict.ok, verdict.blockers
@@ -219,10 +253,22 @@ def test_invalid_first_candidate_fails_without_lifecycle_append(tmp_path, mutati
         path.mkdir()
     before = all_bytes(tmp_path)
     w.cli("knowledge", "show", code=3)
-    result = w.runner.invoke(main, [
-        "--workspace", str(tmp_path), "plan", "ready", "change-a", "--plan", "plan.md",
-        "--scope", "[plan.md]", "--commitment", "P1=test",
-    ])
+    result = w.runner.invoke(
+        main,
+        [
+            "--workspace",
+            str(tmp_path),
+            "plan",
+            "ready",
+            "change-a",
+            "--plan",
+            "plan.md",
+            "--scope",
+            "[plan.md]",
+            "--commitment",
+            "P1=test",
+        ],
+    )
     assert result.exit_code != 0
     assert all_bytes(tmp_path) == before
 
@@ -241,7 +287,7 @@ def test_missing_trusted_base_is_not_inactive_configuration(tmp_path):
 def test_first_candidate_cannot_hide_corrupt_knowledge_ledger(tmp_path):
     w = BootstrapWorkspace(tmp_path)
     w.candidate()
-    log = change_events_path(tmp_path, "change-a")
+    log = change_log(tmp_path, "change-a")
     with log.open("a", encoding="utf-8") as stream:
         stream.write('{"type":"knowledge_supplied"')
     before = log.read_bytes()

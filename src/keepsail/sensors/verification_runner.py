@@ -36,14 +36,12 @@ API stability: **experimental** (v0.1).
 from __future__ import annotations
 
 import contextvars
-import json
 import os
 import subprocess
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -61,11 +59,7 @@ from keepsail.core.emit_validation import find_mixed_policy_ordering_violations
 from keepsail.core.events import Actor, Event
 from keepsail.core.git_diff import canonical_path
 from keepsail.core.git_objects import regular_blob_text
-from keepsail.core.paths import (
-    change_events_path,
-    verification_results_dir,
-    verification_yaml_path,
-)
+from keepsail.core.paths import verification_yaml_path
 from keepsail.core.reducer import derive_state
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.scope_match import GitScopeError, resolve_commit
@@ -87,6 +81,8 @@ from keepsail.sensors import (
     SensorResult,
     WorkspaceContext,
 )
+from keepsail.store import changes
+from keepsail.store.verification_results import RunArchive, new_run
 
 if TYPE_CHECKING:
     from keepsail.sensors import SensorStatus
@@ -152,7 +148,7 @@ def run_check(
     *,
     workdir: Path,
     env: dict[str, str],
-    archive_dir: Path,
+    archive_dir: RunArchive,
     variables: dict[str, str],
 ) -> CheckResult:
     """Run a single `CheckSpec` as a subprocess and return its `CheckResult`.
@@ -184,8 +180,7 @@ def run_check(
         workdir: Ready (caller-resolved) working directory for the subprocess.
         env: Pre-merged environment for the subprocess (replaces, not layers).
             Must include `PATH`.
-        archive_dir: Directory to write `<id>.stdout` / `<id>.stderr` into. It
-            is created (with parents) if missing.
+        archive_dir: The run's archive that keeps `<id>.stdout` / `<id>.stderr`.
         variables: Interpolation variables for `check.command`.
 
     Returns:
@@ -201,7 +196,7 @@ def run_check(
             `${NAME}` placeholder (propagated from `interpolate`).
     """
     cmd = interpolate(check.command, variables)
-    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive_dir.prepare()
 
     res = run_command(
         cmd,
@@ -232,16 +227,11 @@ def run_check(
 
     output_path: str | None = None
     if check.capture in ("stdout", "both"):
-        (archive_dir / f"{check.id}.stdout").write_text(out_text, encoding="utf-8")
+        output_path = archive_dir.write_output(check.id, "stdout", out_text)
     if check.capture in ("stderr", "both"):
-        (archive_dir / f"{check.id}.stderr").write_text(err_text, encoding="utf-8")
-
-    if check.capture == "stdout":
-        output_path = str(archive_dir / f"{check.id}.stdout")
-    elif check.capture == "stderr":
-        output_path = str(archive_dir / f"{check.id}.stderr")
-    elif check.capture == "both":
-        output_path = str(archive_dir)
+        output_path = archive_dir.write_output(check.id, "stderr", err_text)
+    if check.capture == "both":
+        output_path = archive_dir.text
 
     return CheckResult(
         id=check.id,
@@ -342,7 +332,7 @@ def _make_baseline_result(
     t0: float,
     command: str,
     report: str | None,
-    archive: Path,
+    archive: RunArchive,
 ) -> CheckResult:
     """Construct a `CheckResult` for an in-process baseline.
 
@@ -353,10 +343,7 @@ def _make_baseline_result(
     """
     output_path: str | None = None
     if report:
-        archive.mkdir(parents=True, exist_ok=True)
-        report_file = archive / f"{check_id}.txt"
-        report_file.write_text(report, encoding="utf-8")
-        output_path = str(report_file)
+        output_path = archive.write_output(check_id, "txt", report)
     return CheckResult(
         id=check_id,
         status="pass" if passed else "fail",
@@ -372,7 +359,7 @@ def _baseline_lifecycle_ordering(
     change_id: str,
     *,
     context: WorkspaceContext,
-    archive: Path,
+    archive: RunArchive,
     builtin_version: str = "keepsail-baseline/v1",
 ) -> CheckResult:
     """Baseline: the change's event stream has no illegal transitions.
@@ -384,7 +371,7 @@ def _baseline_lifecycle_ordering(
     """
     t0 = time.perf_counter()
     violations = find_mixed_policy_ordering_violations(
-        change_events_path(context.workspace_root, change_id), change_id,
+        changes.read(context.workspace_root, change_id), change_id,
         builtin_version=builtin_version,
         repository_root=context.workspace_root,
     )
@@ -413,7 +400,7 @@ def _baseline_scope_vs_plan(
     change_id: str,
     *,
     context: WorkspaceContext,
-    archive: Path,
+    archive: RunArchive,
 ) -> CheckResult:
     """Baseline (advisory): changed files fall within the declared plan scope.
 
@@ -430,7 +417,7 @@ def _baseline_scope_vs_plan(
     crying wolf or crashing.
     """
     t0 = time.perf_counter()
-    states = derive_state(change_events_path(context.workspace_root, change_id))
+    states = derive_state(changes.read(context.workspace_root, change_id))
     cs = states.get(change_id)
     declared_files = list(cs.scope.get("files", [])) if cs is not None else []
     if not declared_files:
@@ -541,7 +528,7 @@ def baseline_check_tasks(
     cfg: VerificationConfig,
     *,
     context: WorkspaceContext,
-    archive: Path,
+    archive: RunArchive,
     variables: dict[str, str],
     only_ids: list[str] | None = None,
     builtin_version: str = "keepsail-baseline/v1",
@@ -587,7 +574,7 @@ def baseline_check_tasks(
         def _run_lifecycle(
             change_id: str = change_id,
             context: WorkspaceContext = context,
-            archive: Path = archive,
+            archive: RunArchive = archive,
         ) -> CheckResult:
             return _baseline_lifecycle_ordering(change_id, context=context, archive=archive,
                                                 builtin_version=builtin_version)
@@ -600,7 +587,7 @@ def baseline_check_tasks(
         def _run_scope(
             change_id: str = change_id,
             context: WorkspaceContext = context,
-            archive: Path = archive,
+            archive: RunArchive = archive,
         ) -> CheckResult:
             return _baseline_scope_vs_plan(change_id, context=context, archive=archive)
 
@@ -615,7 +602,7 @@ def _config_check_task(
     *,
     context: WorkspaceContext,
     cfg: VerificationConfig,
-    archive: Path,
+    archive: RunArchive,
     variables: dict[str, str],
     source: str,
 ) -> CheckTask:
@@ -644,7 +631,7 @@ def _config_check_task(
         spec: CheckSpec = spec,
         workdir: Path = resolved,
         env: dict[str, str] = merged_env,
-        archive_dir: Path = archive,
+        archive_dir: RunArchive = archive,
         variables: dict[str, str] = variables,
     ) -> CheckResult:
         return run_check(
@@ -663,7 +650,7 @@ def collect_checks(
     cfg: VerificationConfig,
     *,
     context: WorkspaceContext,
-    archive: Path,
+    archive: RunArchive,
     variables: dict[str, str],
     layer: str | None = None,
     only_ids: list[str] | None = None,
@@ -850,7 +837,7 @@ def run_checks(
 
 
 def write_summary_json(
-    archive: Path,
+    archive: RunArchive,
     results: list[CheckResult],
     verdict: str,
 ) -> None:
@@ -869,11 +856,10 @@ def write_summary_json(
     directory's `ts` component (the run-START time) by the run duration.
 
     Args:
-        archive: The per-run archive dir (`verification_results_dir(...)`).
+        archive: The run's archive (`store.verification_results.new_run`).
         results: Every `CheckResult` produced this run.
         verdict: `"passed"` or `"failed"`.
     """
-    archive.mkdir(parents=True, exist_ok=True)
     summary = {
         "verdict": verdict,
         "generated_at": utc_now_iso(),
@@ -891,13 +877,13 @@ def write_summary_json(
             for r in results
         ],
     }
-    (archive / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    archive.write_summary(summary)
 
 
 def verify_data_block(
     change_id: str,
     results: list[CheckResult],
-    archive: Path,
+    archive: RunArchive,
     workspace_root: Path,
 ) -> dict[str, Any]:
     """Build the FROZEN `verify --json` data block (cli-command-surface §3.4).
@@ -941,7 +927,7 @@ def verify_data_block(
             }
             for r in results
         ],
-        "summary_path": _repo_relative(str(archive / "summary.json"), workspace_root),
+        "summary_path": _repo_relative(archive.summary_text, workspace_root),
     }
 
 
@@ -962,7 +948,7 @@ def make_verification_event(
     evt_type: Literal["verification_passed", "verification_failed"],
     change_id: str,
     results: list[CheckResult],
-    archive: Path,
+    archive: RunArchive,
     conclusions: dict[str, Any] | None = None,
 ) -> Event:
     """Build the `verification_passed` / `verification_failed` event to emit.
@@ -1071,7 +1057,7 @@ class VerificationRunner(Sensor):
             )
 
         root = context.workspace_root
-        state_before = derive_state(change_events_path(root, change_id)).get(change_id)
+        state_before = derive_state(changes.read(root, change_id)).get(change_id)
         approval_before = state_before.effective_approval if state_before is not None else None
         trusted_base: str | None = None
         builtin_version = "keepsail-baseline/v1"
@@ -1122,8 +1108,7 @@ class VerificationRunner(Sensor):
                 builtin_version=builtin_version, variables=variables, layer=layer,
                 only_ids=only_ids, rerun=payload.get("rerun") is True)
 
-        archive_timestamp = utc_now_iso().replace(":", "-")
-        archive = verification_results_dir(root, change_id, archive_timestamp)
+        archive = new_run(root, change_id)
         tasks = collect_checks(cfg, context=context, archive=archive, variables=variables,
                                layer=layer, only_ids=only_ids, builtin_version=builtin_version)
         results = run_checks(tasks, mode=cfg.execution.mode,
@@ -1166,7 +1151,6 @@ class VerificationRunner(Sensor):
             return self._run_partial(context, cfg, change_id=change_id,
                                      builtin_version=builtin_version, variables=variables,
                                      layer=layer, only_ids=only_ids)
-        events_file = change_events_path(root, change_id)
         try:
             checked_commit = resolve_commit(root)
             require_clean_worktree(root)
@@ -1176,11 +1160,10 @@ class VerificationRunner(Sensor):
                 *contract["checks"], *builtin_check_contract(builtin_version)["checks"]]}
         except (ApprovalError, GitScopeError, OSError, ValueError) as exc:
             return SensorResult(status="fail", summary=f"verification not started: {exc}")
-        events = read_change_events(events_file, change_id)
+        events = read_change_events(changes.read(root, change_id), change_id)
         reusable = {} if rerun else reusable_records(events, tree, origin="local")
 
-        archive_timestamp = utc_now_iso().replace(":", "-")
-        archive = verification_results_dir(root, change_id, archive_timestamp)
+        archive = new_run(root, change_id)
         tasks = collect_checks(cfg, context=context, archive=archive, variables=variables,
                                layer=layer, only_ids=only_ids, builtin_version=builtin_version)
         reused: list[dict[str, Any]] = []
@@ -1224,7 +1207,7 @@ class VerificationRunner(Sensor):
                 result={"id": result.id, "status": result.status,
                         "exit_code": result.exit_code, "duration_ms": result.duration_ms,
                         "must_pass": result.must_pass,
-                        "output_digest": _output_digest(result.id, result.output_path)}))
+                        "output_digest": archive.output_digest(result.id)}))
         local_keys = {(record["source"], record["id"]) for record in records}
         for key, record in reusable_records(events, tree, origin="ci").items():
             row = definitions.get(key[:2])
@@ -1251,7 +1234,7 @@ class VerificationRunner(Sensor):
         only_ids: list[str] | None,
     ) -> SensorResult:
         root = context.workspace_root
-        archive = verification_results_dir(root, change_id, utc_now_iso().replace(":", "-"))
+        archive = new_run(root, change_id)
         tasks = collect_checks(cfg, context=context, archive=archive, variables=variables,
                                layer=layer, only_ids=only_ids, builtin_version=builtin_version)
         results = run_checks(tasks, mode=cfg.execution.mode,
@@ -1267,16 +1250,3 @@ class VerificationRunner(Sensor):
                      f"{len(must_pass_failed)} failed); no lifecycle verification recorded"),
             suggested_action="Run all required checks for completion.")
 
-
-def _output_digest(check_id: str, output_path: str | None) -> str | None:
-    """sha256 of the archived output (stdout then stderr), or None when nothing was archived."""
-    if output_path is None:
-        return None
-    path = Path(output_path)
-    parts = ([path / f"{check_id}.stdout", path / f"{check_id}.stderr"] if path.is_dir()
-             else [path])
-    digest = sha256()
-    for part in parts:
-        if part.is_file():
-            digest.update(part.name.encode("utf-8") + b"\0" + part.read_bytes() + b"\0")
-    return digest.hexdigest()

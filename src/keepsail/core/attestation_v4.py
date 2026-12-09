@@ -27,7 +27,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -53,6 +52,7 @@ from keepsail.core.attestation_replay import (
     gate_bypass_disclosure,
     implementation_record_blockers,
 )
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.check_conclusions import validate_conclusions, verify_check_conclusions
 from keepsail.core.completion_transaction import wrap_derived_completion
 from keepsail.core.delivery_policy import verify_v2_review_evidence
@@ -304,37 +304,36 @@ def verify_v4_delivery(root: Path, value: object, *, base: str, head: str,
     if side.state == "enabled" and (record["recognition_basis"]["code"] is None) != (
             not required):
         raise ApprovalError("code recognition basis disagrees with the trusted policy")
-    with tempfile.TemporaryDirectory(prefix="keepsail-v4-delivery-") as temp:
-        replay_path = Path(temp) / "lifecycle.jsonl"
-        lines = expand_snapshot(snapshot)
-        replay_path.write_text("\n".join(wrap_derived_completion(lines)) + "\n",
-                               encoding="utf-8", newline="\n")
-        state = derive_state(replay_path).get(change)
-        if state is None:
-            raise ApprovalError("the lifecycle snapshot has no matching Change")
-        blockers = check_recognized_attestation(
-            replay_path, change, builtin_version=builtin_version, repository_root=root,
-            code_review_required=required)
-        events = events_from_replay(replay_path, change)
-        if side.state == "enabled":
-            recognition = side.v1 if side.v1 is not None else (
-                side.v2.recognition_for("plan") if side.v2 is not None else None)
-            if recognition is None:
-                raise ApprovalError("the trusted policy has no plan review process")
-            blockers.extend(_new_contract_blockers(
-                root, state, change, entries, recognition=recognition, base=base_sha,
-                head=head_sha, attestation_path=replay_path,
-                evidence_validator=_review_validator(side, record),
-                code_review_required=required))
-        else:
-            blockers.extend(code_subject_blockers(
-                root, state, change, entries, approval_id=str(approval["approval_id"]),
-                base=base_sha, head=head_sha))
-            if isinstance(state.current_code_subject, dict):
-                blockers.extend(implementation_record_blockers(
-                    state, change, state.current_code_subject))
-            blockers.extend(_review_reference_blockers(events, change))
-        _knowledge_attestation(root, replay_path, state, base=base_sha, head=head_sha)
+    # The retained lifecycle snapshot is replayed as a log value; nothing is written.
+    lines = expand_snapshot(snapshot)
+    replay = ChangeLog(root, change,
+                       ("\n".join(wrap_derived_completion(lines)) + "\n").encode("utf-8"))
+    state = derive_state(replay).get(change)
+    if state is None:
+        raise ApprovalError("the lifecycle snapshot has no matching Change")
+    blockers = check_recognized_attestation(
+        replay, change, builtin_version=builtin_version, repository_root=root,
+        code_review_required=required)
+    events = events_from_replay(replay, change)
+    if side.state == "enabled":
+        recognition = side.v1 if side.v1 is not None else (
+            side.v2.recognition_for("plan") if side.v2 is not None else None)
+        if recognition is None:
+            raise ApprovalError("the trusted policy has no plan review process")
+        blockers.extend(_new_contract_blockers(
+            root, state, change, entries, recognition=recognition, base=base_sha,
+            head=head_sha, replay=replay,
+            evidence_validator=_review_validator(side, record),
+            code_review_required=required))
+    else:
+        blockers.extend(code_subject_blockers(
+            root, state, change, entries, approval_id=str(approval["approval_id"]),
+            base=base_sha, head=head_sha))
+        if isinstance(state.current_code_subject, dict):
+            blockers.extend(implementation_record_blockers(
+                state, change, state.current_code_subject))
+        blockers.extend(_review_reference_blockers(events, change))
+    _knowledge_attestation(root, replay, state, base=base_sha, head=head_sha)
     disclosure = gate_bypass_disclosure(events)
     independence = derive_independence(events)
     if disclosure["undisclosed"]:

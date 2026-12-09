@@ -5,6 +5,8 @@
 # via `lint-imports --contract <id>`; that decision is the human-ratified anchor.
 #
 # - core-is-base  -> docs/knowledge/d-keepsail-core-is-base.md
+# - core-without-store, store-private -> one owner module per runtime store
+#   (docs/implementation-architecture.md §10; knowledge candidate pending)
 #
 # Run locally: PYTHONPATH=src lint-imports --config .importlinter --no-cache
 [importlinter]
@@ -20,3 +22,34 @@ forbidden_modules =
     keepsail.gates
     keepsail.sensors
     keepsail.engineering
+
+[importlinter:contract:core-without-store]
+name = core derivations take values: core must not import the runtime store
+type = forbidden
+source_modules =
+    keepsail.core
+forbidden_modules =
+    keepsail.store
+
+[importlinter:contract:store-private]
+name = runtime locations, file locks and atomic writes are private to keepsail.store
+type = forbidden
+source_modules =
+    keepsail.adapters
+    keepsail.cli
+    keepsail.core
+    keepsail.daemon
+    keepsail.engineering
+    keepsail.gates
+    keepsail.sensors
+forbidden_modules =
+    keepsail.store._layout
+    keepsail.store._lock
+    keepsail.store._atomic
+    keepsail.store._legacy_log
+    keepsail.store._writer
+    keepsail.store._switch
+    keepsail.store._index
+# Only DIRECT imports are forbidden: the public owner modules (keepsail.store.changes,
+# .state_index, .context, ...) naturally reach the private parts.
+allow_indirect_imports = True

@@ -2,7 +2,7 @@
 
 import pytest
 
-from keepsail.core.paths import change_events_path
+from tests.change_logs import log, value
 
 
 def _completed_output(stdout, entry, page=1):
@@ -10,8 +10,8 @@ def _completed_output(stdout, entry, page=1):
 
 
 def test_unbound_startup_ignores_tool_returns_without_claiming_acquisition(tmp_path):
-    from keepsail.core.context import context_path
     from keepsail.daemon.codex_context_hook import observe_return, start_session
+    from keepsail.store.context import _context_path as context_path
 
     (tmp_path / ".harness").mkdir()
     identity = {"session_id": "unbound-root", "cwd": str(tmp_path)}
@@ -25,9 +25,9 @@ def test_unbound_startup_ignores_tool_returns_without_claiming_acquisition(tmp_p
 
 
 def test_finalize_rechecks_new_approval_and_requires_fresh_returns(tmp_path, context_workspace):
-    from keepsail.core.context import entry_command, read_entry
     from keepsail.core.reducer import derive_state
     from keepsail.daemon.codex_context_hook import observe_return, record_prompt, start_session
+    from keepsail.store.context import entry_command, read_entry
     from tests.unit.core import test_knowledge as fixtures
 
     w = context_workspace
@@ -51,7 +51,7 @@ def test_finalize_rechecks_new_approval_and_requires_fresh_returns(tmp_path, con
     assert consume("old-approval")["complete"]
     w.cli("plan", "redeclare", "change-a", "--plan", "plan.md", "--commitment",
           "db=Use PostgreSQL under a new approval epoch")
-    pending = derive_state(change_events_path(tmp_path, "change-a"))["change-a"].pending_revision
+    pending = derive_state(value(tmp_path, "change-a"))["change-a"].pending_revision
     subject = pending["subject"]
     evidence = {"version": "review-evidence/v1", "evidence_id": "fixture-new-approval",
         "kind": "plan", "subject_id": subject["subject_id"], "decision": "approve",
@@ -76,8 +76,8 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
 ):
     import json
 
-    from keepsail.core.context import entry_command, read_entry
     from keepsail.daemon.codex_context_hook import observe_return, record_prompt, start_session
+    from keepsail.store.context import entry_command, read_entry
     from tests.unit.core import test_knowledge as fixtures
 
     workspace = context_workspace
@@ -120,8 +120,9 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
     run_context_hook("user-prompt-submit", None)
     assert "--finalize-acquisition" in output.getvalue()
     # A partial native append keeps the actual returns for retry and cannot make ready.
-    from keepsail.core.context import context_path, entry_readiness, receipt_parts
     from keepsail.daemon import context_hook
+    from keepsail.store.context import _context_path as context_path
+    from keepsail.store.context import entry_readiness, receipt_parts
 
     submit = context_hook._submit
 
@@ -134,7 +135,7 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
         patch.setattr(context_hook, "_submit", fail_relation)
         workspace.cli("change", "context", "change-a", "--entry", packet["entry_id"],
                       "--finalize-acquisition", code=1)
-    from keepsail.core.context import read_manifest
+    from keepsail.store.context import read_manifest
 
     raw_directory = context_path(tmp_path, *receipt_parts(entry, read_manifest(tmp_path, entry)))
     assert raw_directory.exists()
@@ -148,17 +149,17 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
     assert len(workspace.cli(
         "knowledge", "show", "--change", "change-a")["data"]["trace"]["observations"]) == 1
     assert not raw_directory.exists()
-    before = change_events_path(tmp_path, "change-a").read_bytes()
+    before = log(tmp_path, "change-a").read_bytes()
     workspace.cli("change", "context", "change-a", "--entry", packet["entry_id"],
                    "--finalize-acquisition")
     assert len(workspace.cli(
         "knowledge", "show", "--change", "change-a")["data"]["trace"]["observations"]) == 1
-    assert change_events_path(tmp_path, "change-a").read_bytes() == before
+    assert log(tmp_path, "change-a").read_bytes() == before
 
 
 def test_startup_binds_once_and_compact_invalidates_old_entry(tmp_path, context_workspace):
-    from keepsail.core.context import read_entry
     from keepsail.daemon.codex_context_hook import start_session
+    from keepsail.store.context import read_entry
 
     workspace = context_workspace
     callback = {"hook_event_name": "SessionStart", "session_id": "codex-a",
@@ -189,8 +190,8 @@ def test_startup_binds_once_and_compact_invalidates_old_entry(tmp_path, context_
 def test_automatic_compact_keeps_root_turn_but_requires_new_entry_returns(
     tmp_path, context_workspace,
 ):
-    from keepsail.core.context import entry_command, entry_readiness, read_entry
     from keepsail.daemon.codex_context_hook import observe_return, record_prompt, start_session
+    from keepsail.store.context import entry_command, entry_readiness, read_entry
     from tests.unit.core import test_knowledge as fixtures
 
     workspace = context_workspace
@@ -225,8 +226,8 @@ def test_automatic_compact_keeps_root_turn_but_requires_new_entry_returns(
 
 
 def test_codex_complete_cli_returns_require_observed_root_turn(tmp_path, context_workspace):
-    from keepsail.core.context import entry_command, entry_readiness, read_entry
     from keepsail.daemon.codex_context_hook import observe_return, record_prompt, start_session
+    from keepsail.store.context import entry_command, entry_readiness, read_entry
     from tests.unit.core import test_knowledge as fixtures
 
     workspace = context_workspace
@@ -281,16 +282,17 @@ def test_codex_complete_cli_returns_require_observed_root_turn(tmp_path, context
 
     assert "tool_response" not in json.dumps(receipt)
     assert "callbacks" not in json.dumps(receipt)
-    from keepsail.core.context import context_path, read_manifest, receipt_parts
+    from keepsail.store.context import _context_path as context_path
+    from keepsail.store.context import read_manifest, receipt_parts
 
     raw_path = context_path(tmp_path, *receipt_parts(entry, read_manifest(tmp_path, entry)))
     assert not raw_path.exists()
     original = {k: v for k, v in observations[0].items() if k != "change_id"}
     for mutation in ({"observation_id": "missing"}, {"session_id": "wrong"},
                      {"schema_version": "unknown"}, {"original_receipt": {"hash": "not-raw"}}):
-        before = change_events_path(tmp_path, "change-a").read_bytes()
+        before = log(tmp_path, "change-a").read_bytes()
         workspace.submit("record", workspace.operation(record={**original, **mutation}), code=2)
-        assert change_events_path(tmp_path, "change-a").read_bytes() == before
+        assert log(tmp_path, "change-a").read_bytes() == before
     turns = list((tmp_path / ".harness/operation-logs/context/turns").glob("*.json"))
     assert len(turns) == 1
     assert json.loads(turns[0].read_text(encoding="utf-8")) == {
@@ -304,8 +306,8 @@ def test_codex_complete_cli_returns_require_observed_root_turn(tmp_path, context
 def test_patch_gate_checks_entire_move_and_preserves_independent_work(
     tmp_path, context_workspace, monkeypatch,
 ):
-    from keepsail.core.context import entry_command, read_entry
     from keepsail.daemon.codex_context_hook import observe_return, record_prompt, start_session
+    from keepsail.store.context import entry_command, read_entry
     from tests.unit.core import test_knowledge as fixtures
 
     workspace = context_workspace

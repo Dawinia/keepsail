@@ -73,6 +73,7 @@ from keepsail.core.paths import (
     HarnessNotInitialized,
     adapters_yaml_path,
     find_harness_root,
+    verification_yaml_path,
 )
 from keepsail.engineering.agents_md import (
     AgentsMdInjectionError,
@@ -101,7 +102,7 @@ def adapter_group() -> None:
 def _cleanup_withdrawn_context(root: Path, name: str, command: str) -> None:
     if name not in {"codex", "claude-code"}:
         return
-    from keepsail.core.context import retire_context_returns
+    from keepsail.store.context import retire_context_returns
 
     try:
         retire_context_returns(root, name)
@@ -275,9 +276,7 @@ def adapter_scan_once(ctx: click.Context, name: str) -> None:
     no ``proposal.md``) surfaces as EXIT_VALIDATION naming the failing event —
     never a raw traceback. Zero new events is a valid no-op (exit 0).
     """
-    from keepsail.core.paths import change_events_path
-    from keepsail.core.post_emit import refresh_state_after_emit
-    from keepsail.core.writer import EmitPreconditionError, EventWriter
+    from keepsail.core.emit_validation import EmitPreconditionError
 
     root = _resolve_root(ctx, "adapter scan-once")
 
@@ -297,14 +296,16 @@ def adapter_scan_once(ctx: click.Context, name: str) -> None:
         )
         sys.exit(EXIT_GENERIC)
 
-    # MIRROR cli/change.py's emit pattern: an EventWriter over each event's Change log,
-    # emit each event then refresh_state_after_emit so state.yaml never lags. We
+    # MIRROR cli/change.py's emit pattern: append each event to its Change's log,
+    # then refresh that Change's summary so state.yaml never lags. We
     # emit in YIELDED order (observe yields intent_declared before plan_ready, so
     # the plan_ready emit-time precondition — a preceding intent_declared — holds).
+    from keepsail.store import changes  # function-local: resolving `adapter` stays light
+
     emitted = 0
     for ev in adapter.observe(root):
         try:
-            EventWriter(change_events_path(root, ev.change_id)).emit(ev)
+            after = changes.emit(root, ev)
         except EmitPreconditionError as e:
             # A precondition violation mid-loop (e.g. a lone plan_ready) must not
             # escape as a traceback or tear state. We've already emitted +
@@ -323,7 +324,7 @@ def adapter_scan_once(ctx: click.Context, name: str) -> None:
             )
             sys.exit(EXIT_VALIDATION)
         # B-3 wiring: keep state.yaml current after every emit (mirrors change.py).
-        refresh_state_after_emit(root, ev.change_id)
+        changes.refresh(root, ev.change_id, after=after)
         emitted += 1
 
     if not ctx.obj.get("quiet"):
@@ -556,7 +557,7 @@ def _merge_verification_checks(root: Path, adapter: FrameworkAdapter | AgentAdap
     checks = adapter.verification_checks()
     if not checks:
         return
-    merge_adapter_provided(root / ".harness" / "verification.yaml", checks)
+    merge_adapter_provided(verification_yaml_path(root), checks)
 
 
 def _remove_verification_checks(root: Path, adapter: FrameworkAdapter | AgentAdapter) -> None:
@@ -572,7 +573,7 @@ def _remove_verification_checks(root: Path, adapter: FrameworkAdapter | AgentAda
     checks = adapter.verification_checks()
     if not checks:
         return
-    path = root / ".harness" / "verification.yaml"
+    path = verification_yaml_path(root)
     if not path.exists():
         return
     loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}

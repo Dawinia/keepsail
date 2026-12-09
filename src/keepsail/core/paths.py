@@ -96,90 +96,59 @@ def find_harness_root(start: Path) -> Path:
         current = current.parent
 
 
-def legacy_events_path(root: Path) -> Path:
-    """`.harness/events.jsonl` — the former single log of every Change.
-
-    Left untouched as history. It is read once, by `core.log_switch`, to decide
-    whether this workspace can switch to per-Change logs; nothing else reads it.
-    """
-    return root / ".harness" / "events.jsonl"
+def harness_dir(root: Path) -> Path:
+    """`.harness/` — the workspace's keepsail configuration area (owner input)."""
+    return root / ".harness"
 
 
-def changes_dir(root: Path) -> Path:
-    """`.harness/changes/` — one directory per Change (gitignored, per checkout)."""
-    return root / ".harness" / "changes"
+def derived_docs_path(root: Path) -> Path:
+    """`.harness/derived-docs.yaml` — derived-document definitions (owner input)."""
+    return root / ".harness" / "derived-docs.yaml"
 
 
-def _check_change_id(change_id: str) -> None:
-    if (not isinstance(change_id, str) or not change_id or change_id.startswith(".")
-            or any(c in change_id for c in "/\\:") or change_id != change_id.strip()):
-        raise ValueError(f"not a usable Change id: {change_id!r}")
+def doc_paths_path(root: Path) -> Path:
+    """`.harness/doc-paths.yaml` — documentation path patterns (owner input)."""
+    return root / ".harness" / "doc-paths.yaml"
 
 
-def change_dir(root: Path, change_id: str) -> Path:
-    """`.harness/changes/<change-id>/` — that Change's log, lock and journals."""
-    _check_change_id(change_id)
-    return changes_dir(root) / change_id
+def language_path(root: Path) -> Path:
+    """`.harness/language.yaml` — language profile (owner input)."""
+    return root / ".harness" / "language.yaml"
 
 
-# @knowledge:d-events-per-change-append-only
-def change_events_path(root: Path, change_id: str) -> Path:
-    """`.harness/changes/<change-id>/events.jsonl` — one Change's append-only log.
-
-    Reading or writing a Change touches only this file. The first use in a
-    workspace runs the one-time switch decision (`core.log_switch`), which
-    refuses while the former single log still holds an unfinished Change.
-    """
-    from keepsail.core.log_switch import ensure_switched
-
-    path = change_dir(root, change_id) / "events.jsonl"
-    ensure_switched(root)
-    return path
+def plan_paths_path(root: Path) -> Path:
+    """`.harness/plan-paths.yaml` — plan document path patterns (owner input)."""
+    return root / ".harness" / "plan-paths.yaml"
 
 
-def workspace_of_log(events_file: Path) -> Path:
-    """The workspace root that holds EVENTS_FILE.
-
-    A per-Change log sits at `<root>/.harness/changes/<id>/events.jsonl`; any other
-    log file (a replay copy, the former single log) sits at `<root>/.harness/<name>`.
-    """
-    parents = events_file.parents
-    if (len(parents) >= 4 and parents[1].name == "changes"
-            and parents[2].name == ".harness"):
-        return parents[3]
-    return events_file.parent.parent
+def review_governance_path(root: Path) -> Path:
+    """`.harness/review-governance.yaml` — historical review governance data (owner input)."""
+    return root / ".harness" / "review-governance.yaml"
 
 
-def change_log_paths(root: Path) -> list[Path]:
-    """Every existing per-Change log, sorted by Change id (no log is read).
-
-    Like change_events_path, it first requires the one-time switch (plan C1.4)."""
-    from keepsail.core.log_switch import ensure_switched
-
-    ensure_switched(root)
-    folder = changes_dir(root)
-    if not folder.is_dir():
-        return []
-    return sorted(p / "events.jsonl" for p in folder.iterdir()
-                  if p.is_dir() and not p.name.startswith(".")
-                  and (p / "events.jsonl").is_file())
+def legacy_policy_path(root: Path) -> Path:
+    """`.harness/policy.yaml` — retired review policy (read only to refuse it)."""
+    return root / ".harness" / "policy.yaml"
 
 
-def gate_blocks_path(root: Path) -> Path:
-    """`.harness/gate-blocks.jsonl` — append-only, best-effort local telemetry of
-    pre-tool-use gate BLOCK decisions (Stage 2). Observability only: NOT part of
-    the event stream, never drives state (see core/gate_blocks.py)."""
-    return root / ".harness" / "gate-blocks.jsonl"
+def review_checklists_path(root: Path) -> Path:
+    """`.harness/review-checklists.yaml` — review checklists (owner input)."""
+    return root / ".harness" / "review-checklists.yaml"
 
 
-def state_path(root: Path) -> Path:
-    """`.harness/state.yaml` — derived cache (lifecycle §3.8 reducer output)."""
-    return root / ".harness" / "state.yaml"
+def source_paths_path(root: Path) -> Path:
+    """`.harness/source-paths.yaml` — product source path patterns (owner input)."""
+    return root / ".harness" / "source-paths.yaml"
 
 
-def lock_path(root: Path, name: str) -> Path:
-    """`.harness/.<name>.lock` — cross-platform sentinels for serializing writes."""
-    return root / ".harness" / f".{name}.lock"
+def review_profiles_path(root: Path) -> Path:
+    """`.harness/review-profiles.local.yaml` — local review profiles (historical)."""
+    return root / ".harness" / "review-profiles.local.yaml"
+
+
+def gate_disabled_path(root: Path) -> Path:
+    """`.harness/gate-disabled` — the owner's disclosed gate kill switch (owner input)."""
+    return root / ".harness" / "gate-disabled"
 
 
 def sensors_yaml_path(root: Path) -> Path:
@@ -225,23 +194,6 @@ def verification_yaml_path(root: Path) -> Path:
 def review_recognition_path(root: Path) -> Path:
     """The user-recognized external review contract for new Changes."""
     return root / ".harness" / "review-recognition.yaml"
-
-
-def verification_results_dir(root: Path, change_id: str, ts: str) -> Path:
-    """`.harness/verification-results/<change_id>/<ts>` — per-run output archive.
-
-    The `VerificationRunner` sensor (Phase 8) writes captured check output and a
-    `summary.json` here. `ts` is an ISO-8601 UTC timestamp string (the run's
-    start time, produced by the runner) so concurrent / repeat runs for one
-    change never clobber each other.
-    """
-    return root / ".harness" / "verification-results" / change_id / ts
-
-
-def pending_reviews_dir(root: Path, change_id: str) -> Path:
-    """Per-change directory for transient review bundles (gitignored — input aid,
-    NOT the record of review; the record is the inlined verdict in the event)."""
-    return root / ".harness" / "pending-reviews" / change_id
 
 
 def canonical_relpath(root: Path, file: str | None) -> str | None:

@@ -15,7 +15,7 @@ from keepsail.adapters.framework.superpowers import (
     _parse_frontmatter,
 )
 from keepsail.core.events import Actor, Event, serialize_event
-from keepsail.core.paths import change_events_path
+from tests.change_logs import log as change_log
 
 
 def _seed_event(workspace: Path, change: str, event_type: str) -> None:
@@ -30,7 +30,7 @@ def _seed_event(workspace: Path, change: str, event_type: str) -> None:
         framework="superpowers",
         payload={},
     )
-    p = change_events_path(workspace, change)
+    p = change_log(workspace, change)
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("a", encoding="utf-8") as fh:
         fh.write(serialize_event(ev) + "\n")
