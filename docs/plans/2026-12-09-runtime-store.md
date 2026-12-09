@@ -7,6 +7,15 @@ stage: plan
 
 来源：owner 在本会话中的决定（2026-12-09）。背景：#179（分支 `2026-12-08-gate-source-of-truth`，CODE_REVIEW_REJECTED，暂停）。
 
+## 修订历史
+
+修订 2：修订 1 的计划评审（`codex-plan-5ab76adcaa9b-b6b19bd-20261209`）拒绝，3 个阻塞问题经核对属实：守卫只写了"扫描位置字符串 +
+一个反例"，分段拼接等旁路不在其内，也没写上限；daemon 的 pid 文件并非只由 `daemon.server` 使用（`daemon.supervisor` 读取并探测锁），
+且负责模块放在 store 外与验收矛盾；"不持路径"与验证结果对外给出的路径文本（`verify --json`、`summary.json`）未划界。两个非阻塞项
+（`pending-reviews` 有读取者、读取次数缺少可判定的基准）一并处理。按"修一类而不是修一处"，作者对 src 中全部文件写入点重新清点
+（`write_text`/`write_bytes`/`os.open`/`open(..., w|a)`/`os.replace`/`mkdir`/`unlink`/临时文件/`touch`），清单据此重写，
+新发现：`init` 创建旧单一日志与运行时目录、agent 配置合并的锁文件、attest 为派生状态写临时回放文件。
+
 ## 要解决的问题
 
 #179 让已结束的 Change 的目录可以移动之后，代码评审第 5–9 轮反复报出同一类缺陷：代码先拿到某个 Change 的日志路径，
@@ -19,8 +28,8 @@ stage: plan
   并用 `workspace_of_log(path)` 由路径反推工作区。
 - **一条命令多次定位并完整读同一个日志**（例如 `plan ready`：派生状态、写入前缀、校验、写后派生、刷新各读一次）。
 - **同样的写法也出现在其他运行时数据上**：context 会话记录由 `core/context.py` 与两个 daemon hook 各自拼路径、各自加锁；
-  验证结果目录、操作日志、门拦截记录同样由各处自行拼路径。另有两份已无人使用的数据：`.harness/sensor-results/`（只有 `init`
-  创建，无人读写）与 `.harness/pending-reviews/`（只有 `status` 读取其中的 `draft.packet.json`，src 中已无写入者）。
+  验证结果目录、操作日志、门拦截记录同样由各处自行拼路径。另有两份遗留数据：`.harness/sensor-results/`（只有 `init`
+  创建，无人读写）与 `.harness/pending-reviews/`（src 中已无写入者，只剩 `status` 读取其中旧的 `draft.packet.json`）。
 
 文档 `docs/implementation-architecture.md` §10 写的是"纯逻辑留在 core/、不做 I/O，I/O 放在专门模块"，但只有 import-linter
 的 `core-is-base` 合同被执行，它只管层间导入方向，不管谁持有运行时文件路径、谁做 I/O，于是偏离逐处累积。
@@ -67,18 +76,22 @@ stage: plan
 
 | 运行时数据 | 位置 | 负责模块 |
 |---|---|---|
-| Change 记录：日志、派生摘要、Change 锁、completion 日志；派生索引 `state.yaml` 与其锁；旧单一日志与一次性切换 | `.harness/changes/<id>/`、`.harness/state.yaml`、`.harness/.state.lock`、`.harness/events.jsonl` 及切换锁 | `keepsail.store` 的 Change 部分 |
+| Change 记录：日志、派生摘要、Change 锁、completion 日志；派生索引 `state.yaml` 与其锁；旧单一日志（含 `init` 创建空文件）与一次性切换及其锁 | `.harness/changes/<id>/`、`.harness/state.yaml`、`.harness/.state.lock`、`.harness/events.jsonl`、切换锁 | `keepsail.store` 的 Change 部分 |
 | context 会话记录（会话指针、启动、条目、清单、陈述、回执、轮次）及其锁 | `.harness/operation-logs/context/` | `keepsail.store` 的 context 部分 |
 | 尽力而为的操作日志 | `.harness/operation-logs/<子目录>/` | `keepsail.store` 的操作日志部分 |
 | 门拦截记录 | `.harness/gate-blocks.jsonl` | `keepsail.store` 的门拦截部分 |
-| 验证运行归档 | `.harness/verification-results/` | `keepsail.store` 的验证结果部分 |
-| 观察进程的 pid 与日志 | `.harness/daemon.pid`、`.harness/daemon.log` | `keepsail.daemon.server`（已是唯一使用者，进程自身的文件） |
-| agent 宿主配置及备份 | `.claude/settings.local.json`、`.codex/hooks.json` 及其备份 | 对应的 agent adapter（`init` 的展示路径改由 adapter 提供） |
+| 验证运行归档（各检查输出、`summary.json`） | `.harness/verification-results/` | `keepsail.store` 的验证结果部分 |
+| 观察进程文件：pid 文件（写入、持锁、存活探测）与进程日志 | `.harness/daemon.pid`、`.harness/daemon.log` | `keepsail.store` 的观察进程部分（`daemon.server` 与 `daemon.supervisor` 经它访问） |
+| agent 宿主配置、其备份与合并锁 | `.claude/settings.local.json`、`.codex/hooks.json`、备份及合并锁 | `keepsail.adapters.agent`（合并逻辑与各 adapter 给出的相对位置；`init` 的展示路径改由 adapter 提供） |
 
-- 删除无人使用的数据：`init` 不再创建 `.harness/sensor-results/`；`status` 不再读取 `.harness/pending-reviews/`
-  （src 中已无写入者），`core.paths.pending_reviews_dir` 删除。gitignore 块的内容不变。
-- 明确不属于运行时数据：`.harness/scratch/`（agent 自己的工作笔记，keepsail 只在门中按路径规则判断）、`.harness/gate-disabled`
-  （owner 的开关，hook 只读其存在）、`.harness/review-profiles.local.yaml` 与其他 owner 配置、Git 中的记录。
+- `init` 创建运行时区域（目录与空的旧单一日志）改为调用各负责模块完成，结果不变。
+- 删除两项遗留数据（用户可见的例外，见"限制"）：`.harness/sensor-results/` 只有 `init` 创建、src 中无人读写，`init` 不再创建；
+  `.harness/pending-reviews/` 在 src 中已无写入者，只有 `status` 读取其中旧的 `draft.packet.json` 显示评审进度——移除这一遗留读取
+  （已存在的本地旧 packet 不再显示），`core.paths.pending_reviews_dir` 删除。gitignore 块的内容不变。
+- 不属于运行时数据（各自的写入方式不变）：系统临时目录中的临时文件（bite-test 沙箱、`gh` 正文、同步检查副本）；Git 中的产品与记录
+  （知识记录与信号、决定记录、派生文档、`.harness/attestations/`、AGENTS.md、.gitignore、CI 工作流）；owner 配置的写入（`init`、
+  `policy`、`adapter` 写的 `.harness/*.yaml`）。另外：`.harness/scratch/`（agent 自己的工作笔记，keepsail 只在门中按路径规则判断）、`.harness/gate-disabled`
+  （owner 的开关，hook 只读其存在）、`.harness/review-profiles.local.yaml` 与其他 owner 配置。这些 owner 输入的位置只由 `keepsail.core.paths` 给出（见 GUARD）。
 - 实施中若发现清单外的运行时数据，加入清单并按同一原则处理，在实现记录中列出。
 
 ### CHANGE-ACCESS Change 记录的访问
@@ -87,34 +100,59 @@ stage: plan
   ledger 与知识输入、报告事实、检查结论都由这个值派生。公开接口不返回运行时文件路径。
 - 写入按 id：负责模块在该 Change 的锁内读取日志并以读到的内容校验，然后追加，返回追加后的视图；completion 事务与其恢复在
   负责模块内完成。列出全部 Change、派生摘要与 `state.yaml` 的维护也在负责模块内。
-- "由 Change id 找到它的存储位置"只在负责模块的一处实现——#179 的归档只需改这一处及其加锁，调用方不变。
+- "由 Change id 找到它的存储位置"只在负责模块的一处实现。#179 重做归档时，定位、列出、移动与追加之间的交错只需在负责模块内部
+  处理，调用方不变；本 Change 不声称归档因此无竞态，那些窗口仍由 #179 验收。
 - 派生与校验函数（reducer、事件读取、ledger 折叠、知识输入、写入前校验、评审依据、风险边界、交付义务、PR 元数据、
-  attestation 构建等）只接收视图或其值，不接收日志路径，不由路径反推工作区。attest 回放副本由其字节构造视图。
+  attestation 构建等）只接收视图或其值，不接收日志路径，不由路径反推工作区。attest 回放副本与 attestation 中的生命周期快照由其字节构造视图，
+  不再为派生状态写临时回放文件。
 - 一致性与 main 相同：不加锁的读取看到某一时刻的完整前缀，末尾不完整行的处理不变；写入的锁内"校验 → 追加"不变；锁顺序不变
   （Change 锁先于状态锁，从不嵌套）。
 
 ### OTHER-STORES 其余运行时数据
 
-- 清单中其余各项同样只经负责模块访问：调用方按标识读写，拿到值；锁（例如 context 会话锁）只由负责模块持有，daemon hook 不再
-  自己加锁或拼路径。
+- 清单中其余各项同样只经负责模块访问：调用方按标识读写，拿到值；锁（例如 context 会话锁、pid 文件锁）只由负责模块持有，daemon
+  hook 与 supervisor 不再自己加锁或拼路径。
+- **路径文本与访问能力分开。** 负责模块返回的值可以包含供人查看或作为既有证据记录的路径文本（例如验证结果中仓库相对的
+  `summary_path`、`output_path`，它们照旧出现在 `verify --json`、`summary.json` 与事件中，内容不变）。这类文本只用于显示与记录：
+  keepsail 代码不以它去定位、读取或写入运行时文件；需要其内容时（例如检查输出的摘要值）经负责模块按标识取得。
 
 ### GUARD 守卫
 
-- `.importlinter` 增加合同：`keepsail.core` 不导入 `keepsail.store`；`keepsail.store` 的私有部分只被 `keepsail.store` 导入。
+守卫让新出现的同类写法在本地失败；它能识别的形式与上限如下：
+
+- **导入边界**（`.importlinter` 新合同）：`keepsail.core` 不导入 `keepsail.store`；`keepsail.store` 的私有部分（存储位置、文件锁、
+  原子写入、旧单一日志读取器）只被 `keepsail.store` 导入——负责模块以外的代码因此无法取得运行时位置函数，也无法对运行时文件加锁。
   现有 `core-is-base` 合同与其知识记录不改。
-- 一个测试扫描 src：清单中的运行时位置只在其负责模块中出现；该测试对一个最小反例确实失败。
+- **位置构造扫描**（对 src 的静态语法扫描测试）：在负责模块以外，以下形式都使测试失败：
+  1. 构造路径时使用 `.harness` 或以 `.harness/` 开头的字符串（作为 `/` 的操作数，或 `Path()`、`joinpath`、`os.path.join`、`open` 的参数），
+     owner 输入的位置除外——它们只经 `keepsail.core.paths` 的位置函数给出（本 Change 把各处对 owner 输入位置的拼接集中到这些函数，
+     读取方式不变）；门在 `gates.decisions` 中以字符串比较的硬编码白名单不属于路径构造，保持原样（`d-gate-governs-git-product`）；
+  2. 构造路径时使用运行时位置的段名（如 `changes`、`events.jsonl`、`state.yaml`、`operation-logs`、`gate-blocks.jsonl`、
+     `verification-results`、`daemon.pid`、锁文件名），无论拼在什么值上（例如 `harness / "operation-logs"`）；与运行时数据无关的
+     同名用法（例如 openspec 的 `openspec/changes`）列入测试中的明确例外并写明理由。
+- **接口形态**：`keepsail.store` 的公开函数不以 `Path` 返回运行时文件位置（按类型注解检查）；core 中的派生与校验函数不接收日志路径。
+- **反例**：守卫测试对每种形式各带一个最小反例并断言其失败——完整位置字面量、分段拼接、在变量上拼接段名、`os.path.join`、
+  `Path(".harness/…")`、导入 store 私有模块、在 store 外调用文件锁。
+- **上限**（如实写入知识记录）：运行时才算出的字符串（来自配置、变量拼接或外部输入）不能被静态识别；把显示用的路径文本拿去访问
+  文件也不能被静态识别。这两类由知识记录的评审条款覆盖，代码评审对照它检查。
 - 以 `keepsail knowledge new` 提出一条约束候选，措辞为一般原则（每一份运行时数据只有一个负责模块，其余代码拿值、不持有其路径），
-  可执行检查覆盖整份清单，并经 `keepsail knowledge bite-test` 确认会拦截。认可由 owner 进行；认可之前不附加 `@knowledge:` 锚点。
+  写明上述上限；可执行检查运行上述合同与扫描（只读、可重入，不写缓存或临时文件到工作区），并经 `keepsail knowledge bite-test`
+  确认会拦截。认可由 owner 进行；认可之前不附加 `@knowledge:` 锚点。
 
 ### COST 读取次数
 
-- 一条命令对同一个视图的派生不再重复读日志；写入返回追加后的视图，命令不为写后状态再读一次。验收用读取计数测试：
-  `plan ready`、`status <id>`、`implementation record` 与一次 PreToolUse hook 调用中，相关 Change 日志的读取次数不多于其所需的视图数。
+- 派生不重读：同一视图上的所有派生不再读日志；写入返回追加后的视图，写后状态与派生摘要的刷新由它得出，不为此再读日志。
+- 可判定的上限（读取计数测试，计"读取该 Change 日志文件内容"的次数）：
+  - `status <id>`：至多 1 次；
+  - `plan ready`、`implementation record`（各含一次追加）：写入前的视图 1 次 + 锁内校验 1 次，共至多 2 次；
+  - 一次 PreToolUse hook 调用：普通路径不读 Change 日志（与 main 一样读 `state.yaml`）；`--context` 路径对会话绑定的 Change 至多 1 次。
+- 与过去 Change 数量的关系不变（`p-reuse-settled-results-v2`）：列表命令照旧读各 Change 的派生摘要、只重折叠缺失或落后的；
+  单个 Change 的命令不读其他 Change 的日志。
 
 ## 限制
 
 - 不改变用户可见的行为：事件格式、日志位置、`state.yaml` 与 `summary.json` 的内容、门的决定、CLI 输出与退出码不变；唯一例外是上面
-  列出的两项无人使用数据的删除。不实施归档，不改门的判定。
+  列出的两项遗留数据的删除（`status` 不再显示旧的 `pending-reviews` packet）。不实施归档，不改门的判定。
 - `d-events-per-change-append-only`、`d-state-pure-fold` 的义务不变；其锚点随代码移动，完成后复核并 reconcile。
 - core 中读取 Git 对象与 owner 配置的现状不在本 Change 内（属于更大的纯逻辑/I/O 分离问题，未出现本类缺陷）。
 - 运行时数据按 checkout 存放的现状不变（worktree 问题另行记录）。
@@ -128,8 +166,7 @@ stage: plan
 - `lint-imports`（全部合同）、守卫测试（含反例失败）、`ruff`、`mypy` 通过。
 - 全量测试通过，且除测试准备代码与两项删除对应的测试外，断言不变。
 - 读取计数测试（COST）通过。
-- src 中 `keepsail.store` 以外不再出现 `change_events_path`、`change_log_paths`、`EventWriter(`、`exclusive_file_lock`、
-  `context_path` 或清单中的运行时位置字符串；派生与校验函数的签名不含日志路径参数。
+- 守卫（合同、位置构造扫描、接口形态）通过，且每个反例都使其失败；清单中每个位置只出现在表中所列的负责模块。
 - 知识约束候选已提出并 bite-test 为"bites"；`keepsail knowledge check --changed`、`keepsail doc check` 与 `keepsail verify` 通过；
   `d-events-per-change-append-only`、`d-state-pure-fold` 复核后 reconcile。
 - `docs/implementation-architecture.md` 按 PRINCIPLE 更新。
