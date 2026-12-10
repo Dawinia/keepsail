@@ -10,12 +10,12 @@ Recognized forms: a string literal, or a module-level string constant of the sam
 module, used where a path is built (an operand of `/`, an argument of `Path`,
 `joinpath`, `os.path.join` or `open`, positional or keyword) whose `/`- or
 `\\`-separated segments include `.harness`, a runtime segment or a lock file name;
-`harness_dir(...)`, directly or through a name bound to it, as the left operand of `/`,
-the receiver of `joinpath` or an argument (positional or keyword) of `Path`,
-`os.path.join` or `open`; importing the store's private parts; and taking a file lock
-(`exclusive_file_lock`, `fcntl`/`msvcrt`, or a `flock`/`lockf`/`locking` call). An
-exception names a same-named segment that is not keepsail runtime data and how many uses
-it allows, so a new use still fails.
+`harness_dir(...)`, directly or through a name bound to it (`=`, annotated `=`, `:=`),
+as the left operand of `/`, the receiver of `joinpath` or an argument (positional or
+keyword) of `Path`, `os.path.join` or `open`; importing the store's private parts; and
+taking a file lock (`exclusive_file_lock`, `fcntl`/`msvcrt`, or a
+`flock`/`lockf`/`locking` call). An exception names a same-named segment that is not
+keepsail runtime data and how many uses it allows, so a new use still fails.
 
 Ceiling (also recorded in the knowledge record): strings computed at run time
 (configuration, function arguments, variables other than module-level string
@@ -94,12 +94,18 @@ def _module_constants(tree: ast.Module) -> dict[str, str]:
 
 
 def _owner_dir_names(tree: ast.Module) -> set[str]:
-    """Names bound to `harness_dir(...)` anywhere in the module."""
+    """Names bound to `harness_dir(...)` anywhere in the module: plain, annotated and
+    assignment-expression bindings (`h = ...`, `h: Path = ...`, `(h := ...)`)."""
     names = set()
     for node in ast.walk(tree):
-        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
-                and _call_name(node.value) == _OWNER_DIR):
-            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        if isinstance(node, ast.Assign):
+            value, targets = node.value, node.targets
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+            value, targets = node.value, [node.target]
+        else:
+            continue
+        if isinstance(value, ast.Call) and _call_name(value) == _OWNER_DIR:
+            names.update(t.id for t in targets if isinstance(t, ast.Name))
     return names
 
 
@@ -225,6 +231,8 @@ def test_an_excepted_segment_used_once_more_is_caught() -> None:
     'h = harness_dir(root)\np = Path(h) / "x.yaml"',           # ... bound, Path(h)
     'f = open(file=".harness/state.yaml")',                   # keyword argument
     'f = open(file=harness_dir(root))',                       # owner dir as keyword argument
+    'h: Path = harness_dir(root)\np = h / "x.yaml"',           # annotated binding
+    'if (h := harness_dir(root)):\n    p = h.joinpath("x.yaml")',  # assignment expression
     'import fcntl',                                           # lock module
     'from msvcrt import locking',                             # lock module (Windows)
     'os.lockf(fd, 1, 0)',                                     # lock call
