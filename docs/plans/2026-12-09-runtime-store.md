@@ -14,7 +14,8 @@ owner 与作者复盘后认定，评审不收敛的原因在计划本身：附�
 门在并发时沿用基线的重读、owner 2026-12-10 对索引修复的决定、记录中"读写一个 Change 只读它自己的日志"一句），完整的评审只能拒绝；
 守卫候选记录声称的识别能力也超出了计划所需。本修订只改四处：增加"主线与判定标准"；COST 的上限限定在常态，列出沿用基线的例外；
 以 owner 对索引修复的决定替换"单个 Change 的命令不读其他 Change 的日志"，并为该记录提出后继记录；GUARD 写明扫描是只看字面量的
-粗粒度黑名单。其余承诺、限制与验收不变。
+粗粒度黑名单。其余承诺、限制与验收不变。修订 3 的第一次提交（评审 `codex-plan-e69554a4b10f-2d3cbab-20261210` 拒绝）未在计划中列出
+后继记录对旧单一日志读取的第二处修改，现已在"依据"与"限制"中列出。
 
 修订 2：修订 1 的计划评审（`codex-plan-5ab76adcaa9b-b6b19bd-20261209`）拒绝，3 个阻塞问题经核对属实：守卫只写了"扫描位置字符串 +
 一个反例"，分段拼接等旁路不在其内，也没写上限；daemon 的 pid 文件并非只由 `daemon.server` 使用（`daemon.supervisor` 读取并探测锁），
@@ -56,7 +57,8 @@ owner 与作者复盘后认定，评审不收敛的原因在计划本身：附�
 
 - **d-events-per-change-append-only**：每个 Change 自己的日志是该 Change 的事实源，只追加，状态是确定性折叠；读写一个 Change
   只读写它自己的日志。最后一句与基线已有、本 Change 原样保留的索引修复行为不一致（见 COST）；本 Change 提出后继记录
-  `d-events-per-change-append-only-v2`，其余义务逐字不变，只为该句加上索引修复的例外，由 owner 认可。本 Change 不改变其他义务，
+  `d-events-per-change-append-only-v2`，由 owner 认可。它只改两处，都与 main 的行为相同：为该句加上索引修复的例外；旧单一日志
+  除用于切换决定外，还由 `init` 读取以显示既有工作区的文件（main 的 `init` 预检即读取其内容）。其余义务逐字不变。本 Change 不改变其他义务，
   只改变实现它的代码位置。
 - **d-state-pure-fold**：状态是对事件日志的纯左折叠。
 - **d-keepsail-core-is-base**：core 是基础层，不导入 cli/gates/sensors/engineering。
@@ -178,7 +180,7 @@ owner 与作者复盘后认定，评审不收敛的原因在计划本身：附�
 
 - 不改变用户可见的行为：事件格式、日志位置、`state.yaml` 与 `summary.json` 的内容、门的决定、CLI 输出与退出码不变；唯一例外是上面
   列出的两项遗留数据的删除（`status` 不再显示旧的 `pending-reviews` packet）。不实施归档，不改门的判定。
-- `d-events-per-change-append-only` 的义务除上述索引修复的例外外不变，`d-state-pure-fold` 的义务不变；锚点随代码移动。合并前后继记录须经
+- `d-events-per-change-append-only` 的义务除上述两处例外（索引修复；`init` 为显示读取旧单一日志）外不变，`d-state-pure-fold` 的义务不变；锚点随代码移动。合并前后继记录须经
   owner 认可，锚点改指后继记录，复核后 reconcile。
 - core 中读取 Git 对象与 owner 配置的现状不在本 Change 内（属于更大的纯逻辑/I/O 分离问题，未出现本类缺陷）。
 - 运行时数据按 checkout 存放的现状不变（worktree 问题另行记录）。
