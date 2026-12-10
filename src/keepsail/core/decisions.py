@@ -18,6 +18,7 @@ from typing import Literal
 import yaml
 
 from keepsail.core.frontmatter import split_frontmatter
+from keepsail.core.paths import knowledge_config_path
 
 DecisionStatus = Literal["proposed", "ratified", "superseded", "retired"]
 Authority = Literal["constraint", "guidance"]
@@ -139,7 +140,7 @@ class RecordError:
 
 def records_dir_name(workspace_root: Path) -> str:
     """The configured records directory (repository-relative POSIX path)."""
-    config = workspace_root / CONFIG_PATH
+    config = knowledge_config_path(workspace_root)
     if not config.is_file():
         return DEFAULT_RECORDS_DIR
     raw = yaml.safe_load(config.read_text(encoding="utf-8"))

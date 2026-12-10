@@ -12,7 +12,6 @@ they meet only through events.jsonl / state.yaml.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import logging
 import os
@@ -31,10 +30,10 @@ __all__ = ["daemonize", "main", "run_observer_host"]
 _log = logging.getLogger(__name__)
 
 
-# The observer host is POSIX-only. Keep its fork/flock behavior unchanged while
-# making platform-specific stdlib members opaque to mypy on native Windows.
+# The observer host is POSIX-only. Keep its fork behavior unchanged while making
+# platform-specific stdlib members opaque to mypy on native Windows (the pid-file
+# lock is `keepsail.store.daemon_files`'s).
 _posix_os: Any = os
-_posix_fcntl: Any = fcntl
 
 
 # -- JSON-lines logging (unchanged) ---------------------------------------

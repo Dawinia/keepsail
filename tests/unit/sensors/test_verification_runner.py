@@ -1302,7 +1302,8 @@ def test_baseline_lifecycle_clean_passes(tmp_path: Path) -> None:
     root = _harness_root(tmp_path)
     _seed_events(root, "ch", _plan_items(tier="Normal"))
     res = _baseline_lifecycle_ordering(
-        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch")
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
     )
     assert res.status == "pass"
     assert res.must_pass is True
@@ -1315,7 +1316,8 @@ def test_baseline_lifecycle_corrupt_fails_with_report(tmp_path: Path) -> None:
     # plan_ready as a first event (no intent_declared) is an ordering violation.
     _seed_events(root, "ch", [("plan_ready", {})])
     res = _baseline_lifecycle_ordering(
-        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch")
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
     )
     assert res.status == "fail"
     assert res.must_pass is True
@@ -1352,7 +1354,10 @@ def test_baseline_scope_no_drift_passes(tmp_path: Path) -> None:
     (root / "src" / "f.py").write_text("x\n")
     _git(root, "add", "src/f.py")
     _git(root, "commit", "-m", "in-scope change")
-    res = _baseline_scope_vs_plan("ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"))
+    res = _baseline_scope_vs_plan(
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
+    )
     assert res.status == "pass"
     assert res.must_pass is False
 
@@ -1365,7 +1370,10 @@ def test_baseline_scope_out_of_scope_fails(tmp_path: Path) -> None:
     (root / "rogue.py").write_text("y\n")  # outside declared scope
     _git(root, "add", "rogue.py")
     _git(root, "commit", "-m", "out-of-scope change")
-    res = _baseline_scope_vs_plan("ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"))
+    res = _baseline_scope_vs_plan(
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
+    )
     assert res.status == "fail"
     assert res.must_pass is False  # advisory: never fails verdict
     assert res.output_path is not None
@@ -1380,7 +1388,10 @@ def test_baseline_scope_empty_declared_passes(tmp_path: Path) -> None:
     root = _harness_root(tmp_path)
     _git_repo_with_main(root)
     _seed_events(root, "ch", _plan_items(tier="Normal"))  # no scope.files
-    res = _baseline_scope_vs_plan("ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"))
+    res = _baseline_scope_vs_plan(
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
+    )
     assert res.status == "pass"
 
 
@@ -1389,7 +1400,10 @@ def test_baseline_scope_git_unavailable_passes_with_note(tmp_path: Path) -> None
     # CANNOT assert drift, so it passes with an explanatory note (no crash).
     root = _harness_root(tmp_path)
     _seed_events(root, "ch", _plan_items(scope_files=["src/"], tier="Normal"))
-    res = _baseline_scope_vs_plan("ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"))
+    res = _baseline_scope_vs_plan(
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
+    )
     assert res.status == "pass"
     assert res.must_pass is False
     assert res.output_path is not None
@@ -1414,7 +1428,10 @@ def test_baseline_scope_directory_entry_no_longer_covers_files_under_it(
     (root / "tests" / "unit" / "x.py").write_text("x\n")
     _git(root, "add", "tests/unit/x.py")
     _git(root, "commit", "-m", "file under a declared directory entry")
-    res = _baseline_scope_vs_plan("ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"))
+    res = _baseline_scope_vs_plan(
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
+    )
     assert res.status == "fail"
     assert res.must_pass is False  # still advisory
     assert res.output_path is not None

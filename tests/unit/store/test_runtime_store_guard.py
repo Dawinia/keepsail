@@ -6,10 +6,21 @@ import the store's private parts or take a file lock; the store's public functio
 return values, never runtime file locations; core derivations take values, not log
 paths. Each form the scan recognizes has a minimal counterexample below.
 
+Recognized forms: a string literal, or a module-level string constant of the same
+module, used where a path is built (an operand of `/`, an argument of `Path`,
+`joinpath`, `os.path.join` or `open`) whose `/`- or `\\`-separated segments include
+`.harness`, a runtime segment or a lock file name; any path built from
+`harness_dir(...)` (directly or through a name bound to it); importing the store's
+private parts; and taking a file lock (`exclusive_file_lock`, `fcntl`/`msvcrt`, or a
+`flock`/`lockf`/`locking` call). An exception names a same-named segment that is not
+keepsail runtime data and how many uses it allows, so a new use still fails.
+
 Ceiling (also recorded in the knowledge record): strings computed at run time
-(configuration, variables, external input) cannot be recognized statically, and
-neither can display path text (e.g. `summary_path`) being used to open a file.
-Code review covers those against the record's review clause.
+(configuration, function arguments, variables other than module-level string
+constants, external input) cannot be recognized statically; neither can display
+path text (e.g. `summary_path`) being used to open a file, nor a lock primitive
+reached under another name than those above. Code review covers those against the
+record's review clause.
 """
 from __future__ import annotations
 
@@ -29,21 +40,33 @@ RUNTIME_SEGMENTS = frozenset({
     "sensor-results", "pending-reviews", "context", ".switch.json",
 })
 
-# Same-named segments that are not keepsail runtime data, each with its reason.
-EXCEPTIONS: dict[tuple[str, str], str] = {
-    ("adapters/framework/openspec.py", "changes"):
-        "openspec's own `openspec/changes/` artifact directory (framework input)",
-    ("adapters/reviewer/codex_cli.py", "events.jsonl"):
-        "the Codex CLI's own telemetry file inside a reviewer run directory",
+# Same-named segments that are not keepsail runtime data: (file, segment) -> (the
+# number of uses allowed, the reason). A further use in that file still fails.
+EXCEPTIONS: dict[tuple[str, str], tuple[int, str]] = {
+    ("adapters/framework/openspec.py", "changes"): (
+        5, "openspec's own `openspec/changes/` artifact directory (framework input)"),
+    ("adapters/reviewer/codex_cli.py", "events.jsonl"): (
+        1, "the Codex CLI's own telemetry file inside a reviewer run directory"),
 }
 
-_PATH_CALLS = frozenset({"Path", "PurePath", "PurePosixPath", "joinpath", "join", "open"})
+_PATH_CALLS = frozenset({"Path", "PurePath", "PurePosixPath", "PureWindowsPath", "joinpath",
+                         "join", "open"})
+_LOCK_CALLS = frozenset({"exclusive_file_lock", "flock", "lockf", "locking"})
+_LOCK_MODULES = frozenset({"fcntl", "msvcrt"})
 _PRIVATE = ("keepsail.store._",)
+_OWNER_DIR = "harness_dir"
 
 
-def _is_runtime_text(value: str) -> bool:
-    return (value == ".harness" or value.startswith(".harness/")
-            or value in RUNTIME_SEGMENTS or value.endswith(".lock"))
+def _segments(value: str) -> list[str]:
+    return [s for s in value.replace("\\", "/").split("/") if s]
+
+
+def _runtime_segment(value: str) -> str | None:
+    """The first segment of VALUE that names runtime data (or `.harness`), else None."""
+    for segment in _segments(value):
+        if segment == ".harness" or segment in RUNTIME_SEGMENTS or segment.endswith(".lock"):
+            return segment
+    return None
 
 
 def _call_name(node: ast.Call) -> str | None:
@@ -54,31 +77,78 @@ def _call_name(node: ast.Call) -> str | None:
     return None
 
 
+def _module_constants(tree: ast.Module) -> dict[str, str]:
+    """Module-level names bound once to a string literal (`NAME = "..."`)."""
+    seen: dict[str, list[ast.AST]] = {}
+    for node in tree.body:
+        targets = (node.targets if isinstance(node, ast.Assign)
+                   else [node.target] if isinstance(node, ast.AnnAssign) and node.value else [])
+        for target in targets:
+            if isinstance(target, ast.Name):
+                seen.setdefault(target.id, []).append(node.value)  # type: ignore[union-attr]
+    return {name: values[0].value for name, values in seen.items()
+            if len(values) == 1 and isinstance(values[0], ast.Constant)
+            and isinstance(values[0].value, str)}
+
+
+def _owner_dir_names(tree: ast.Module) -> set[str]:
+    """Names bound to `harness_dir(...)` anywhere in the module."""
+    names = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+                and _call_name(node.value) == _OWNER_DIR):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    return names
+
+
 def scan(source: str, rel: str,
-         exceptions: dict[tuple[str, str], str] = EXCEPTIONS) -> list[str]:
-    """Every runtime-location construction, private-store import and file lock in SOURCE."""
+         exceptions: dict[tuple[str, str], tuple[int, str]] = EXCEPTIONS) -> list[str]:
+    """Every runtime-location construction, owner-input location built outside
+    `keepsail.core.paths`, private-store import and file lock in SOURCE."""
+    tree = ast.parse(source)
+    constants = _module_constants(tree)
+    owner_dirs = _owner_dir_names(tree)
     found: list[str] = []
+    excepted: dict[str, int] = {}
 
     def hit(node: ast.AST, what: str) -> None:
         found.append(f"{rel}:{getattr(node, 'lineno', 0)}: {what}")
 
     def literal(node: ast.AST, ctx: ast.AST) -> None:
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and _is_runtime_text(
-                node.value) and (rel, node.value) not in exceptions:
-            hit(ctx, f"runtime location {node.value!r}")
+        value = (node.value if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                 else constants.get(node.id) if isinstance(node, ast.Name) else None)
+        segment = _runtime_segment(value) if value is not None else None
+        if segment is None:
+            return
+        if (rel, segment) in exceptions:
+            excepted[segment] = excepted.get(segment, 0) + 1
+            if excepted[segment] <= exceptions[(rel, segment)][0]:
+                return
+        hit(ctx, f"runtime location {value!r}")
 
-    for node in ast.walk(ast.parse(source)):
+    def owner_dir(node: ast.AST) -> bool:
+        return ((isinstance(node, ast.Call) and _call_name(node) == _OWNER_DIR)
+                or (isinstance(node, ast.Name) and node.id in owner_dirs))
+
+    for node in ast.walk(tree):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
             literal(node.left, node)
             literal(node.right, node)
+            if owner_dir(node.left):
+                hit(node, "owner-input location built outside keepsail.core.paths")
         elif isinstance(node, ast.Call):
             name = _call_name(node)
             if name in _PATH_CALLS:
                 for arg in node.args:
                     literal(arg, node)
-            if name == "exclusive_file_lock":
+                if name == "joinpath" and isinstance(node.func, ast.Attribute) and owner_dir(
+                        node.func.value):
+                    hit(node, "owner-input location built outside keepsail.core.paths")
+            if name in _LOCK_CALLS:
                 hit(node, "file lock outside the store")
         elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module in _LOCK_MODULES:
+                hit(node, f"file lock module {node.module} outside the store")
             if node.module.startswith(_PRIVATE) or (
                     node.module == "keepsail.store"
                     and any(alias.name.startswith("_") for alias in node.names)):
@@ -87,6 +157,8 @@ def scan(source: str, rel: str,
             for alias in node.names:
                 if alias.name.startswith(_PRIVATE):
                     hit(node, f"private store import {alias.name}")
+                if alias.name in _LOCK_MODULES:
+                    hit(node, f"file lock module {alias.name} outside the store")
     return found
 
 
@@ -106,12 +178,20 @@ def test_no_runtime_location_outside_its_owner() -> None:
 
 
 def test_exceptions_are_still_needed() -> None:
-    """An exception that no longer matches anything is removed, not kept as a hole."""
+    """Each exception allows exactly the uses its file has: one that no longer matches
+    is removed, not kept as a hole, and a further use is not silently admitted."""
     sources = dict(_sources())
-    for (rel, segment), reason in EXCEPTIONS.items():
+    for (rel, segment), (count, reason) in EXCEPTIONS.items():
         assert reason
-        hits = scan(sources[rel], rel, exceptions={})
-        assert any(h.endswith(f"runtime location {segment!r}") for h in hits), (rel, segment)
+        hits = [h for h in scan(sources[rel], rel, exceptions={})
+                if _runtime_segment(h.split("runtime location ", 1)[-1].strip("'\"")) == segment]
+        assert len(hits) == count, (rel, segment, hits)
+
+
+def test_an_excepted_segment_used_once_more_is_caught() -> None:
+    rel, segment = "adapters/reviewer/codex_cli.py", "events.jsonl"
+    snippet = 'a = run / "events.jsonl"\nb = other / "events.jsonl"'
+    assert len(scan(snippet, rel, exceptions={(rel, segment): (1, "x")})) == 1
 
 
 @pytest.mark.parametrize("snippet", [
@@ -127,6 +207,15 @@ def test_exceptions_are_still_needed() -> None:
     'from keepsail.store import _lock',                       # private part via package
     'import keepsail.store._writer',                          # private module import
     'with exclusive_file_lock(p):\n    pass',                # lock outside the store
+    'p = base / "changes/events.jsonl"',                      # several segments in one literal
+    'from pathlib import Path\np = Path(r".harness\\state.yaml")',  # Windows separator
+    'LOG = ".harness/events.jsonl"\np = root / LOG',          # module-level constant
+    'p = harness_dir(root) / "adapters.yaml"',                # owner input outside core.paths
+    'h = harness_dir(root)\np = h / "sensors.yaml"',          # ... through a bound name
+    'p = harness_dir(root).joinpath("gates.yaml")',           # ... through joinpath
+    'import fcntl',                                           # lock module
+    'from msvcrt import locking',                             # lock module (Windows)
+    'os.lockf(fd, 1, 0)',                                     # lock call
 ])
 def test_counterexample_is_caught(snippet: str) -> None:
     assert scan(snippet, "cli/example.py"), snippet

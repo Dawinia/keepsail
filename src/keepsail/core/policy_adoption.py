@@ -19,8 +19,8 @@ import yaml
 
 from keepsail.core.approval import ApprovalError, digest_record, resolve_contract_base
 from keepsail.core.delivery_policy import parse_delivery_policy, require_activatable_policy
-from keepsail.core.paths import verification_yaml_path
-from keepsail.core.risk_boundary import POLICY_PATH, read_policy_side
+from keepsail.core.paths import review_recognition_path, verification_yaml_path
+from keepsail.core.risk_boundary import read_policy_side
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.strict_yaml import literal_paths, parse_unique_yaml
 from keepsail.core.verification_config import parse_verification_config, required_check_contract
@@ -103,7 +103,7 @@ def trusted_policy_enabled(root: Path) -> bool:
 
 
 def workspace_policy_state(root: Path) -> str:
-    path = root / POLICY_PATH
+    path = review_recognition_path(root)
     if not path.exists():
         return "missing"
     raw = parse_unique_yaml(path.read_text(encoding="utf-8"))
@@ -124,5 +124,5 @@ def enable_policy(root: Path, choice: PolicyChoice) -> dict[str, Any]:
                             "adoption commit, or edit it before committing")
     verification = verification_yaml_path(root)
     policy = build_enabled_policy(choice, verification.read_text(encoding="utf-8"))
-    (root / POLICY_PATH).write_text(render_policy(policy), encoding="utf-8", newline="\n")
+    review_recognition_path(root).write_text(render_policy(policy), encoding="utf-8", newline="\n")
     return policy

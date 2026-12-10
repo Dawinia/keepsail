@@ -212,13 +212,28 @@ def _current_summary(root: Path, change_id: str, *, force: bool = False,
     return summary, True
 
 
-def _refresh_all(root: Path, *, full: bool) -> tuple[dict[str, dict[str, Any]], int]:
-    """Every Change's summary (stale or missing ones re-folded), and the index
-    brought in line with the unfinished ones. Caller holds the state lock."""
+def _refresh_all(root: Path, *, full: bool, only: str | None = None,
+                 after: ChangeLog | None = None) -> tuple[dict[str, dict[str, Any]], int]:
+    """Every Change's summary, and the index brought in line with the unfinished ones.
+    Caller holds the state lock.
+
+    Without `only` (a listing command), a stale or missing summary is re-folded.
+    With `only` (the index repair inside a command about one Change), only that
+    Change's summary may be re-folded (from `after` when it is the whole log); every
+    other Change contributes its stored summary as it is, stale or not, and one with
+    no readable summary is left out, exactly as the ordinary one-Change refresh
+    leaves other Changes' entries alone: a command about one Change reads only that
+    Change's log (`d-events-per-change-append-only`). The next listing command
+    re-folds the others."""
     summaries: dict[str, dict[str, Any]] = {}
     refolded = 0
     for cid in logged_change_ids(root):
-        summaries[cid], folded = _current_summary(root, cid, force=full)
+        if only is not None and cid != only:
+            stored = _read_summary(_layout.change_summary(root, cid))
+            if stored is not None:
+                summaries[cid] = stored
+            continue
+        summaries[cid], folded = _current_summary(root, cid, force=full, after=after)
         refolded += folded
     # Only Changes with a per-Change log exist after the switch (plan C1.4):
     # entries a former state.yaml carried for the single log are dropped.
@@ -246,10 +261,11 @@ def refresh(root: Path, change_id: str | None = None, *, full: bool = False,
             return _refresh_all(root, full=full)[1]
         path = _layout.state_index(root)
         if not _index_readable(path):
-            # A missing or unreadable index is repaired from every Change's summary
-            # (the disclosed cache repair); writing back only this Change would
-            # hide the other unfinished Changes from the hook.
-            return _refresh_all(root, full=False)[1]
+            # A missing or unreadable index is repaired from every Change's stored
+            # summary (the disclosed cache repair); writing back only this Change
+            # would hide the other unfinished Changes from the hook. Only this
+            # Change's log may be folded.
+            return _refresh_all(root, full=False, only=change_id, after=after)[1]
         entries = read_entries(path)
         if _log_size(root, change_id) is None:
             if change_id in entries:

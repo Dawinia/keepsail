@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -52,7 +52,17 @@ from keepsail.cli.policy_choice import (
     confirm_required_checks,
 )
 from keepsail.core.clock import utc_now_iso
-from keepsail.core.paths import harness_dir, review_recognition_path
+from keepsail.core.paths import (
+    conventions_path,
+    derived_docs_path,
+    gates_yaml_path,
+    harness_dir,
+    plan_paths_path,
+    review_recognition_path,
+    sensors_yaml_path,
+    source_paths_path,
+    verification_yaml_path,
+)
 from keepsail.engineering.agents_md import AgentsMdInjectionError
 from keepsail.engineering.gitignore_injector import (
     GitignoreInjectionError,
@@ -223,6 +233,19 @@ def _skeleton_files() -> dict[str, str]:
     }
 
 
+# Where each skeleton file lives (owner input: located only through `keepsail.core.paths`).
+_SKELETON_LOCATIONS: dict[str, Callable[[Path], Path]] = {
+    "review-recognition.yaml": review_recognition_path,
+    "sensors.yaml": sensors_yaml_path,
+    "gates.yaml": gates_yaml_path,
+    "source-paths.yaml": source_paths_path,
+    "derived-docs.yaml": derived_docs_path,
+    "verification.yaml": verification_yaml_path,
+    "conventions.md": conventions_path,
+    "plan-paths.yaml": plan_paths_path,
+}
+
+
 def build_init_operations(
     *,
     ctx: click.Context,
@@ -242,7 +265,7 @@ def build_init_operations(
         try:
             skeletons = _skeleton_files()
             for name, content in skeletons.items():
-                path = harness / name
+                path = _SKELETON_LOCATIONS[name](root)
                 if name == "review-recognition.yaml" and path.exists():
                     continue
                 if path.exists() and not request.force:

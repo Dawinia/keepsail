@@ -24,7 +24,20 @@ from keepsail.cli.init_models import (
     ReviewerModelCandidate,
     ReviewerModelDiscovery,
 )
-from keepsail.core.paths import harness_dir
+from keepsail.core.paths import (
+    adapters_yaml_path,
+    conventions_path,
+    derived_docs_path,
+    gates_yaml_path,
+    harness_dir,
+    plan_paths_path,
+    review_governance_path,
+    review_profiles_path,
+    review_recognition_path,
+    sensors_yaml_path,
+    source_paths_path,
+    verification_yaml_path,
+)
 from keepsail.store import runtime_area
 
 
@@ -271,28 +284,29 @@ class _IntegrationDefinition:
     path: Path
 
 
-# Workspace-relative owner-input locations (display and planning text).
-_HARNESS = harness_dir(Path())
+# Workspace-relative owner-input locations (display and planning text), all from
+# `keepsail.core.paths`.
+_HERE = Path()
 _INTEGRATIONS: Mapping[str, _IntegrationDefinition] = MappingProxyType(
     {
         "codex": _IntegrationDefinition("codex", Path(CODEX_LOCAL_CONFIG)),
         "claude-code": _IntegrationDefinition("claude", Path(CLAUDE_LOCAL_CONFIG)),
     }
 )
-_ADAPTERS_PATH = _HARNESS / "adapters.yaml"
+_ADAPTERS_PATH = adapters_yaml_path(_HERE)
 _SKELETON_PATHS = (
-    _HARNESS / "review-recognition.yaml",
-    _HARNESS / "sensors.yaml",
-    _HARNESS / "gates.yaml",
-    _HARNESS / "source-paths.yaml",
-    _HARNESS / "derived-docs.yaml",
-    _HARNESS / "verification.yaml",
-    _HARNESS / "conventions.md",
-    _HARNESS / "plan-paths.yaml",
+    review_recognition_path(_HERE),
+    sensors_yaml_path(_HERE),
+    gates_yaml_path(_HERE),
+    source_paths_path(_HERE),
+    derived_docs_path(_HERE),
+    verification_yaml_path(_HERE),
+    conventions_path(_HERE),
+    plan_paths_path(_HERE),
 )
 _REVIEW_PATHS = (
-    _HARNESS / "review-governance.yaml",
-    _HARNESS / "review-profiles.local.yaml",
+    review_governance_path(_HERE),
+    review_profiles_path(_HERE),
 )
 _USER_FILES = (Path("AGENTS.md"), Path(".gitignore"))
 _GITHUB_FILES: tuple[tuple[Path, bytes], ...] = (

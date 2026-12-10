@@ -17,7 +17,9 @@ The runtime data keepsail writes (Change logs, their summaries and the state.yam
 
 Why: while callers held log paths, each command re-read and re-derived the same Change in several places, and code review of #179 (rounds 5-9) kept finding the same class of defect: facts taken from different reads, and locations reconstructed from other paths.
 
-Ceiling: the check below (two import contracts and a static scan of path construction) cannot recognize strings computed at run time (from configuration, variables or external input), nor path text kept for display or evidence (e.g. `summary_path`) later used to open a file. Review covers those against this record.
+Recognized by the check below: the two import contracts; and a static scan of src outside `keepsail.store` and `keepsail.core.paths` that fails on a string literal, or a module-level string constant, used where a path is built (an operand of `/`, an argument of `Path`, `joinpath`, `os.path.join` or `open`) with a `/`- or `\\`-separated segment that is `.harness`, a runtime segment or a lock file name; on a path built from `harness_dir(...)` directly or through a name bound to it; on importing the store's private parts; and on a file lock (`exclusive_file_lock`, `fcntl`/`msvcrt`, a `flock`/`lockf`/`locking` call). Each same-named segment that is not runtime data is an exception with a fixed number of uses.
+
+Ceiling: the check cannot recognize strings computed at run time (from configuration, function arguments, variables other than module-level string constants, or external input), path text kept for display or evidence (e.g. `summary_path`) later used to open a file, or a lock primitive reached under another name. Review covers those against this record.
 
 ```check
 PYTHONPATH=src lint-imports --config .importlinter --contract core-without-store --contract store-private --no-cache && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -m pytest -q -p no:cacheprovider tests/unit/store/test_runtime_store_guard.py

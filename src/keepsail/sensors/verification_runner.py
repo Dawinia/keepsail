@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from keepsail.core.approval import ApprovalError, resolve_contract_base
 from keepsail.core.baseline_contract import builtin_check_contract
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.check_conclusions import (
     local_record,
     make_conclusions,
@@ -360,6 +361,7 @@ def _baseline_lifecycle_ordering(
     *,
     context: WorkspaceContext,
     archive: RunArchive,
+    log: ChangeLog,
     builtin_version: str = "keepsail-baseline/v1",
 ) -> CheckResult:
     """Baseline: the change's event stream has no illegal transitions.
@@ -371,7 +373,7 @@ def _baseline_lifecycle_ordering(
     """
     t0 = time.perf_counter()
     violations = find_mixed_policy_ordering_violations(
-        changes.read(context.workspace_root, change_id), change_id,
+        log, change_id,
         builtin_version=builtin_version,
         repository_root=context.workspace_root,
     )
@@ -401,6 +403,7 @@ def _baseline_scope_vs_plan(
     *,
     context: WorkspaceContext,
     archive: RunArchive,
+    log: ChangeLog,
 ) -> CheckResult:
     """Baseline (advisory): changed files fall within the declared plan scope.
 
@@ -417,7 +420,7 @@ def _baseline_scope_vs_plan(
     crying wolf or crashing.
     """
     t0 = time.perf_counter()
-    states = derive_state(changes.read(context.workspace_root, change_id))
+    states = derive_state(log)
     cs = states.get(change_id)
     declared_files = list(cs.scope.get("files", [])) if cs is not None else []
     if not declared_files:
@@ -532,6 +535,7 @@ def baseline_check_tasks(
     variables: dict[str, str],
     only_ids: list[str] | None = None,
     builtin_version: str = "keepsail-baseline/v1",
+    log: ChangeLog | None = None,
 ) -> list[CheckTask]:
     """Build the baseline-layer `CheckTask`s (Task 8.5): the 2 in-process checks.
 
@@ -563,8 +567,12 @@ def baseline_check_tasks(
     def _included(check_id: str) -> bool:
         return wanted is None or check_id in wanted
 
-    # The lifecycle/scope baselines re-derive state inside their own closures.
+    # Both baselines derive from one view of the Change's log: the run's view when
+    # the caller passes it (`verify` reads the log once), else one read here.
     tasks: list[CheckTask] = []
+    if not (_included(_BASELINE_LIFECYCLE) or _included(_BASELINE_SCOPE)):
+        return tasks
+    view = log if log is not None else changes.read(context.workspace_root, change_id)
 
     # Each `_run` binds its per-baseline values via default args to dodge
     # late-binding (mirrors `_config_check_task`). Named defs (not lambdas) so
@@ -575,9 +583,10 @@ def baseline_check_tasks(
             change_id: str = change_id,
             context: WorkspaceContext = context,
             archive: RunArchive = archive,
+            view: ChangeLog = view,
         ) -> CheckResult:
             return _baseline_lifecycle_ordering(change_id, context=context, archive=archive,
-                                                builtin_version=builtin_version)
+                                                log=view, builtin_version=builtin_version)
 
         tasks.append(CheckTask(id=_BASELINE_LIFECYCLE, must_pass=True, run=_run_lifecycle,
                                source="baseline"))
@@ -588,8 +597,9 @@ def baseline_check_tasks(
             change_id: str = change_id,
             context: WorkspaceContext = context,
             archive: RunArchive = archive,
+            view: ChangeLog = view,
         ) -> CheckResult:
-            return _baseline_scope_vs_plan(change_id, context=context, archive=archive)
+            return _baseline_scope_vs_plan(change_id, context=context, archive=archive, log=view)
 
         tasks.append(CheckTask(id=_BASELINE_SCOPE, must_pass=False, run=_run_scope,
                                source="baseline"))
@@ -655,6 +665,7 @@ def collect_checks(
     layer: str | None = None,
     only_ids: list[str] | None = None,
     builtin_version: str = "keepsail-baseline/v1",
+    log: ChangeLog | None = None,
 ) -> list[CheckTask]:
     """Collect runnable `CheckTask`s across the three verification layers.
 
@@ -691,6 +702,7 @@ def collect_checks(
                 variables=variables,
                 only_ids=only_ids,
                 builtin_version=builtin_version,
+                log=log,
             )
         )
 
@@ -1057,7 +1069,10 @@ class VerificationRunner(Sensor):
             )
 
         root = context.workspace_root
-        state_before = derive_state(changes.read(root, change_id)).get(change_id)
+        # One view of the Change's log for the whole run: the approval, the reusable
+        # conclusions and both baseline checks are derived from it.
+        log = changes.read(root, change_id)
+        state_before = derive_state(log).get(change_id)
         approval_before = state_before.effective_approval if state_before is not None else None
         trusted_base: str | None = None
         builtin_version = "keepsail-baseline/v1"
@@ -1106,11 +1121,12 @@ class VerificationRunner(Sensor):
             return self._verify_new_contract(
                 trigger, context, cfg, change_id=change_id, trusted_base=trusted_base,
                 builtin_version=builtin_version, variables=variables, layer=layer,
-                only_ids=only_ids, rerun=payload.get("rerun") is True)
+                only_ids=only_ids, rerun=payload.get("rerun") is True, log=log)
 
         archive = new_run(root, change_id)
         tasks = collect_checks(cfg, context=context, archive=archive, variables=variables,
-                               layer=layer, only_ids=only_ids, builtin_version=builtin_version)
+                               layer=layer, only_ids=only_ids, builtin_version=builtin_version,
+                               log=log)
         results = run_checks(tasks, mode=cfg.execution.mode,
                              max_workers=cfg.execution.max_parallelism,
                              fail_fast=cfg.execution.fail_fast, progress=self.progress)
@@ -1132,7 +1148,7 @@ class VerificationRunner(Sensor):
     def _verify_new_contract(
         self, trigger: Event | Activity, context: WorkspaceContext, cfg: VerificationConfig, *,
         change_id: str, trusted_base: str, builtin_version: str, variables: dict[str, str],
-        layer: str | None, only_ids: list[str] | None, rerun: bool,
+        layer: str | None, only_ids: list[str] | None, rerun: bool, log: ChangeLog,
     ) -> SensorResult:
         """Run the trusted LOCAL checks for the committed product content and record conclusions.
 
@@ -1150,7 +1166,7 @@ class VerificationRunner(Sensor):
         if layer is not None or only_ids is not None:
             return self._run_partial(context, cfg, change_id=change_id,
                                      builtin_version=builtin_version, variables=variables,
-                                     layer=layer, only_ids=only_ids)
+                                     layer=layer, only_ids=only_ids, log=log)
         try:
             checked_commit = resolve_commit(root)
             require_clean_worktree(root)
@@ -1160,12 +1176,13 @@ class VerificationRunner(Sensor):
                 *contract["checks"], *builtin_check_contract(builtin_version)["checks"]]}
         except (ApprovalError, GitScopeError, OSError, ValueError) as exc:
             return SensorResult(status="fail", summary=f"verification not started: {exc}")
-        events = read_change_events(changes.read(root, change_id), change_id)
+        events = read_change_events(log, change_id)
         reusable = {} if rerun else reusable_records(events, tree, origin="local")
 
         archive = new_run(root, change_id)
         tasks = collect_checks(cfg, context=context, archive=archive, variables=variables,
-                               layer=layer, only_ids=only_ids, builtin_version=builtin_version)
+                               layer=layer, only_ids=only_ids, builtin_version=builtin_version,
+                               log=log)
         reused: list[dict[str, Any]] = []
         to_run: list[CheckTask] = []
         for task in tasks:
@@ -1207,7 +1224,8 @@ class VerificationRunner(Sensor):
                 result={"id": result.id, "status": result.status,
                         "exit_code": result.exit_code, "duration_ms": result.duration_ms,
                         "must_pass": result.must_pass,
-                        "output_digest": archive.output_digest(result.id)}))
+                        "output_digest": archive.output_digest(result.id,
+                                                               result.output_path)}))
         local_keys = {(record["source"], record["id"]) for record in records}
         for key, record in reusable_records(events, tree, origin="ci").items():
             row = definitions.get(key[:2])
@@ -1231,12 +1249,13 @@ class VerificationRunner(Sensor):
     def _run_partial(
         self, context: WorkspaceContext, cfg: VerificationConfig, *, change_id: str,
         builtin_version: str, variables: dict[str, str], layer: str | None,
-        only_ids: list[str] | None,
+        only_ids: list[str] | None, log: ChangeLog,
     ) -> SensorResult:
         root = context.workspace_root
         archive = new_run(root, change_id)
         tasks = collect_checks(cfg, context=context, archive=archive, variables=variables,
-                               layer=layer, only_ids=only_ids, builtin_version=builtin_version)
+                               layer=layer, only_ids=only_ids, builtin_version=builtin_version,
+                               log=log)
         results = run_checks(tasks, mode=cfg.execution.mode,
                              max_workers=cfg.execution.max_parallelism,
                              fail_fast=cfg.execution.fail_fast, progress=self.progress)

@@ -26,7 +26,7 @@ class RunArchive:
     """One verification run's archive. Its location is private to this module."""
 
     _dir: Path
-    _written: dict[str, list[Path]] = field(default_factory=dict)
+    _issued: dict[str, Path] = field(default_factory=dict)
 
     @property
     def text(self) -> str:
@@ -47,18 +47,29 @@ class RunArchive:
         self.prepare()
         path = self._dir / f"{check_id}.{suffix}"
         path.write_text(text, encoding="utf-8")
-        self._written.setdefault(check_id, []).append(path)
-        return str(path)
+        text = str(path)
+        self._issued[text] = path
+        return text
 
     def write_summary(self, summary: dict[str, Any]) -> None:
         self.prepare()
         (self._dir / SUMMARY_NAME).write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
-    def output_digest(self, check_id: str) -> str | None:
-        """sha256 of the check's archived outputs in write order, or None when none was archived."""
-        parts = self._written.get(check_id)
-        if not parts:
+    def output_digest(self, check_id: str, output_text: str | None) -> str | None:
+        """sha256 of one result's archived output, or None when it archived nothing.
+
+        `output_text` is the result's own `output_path` as this archive issued it:
+        the archive directory (`capture: both`: `<id>.stdout` then `<id>.stderr`)
+        or one output file. Only text this archive issued is resolved; the digest is
+        of that result's output, not of another check that shares the id.
+        """
+        if output_text is None:
             return None
+        if output_text == self.text:
+            parts = [self._dir / f"{check_id}.stdout", self._dir / f"{check_id}.stderr"]
+        else:
+            issued = self._issued.get(output_text)
+            parts = [issued] if issued is not None else []
         digest = sha256()
         for part in parts:
             if part.is_file():

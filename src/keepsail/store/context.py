@@ -807,11 +807,19 @@ def context_gate_inputs(root: Path, change: str, session: str,
     """The same current-state/readiness seam for the selected hook and gate CLI."""
     try:
         validate_slug(change)
-        # One read: the state and the readiness are both derived from this one log
-        # value, so they cannot disagree about the Change (no re-read to compare).
-        replay = read_inputs(changes.read(root, change))
-        state = replay.states.get(change)
-        value = entry_readiness(root, change, session, action_path, inputs=replay)
+        # The state and the readiness are both derived from one log value. As
+        # before, a log that changed while they were computed (checked by size: the
+        # log is append-only, so this reads nothing) is read once more, and a second
+        # change refuses.
+        for _attempt in range(2):
+            log = changes.read(root, change)
+            replay = read_inputs(log)
+            state = replay.states.get(change)
+            value = entry_readiness(root, change, session, action_path, inputs=replay)
+            if changes.unchanged_since(root, log):
+                break
+        else:
+            raise KnowledgeError("knowledge changed during action; retry with current facts")
         reasons = list(value["blocking_reasons"])
         if not action_path:
             reasons.append("selected edit path unavailable")

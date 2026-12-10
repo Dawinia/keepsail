@@ -196,6 +196,21 @@ def review_recognition_path(root: Path) -> Path:
     return root / ".harness" / "review-recognition.yaml"
 
 
+def conventions_path(root: Path) -> Path:
+    """`.harness/conventions.md` — the project's conventions note (owner input)."""
+    return root / ".harness" / "conventions.md"
+
+
+def knowledge_config_path(root: Path) -> Path:
+    """`.harness/knowledge.yaml` — where knowledge records live (owner input)."""
+    return root / ".harness" / "knowledge.yaml"
+
+
+def knowledge_recognition_path(root: Path) -> Path:
+    """`.harness/knowledge-recognition.yaml` — who may recognize knowledge (owner input)."""
+    return root / ".harness" / "knowledge-recognition.yaml"
+
+
 def canonical_relpath(root: Path, file: str | None) -> str | None:
     """Resolve `file` to a POSIX repo-relative path under `root`, or None.
 

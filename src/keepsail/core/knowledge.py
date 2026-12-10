@@ -34,6 +34,7 @@ from keepsail.core.events import (
     _event_from_object,
     effective_event_lines,
 )
+from keepsail.core.paths import knowledge_recognition_path
 from keepsail.core.reconcile import RECONCILE_KIND, validate_reconcile_note
 from keepsail.core.scope_match import GitScopeError, covered_by_scope, file_text_at_commit
 
@@ -207,7 +208,7 @@ def policy_configuration(
             current = _policy_at_commit(root.resolve(), resolve_commit(root, candidate_ref))
         elif ref is None:
             try:
-                text = (root / POLICY_PATH).read_text(encoding="utf-8")
+                text = knowledge_recognition_path(root).read_text(encoding="utf-8")
             except FileNotFoundError:
                 pass
             else:

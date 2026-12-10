@@ -455,3 +455,41 @@ def test_supply_command_uses_this_changes_revision_when_another_change_has_knowl
     # The revision it names is accepted by deliver (a new operation; the content is current).
     w.cli("knowledge", "deliver", "change-a", "--operation-id", "after-supply-hint",
           "--expected-revision", own)
+
+
+def test_gate_rereads_once_when_the_log_changed_while_deciding(tmp_path, context_workspace,
+                                                               monkeypatch):
+    """As before the store: a log that changed while the decision was computed is read
+    once more; a second change refuses with the retry reason."""
+    from keepsail.store import context as context_module
+    from keepsail.store.context import context_gate_inputs
+
+    outcomes = iter([False, True])
+    monkeypatch.setattr(context_module.changes, "unchanged_since",
+                        lambda root, log: next(outcomes))
+    reads = []
+    real_read = context_module.changes.read
+    monkeypatch.setattr(context_module.changes, "read",
+                        lambda root, change: reads.append(change) or real_read(root, change))
+    state, readiness = context_gate_inputs(tmp_path, "change-a", "unbound", "src/db/file.py")
+    assert reads == ["change-a", "change-a"]
+    assert state is not None
+    assert not any("changed during action" in r for r in readiness.blocking_reasons)
+
+    monkeypatch.setattr(context_module.changes, "unchanged_since", lambda root, log: False)
+    state, readiness = context_gate_inputs(tmp_path, "change-a", "unbound", "src/db/file.py")
+    assert state is None
+    assert any("changed during action" in r for r in readiness.blocking_reasons)
+
+
+def test_unchanged_since_sees_an_append_without_reading(tmp_path, context_workspace):
+    from keepsail.core.events import Actor, Event
+    from keepsail.core.ulid import new_event_id
+
+    held = changes.read(tmp_path, "change-a")
+    assert changes.unchanged_since(tmp_path, held)
+    changes.emit(tmp_path, Event(
+        event_id=new_event_id(), type="intent_declared", change_id="change-a",
+        timestamp="2026-12-10T00:00:00Z", actor=Actor(type="human", identifier="t"),
+        framework="plain", payload={}), skip_validation=True, historical_replay=True)
+    assert not changes.unchanged_since(tmp_path, held)

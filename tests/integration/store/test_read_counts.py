@@ -103,3 +103,49 @@ def test_context_hook_decision_reads_the_bound_log_at_most_once(
             context_change="change-a")
     assert reads.of("change-a") <= 1
     assert reads.of("change-a") == 1  # the bound Change is read, once
+
+
+def _drop_index_and_other_summary(repo: PolicyRepo, other: str) -> None:
+    """A lost index (cache repair) and another Change whose summary is gone."""
+    from keepsail.store import _layout
+
+    _layout.state_index(repo.root).unlink()
+    _layout.change_summary(repo.root, other).unlink()
+
+
+def test_index_repair_in_a_one_change_command_reads_no_other_log(
+        tmp_path: Path, reads: _Reads) -> None:
+    repo = _approved(tmp_path)
+    repo.ok("change", "start", "other", "--framework", "plain")
+    _drop_index_and_other_summary(repo, "other")
+    reads.reset()
+    repo.ok("status", CHANGE)
+    assert reads.of(CHANGE) <= 1
+    assert reads.of("other") == 0  # a command about one Change reads only its log
+
+
+def test_index_repair_after_an_append_reads_no_other_log(
+        tmp_path: Path, reads: _Reads) -> None:
+    repo = _approved(tmp_path)
+    repo.ok("change", "start", "other", "--framework", "plain")
+    (repo.root / "product.txt").write_text("delivery\n", encoding="utf-8")
+    repo.commit("implement")
+    _drop_index_and_other_summary(repo, "other")
+    reads.reset()
+    repo.record(CHANGE, ["product.txt"])
+    assert reads.of(CHANGE) <= 2
+    assert reads.of("other") == 0
+
+
+def test_verify_derives_one_run_from_one_read(tmp_path: Path, reads: _Reads) -> None:
+    from keepsail.sensors import Activity, WorkspaceContext
+    from keepsail.sensors.verification_runner import VerificationRunner
+
+    repo = _approved(tmp_path)
+    context = WorkspaceContext(workspace_root=repo.root, git_branch=None,
+                               active_change_id=CHANGE, framework="plain")
+    reads.reset()
+    VerificationRunner().check(Activity(type="cli_verify", change_id=CHANGE, payload={}),
+                               context)
+    # The approval, the reusable conclusions and both baseline checks come from one view.
+    assert reads.of(CHANGE) == 1

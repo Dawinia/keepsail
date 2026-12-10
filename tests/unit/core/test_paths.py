@@ -55,16 +55,18 @@ def test_sensors_and_gates_yaml_paths(tmp_path: Path):
     assert gates_yaml_path(tmp_path) == tmp_path / ".harness" / "gates.yaml"
 
 
-def test_verification_path_helpers(tmp_path: Path):
+def test_verification_path_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Phase 8 verification path helpers (verification.yaml + per-run archive)."""
     assert (
         verification_yaml_path(tmp_path)
         == tmp_path / ".harness" / "verification.yaml"
     )
     # Hyphen in the `verification-results` segment; change_id then the run stamp
-    # nest under it (the store owns the location; computing it creates nothing).
+    # (the start time, ":" made "-") nest under it; computing it creates nothing.
+    monkeypatch.setattr("keepsail.store.verification_results.utc_now_iso",
+                        lambda: "2026-05-29T00:00:00Z")
     archive = new_run(tmp_path, "my-change")
-    run_dir = Path(archive.text)
-    assert run_dir.parent == tmp_path / ".harness" / "verification-results" / "my-change"
-    assert ":" not in run_dir.name
-    assert not run_dir.exists()
+    assert Path(archive.text) == (
+        tmp_path / ".harness" / "verification-results" / "my-change" / "2026-05-29T00-00-00Z"
+    )
+    assert not Path(archive.text).exists()

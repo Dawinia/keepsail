@@ -76,6 +76,7 @@ __all__ = [
     "refresh",
     "state_record",
     "switch_abandoning",
+    "unchanged_since",
 ]
 
 
@@ -97,6 +98,19 @@ def has_log(root: Path, change_id: str) -> bool:
     path = _layout.change_log(root, change_id)
     ensure_switched(root)
     return path.is_file()
+
+
+def unchanged_since(root: Path, log: ChangeLog) -> bool:
+    """Whether the Change's log is still exactly `log` (no read: a stat).
+
+    The log is append-only, so it is unchanged exactly when its size still equals
+    the size of the value read.
+    """
+    try:
+        size = _layout.change_log(root, log.change_id).stat().st_size
+    except FileNotFoundError:
+        size = 0
+    return size == log.size
 
 
 def knowledge_inputs(root: Path, change_id: str) -> KnowledgeInputs:
