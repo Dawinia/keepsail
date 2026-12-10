@@ -8,7 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from keepsail.cli.knowledge import _submit, deliver_knowledge
+from keepsail.cli.knowledge import _submit, deliver_knowledge_logged
 from keepsail.core.approval import digest_record
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.knowledge import (
@@ -238,7 +238,9 @@ def retrieve_context(root: Path, change: str, entry_id: str, page: int) -> dict[
     if entry["change_id"] != change:
         raise KnowledgeError("entry belongs to another Change", code="entry_unbound")
     for _ in range(3):
-        inputs = changes.knowledge_inputs(root, change)
+        # One view decides the projection, the operation and the delivery.
+        log = changes.read(root, change)
+        inputs = read_inputs(log)
         projection = project_context(root, change, inputs=inputs)
         if has_current_manifest(root, entry_id):
             manifest = read_manifest(root, entry)
@@ -255,12 +257,13 @@ def retrieve_context(root: Path, change: str, entry_id: str, page: int) -> dict[
         expected = (prior["request"]["expected_revision"] if prior
                     else change_revision(ledger, change))
         try:
-            delivered = deliver_knowledge(root, change, operation, expected)
+            delivered, after = deliver_knowledge_logged(root, change, operation, expected,
+                                                        log=log)
         except KnowledgeError as exc:
             if exc.exit_code == 5:
                 continue
             raise
-        current = project_context(root, change)
+        current = project_context(root, change, inputs=read_inputs(after))
         if delivered["stale"] or current["authority_digest"] != projection["authority_digest"]:
             continue
         manifest = make_manifest(current, entry, delivered["delivery_id"])
@@ -435,7 +438,8 @@ def observe_return(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
                              error_code=getattr(exc, "code", "page_incomplete"))
         raise
     save_return_receipt(root, entry, manifest, receipt)
-    ledger, _ = load_ledger(changes.read(root, entry["change_id"]), policy)
+    log = changes.read(root, entry["change_id"])
+    ledger, _ = load_ledger(log, policy)
     compact = compact_context_observation(ledger, entry, manifest)
     required = {v["version_digest"] for v in _supplied(json.loads("".join(manifest["chunks"]))[
         "knowledge"])}
@@ -451,14 +455,15 @@ def observe_return(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         # The CLI consumes these actual immutable returns, not a self-reported hash.
         return {"observed_page": page, "complete": True, "native_acquisition": "pending",
                 "next_command": entry_command(entry, finalize=True)}
-    _record_complete_returns(root, entry, manifest, by_page)
+    _record_complete_returns(root, entry, manifest, by_page, log=log)
     return {"observed_page": page, "complete": True, "boundary": "cli-tool-return",
             "empty_set_observed": not _supplied(json.loads("".join(manifest["chunks"]))[
                 "knowledge"])}
 
 
 def _record_complete_returns(root: Path, entry: dict[str, Any], manifest: dict[str, Any],
-                             by_page: dict[int, dict[str, Any]]) -> int:
+                             by_page: dict[int, dict[str, Any]], *,
+                             log: ChangeLog | None = None) -> int:
     if set(by_page) != set(range(1, len(manifest["chunks"]) + 1)):
         raise KnowledgeError("complete actual tool returns required", code="page_incomplete")
     ordered = [by_page[i] for i in range(1, len(manifest["chunks"]) + 1)]
@@ -467,8 +472,10 @@ def _record_complete_returns(root: Path, entry: dict[str, Any], manifest: dict[s
         raise KnowledgeError("incomplete returned context", code="page_incomplete")
     content = json.loads(returned)
     versions = _supplied(content["knowledge"])
-    # One view decides: what was acquired and whether the authority is current.
-    log = changes.read(root, entry["change_id"])
+    # One view decides: what was acquired and whether the authority is current
+    # (the caller's view when it has one).
+    if log is None or log.change_id != entry["change_id"]:
+        log = changes.read(root, entry["change_id"])
     inputs = read_inputs(log)
     ledger = inputs.ledger
     acquired = acquired_versions(ledger, entry, manifest)

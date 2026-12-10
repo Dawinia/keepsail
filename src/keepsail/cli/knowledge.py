@@ -217,8 +217,19 @@ def deliver_knowledge(root: Path, change: str, operation_id: str,
                       expected_revision: str, *,
                       scope: list[str] | None = None) -> dict[str, Any]:
     """Shared supply operation; preserves CAS and replay semantics."""
+    return deliver_knowledge_logged(root, change, operation_id, expected_revision,
+                                    scope=scope)[0]
+
+
+def deliver_knowledge_logged(root: Path, change: str, operation_id: str,
+                             expected_revision: str, *, scope: list[str] | None = None,
+                             log: ChangeLog | None = None,
+                             ) -> tuple[dict[str, Any], ChangeLog]:
+    """`deliver_knowledge` decided on `log` (the caller's view of the Change, read
+    here when absent), plus the Change's log value after the operation."""
     policy = load_policy(root)
-    log = changes.read(root, change)
+    if log is None or log.change_id != change:
+        log = changes.read(root, change)
     ledger, revision = load_ledger(log, policy)
     prior = ledger["operations"].get(operation_id)
     request: dict[str, Any]
@@ -254,7 +265,7 @@ def deliver_knowledge(root: Path, change: str, operation_id: str,
     result["stale"] = not delivery_is_current(result, current)
     result["missing_observations"] = ["recipient-acquisition", "understanding", "compliance"]
     result["limits"] = ["explicit-rules-only", "single-repository"]
-    return result
+    return result, after
 
 
 @knowledge_group.command("show")

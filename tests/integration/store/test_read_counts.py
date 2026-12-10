@@ -229,3 +229,16 @@ def test_knowledge_close_out_derives_from_one_view(context_workspace: object,
     reads.reset()
     assert result.exit_code == 0, result.output
     assert counted <= 2  # the command's view + the in-lock validation
+
+
+def test_context_supply_derives_from_one_view(context_workspace: object, reads: _Reads) -> None:
+    """Context supply decides the projection, the operation and the delivery on one view,
+    and checks the result on the value the delivery appended."""
+    from keepsail.daemon.context_hook import retrieve_context
+    from keepsail.store.context import new_entry
+
+    root = context_workspace.root  # type: ignore[attr-defined]
+    entry = new_entry(root, "change-a", "supply-session", "startup", "keepsail")
+    reads.reset()
+    retrieve_context(root, "change-a", entry["entry_id"], 1)
+    assert reads.of("change-a") <= 2  # the command's view + the in-lock validation

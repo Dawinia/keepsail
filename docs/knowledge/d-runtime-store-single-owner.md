@@ -22,7 +22,7 @@ Recognized by the check below, a coarse denylist of exactly these forms: the two
 Ceiling: every other form is not recognized. For example: strings computed at run time (from configuration, function arguments, variables other than module-level string constants, or external input); a value such as `harness_dir(...)` bound or passed before a path is built from it (owner input is outside this record; its locations are kept in `keepsail.core.paths` and checked by review); file names not in the listed runtime segments; the agent hosts' configuration (owned by `keepsail.adapters.agent`); path text kept for display or evidence (e.g. `summary_path`) later used to open a file; a lock primitive reached under another name. Review covers those against this record.
 
 ```check
-PYTHONPATH=src lint-imports --config .importlinter --contract core-without-store --contract store-private --no-cache && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -m pytest -q -p no:cacheprovider tests/unit/store/test_runtime_store_guard.py
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src lint-imports --config .importlinter --contract core-without-store --contract store-private --no-cache && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -m pytest -q -p no:cacheprovider tests/unit/store/test_runtime_store_guard.py
 ```
 
 ```counterexample path=src/keepsail/cli/_ce_runtime_store.py
