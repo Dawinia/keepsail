@@ -20,10 +20,11 @@ A command about one Change (every emit path, `status <change>`) reads and writes
 only that Change's log, its summary and the index; after an append the caller
 hands over the log value the append returned, so the log is not read again when
 its size still matches. The one exception is a missing or unreadable index: its
-repair is workspace-level (owner decision 2026-12-10), like a listing command. Listing commands (`change list`, `status` without a
-Change, `report`) read every Change's summary, re-fold only a missing or stale
-one, and bring the index in line with the unfinished summaries. `state rebuild`
-rebuilds every summary and the index.
+repair is workspace-level (owner decision 2026-12-10), like a listing command.
+Listing commands (`change list`, `status` without a Change, `report`) read every
+Change's summary, re-fold only a missing or stale one, and bring the index in
+line with the unfinished summaries. `state rebuild` rebuilds every summary and
+the index.
 
 Concurrency: an exclusive lock on the state lock serializes refreshes. Lock order
 is Change-before-state (an append releases its Change lock before the caller

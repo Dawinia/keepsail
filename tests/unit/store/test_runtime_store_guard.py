@@ -8,13 +8,14 @@ paths. Each form the scan recognizes has a minimal counterexample below.
 
 Recognized forms: a string literal, or a module-level string constant of the same
 module, used where a path is built (an operand of `/`, an argument of `Path`,
-`joinpath`, `os.path.join` or `open`) whose `/`- or `\\`-separated segments include
-`.harness`, a runtime segment or a lock file name; `harness_dir(...)`, directly or
-through a name bound to it, as the left operand of `/`, the receiver of `joinpath`
-or an argument of `Path`, `os.path.join` or `open`; importing the store's
-private parts; and taking a file lock (`exclusive_file_lock`, `fcntl`/`msvcrt`, or a
-`flock`/`lockf`/`locking` call). An exception names a same-named segment that is not
-keepsail runtime data and how many uses it allows, so a new use still fails.
+`joinpath`, `os.path.join` or `open`, positional or keyword) whose `/`- or
+`\\`-separated segments include `.harness`, a runtime segment or a lock file name;
+`harness_dir(...)`, directly or through a name bound to it, as the left operand of `/`,
+the receiver of `joinpath` or an argument (positional or keyword) of `Path`,
+`os.path.join` or `open`; importing the store's private parts; and taking a file lock
+(`exclusive_file_lock`, `fcntl`/`msvcrt`, or a `flock`/`lockf`/`locking` call). An
+exception names a same-named segment that is not keepsail runtime data and how many uses
+it allows, so a new use still fails.
 
 Ceiling (also recorded in the knowledge record): strings computed at run time
 (configuration, function arguments, variables other than module-level string
@@ -140,12 +141,14 @@ def scan(source: str, rel: str,
         elif isinstance(node, ast.Call):
             name = _call_name(node)
             if name in _PATH_CALLS:
-                for arg in node.args:
+                # Positional and keyword arguments alike (e.g. `open(file=...)`).
+                arguments = [*node.args, *(kw.value for kw in node.keywords)]
+                for arg in arguments:
                     literal(arg, node)
                 receiver = (node.func.value if name == "joinpath"
                             and isinstance(node.func, ast.Attribute) else None)
                 if (receiver is not None and owner_dir(receiver)) or any(
-                        owner_dir(arg) for arg in node.args):
+                        owner_dir(arg) for arg in arguments):
                     hit(node, "owner-input location built outside keepsail.core.paths")
             if name in _LOCK_CALLS:
                 hit(node, "file lock outside the store")
@@ -220,6 +223,8 @@ def test_an_excepted_segment_used_once_more_is_caught() -> None:
     'h = harness_dir(root)\np = os.path.join(h, "x.yaml")',     # ... bound, os.path.join
     'p = Path(harness_dir(root), "x.yaml")',                  # ... through Path(...)
     'h = harness_dir(root)\np = Path(h) / "x.yaml"',           # ... bound, Path(h)
+    'f = open(file=".harness/state.yaml")',                   # keyword argument
+    'f = open(file=harness_dir(root))',                       # owner dir as keyword argument
     'import fcntl',                                           # lock module
     'from msvcrt import locking',                             # lock module (Windows)
     'os.lockf(fd, 1, 0)',                                     # lock call
