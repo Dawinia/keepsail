@@ -80,7 +80,7 @@ __all__ = [
 ]
 
 
-# @knowledge:d-events-per-change-append-only
+# @knowledge:d-events-per-change-append-only-v2
 def read(root: Path, change_id: str) -> ChangeLog:
     """One read of the Change's log (an empty value when it has no log yet).
 

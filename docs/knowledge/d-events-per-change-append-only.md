@@ -1,9 +1,10 @@
 ---
 id: d-events-per-change-append-only
-status: ratified
+status: superseded
 ratified_by: keepsail-product-owner
 ratified_at: '2026-12-07T07:09:23.200642Z'
 supersedes: d-events-append-only
+superseded_by: d-events-per-change-append-only-v2
 ratified_text_hash: sha256:ae53d974f691303b482cb18ecd64c2ed0b99b3d49702d915113c5789807fa6e3
 authority: constraint
 applies_to:
@@ -12,17 +13,17 @@ source:
 - docs/plans/2026-12-06-delivery-cost-from-axioms.md (owner decisions of 2026-12-06/07;
   plan approved by codex-exec-review round r3-3)
 recognition:
-  decision: ratify
+  decision: supersede
   by: keepsail-product-owner
   process: keepsail-owner-knowledge
-  at: '2026-12-07T07:09:41.466951Z'
-  change_id: 2026-12-06-delivery-cost-from-axioms
-  fields_digest: sha256:421b6a879c6cd03ac0d094c681b9270cfc38a305991501640991bbe504fa8cd1
+  at: '2026-12-10T16:04:26.967898Z'
+  change_id: 2026-12-09-runtime-store
+  fields_digest: sha256:b3da7ea864dd06c30edb6e773ce5c475025029f4a5c8be8ff49b91ea33b47f6a
   human_authorization:
     by: keepsail-product-owner
-    at: '2026-12-07T07:09:41.466951Z'
-    statement: interactive confirmation 'recognize 2' of supersede for d-events-per-change-append-only
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-events-append-only
+    at: '2026-12-10T16:04:26.967898Z'
+    statement: interactive confirmation 'recognize 2' of supersede for d-events-per-change-append-only-v2
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-events-per-change-append-only
       (status, superseded_by)
 ---
 Change lifecycle events are append-only; each Change's own log is the source of truth for that Change, and its state is derived.

@@ -89,7 +89,7 @@ def _sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-# @knowledge:d-events-per-change-append-only
+# @knowledge:d-events-per-change-append-only-v2
 class ChangeWriter:
     """Append-only writer of one Change's log.
 
