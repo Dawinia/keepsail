@@ -10,6 +10,7 @@ from typing import Any
 
 from keepsail.cli.knowledge import _submit, deliver_knowledge
 from keepsail.core.approval import digest_record
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.knowledge import (
     ACQUISITION_OBSERVATION_SCHEMA,
     CLAUDE_RETURN_TRANSPORT,
@@ -20,6 +21,7 @@ from keepsail.core.knowledge import (
     change_revision,
     load_ledger,
     load_policy,
+    read_inputs,
 )
 from keepsail.store import changes
 from keepsail.store.context import (
@@ -271,16 +273,16 @@ def retrieve_context(root: Path, change: str, entry_id: str, page: int) -> dict[
 
 
 def _record_observer_fact(root: Path, entry: dict[str, Any], operation: str,
-                          record: dict[str, Any], *,
-                          ledger: dict[str, Any] | None = None) -> None:
-    """Submit one observer fact; `ledger` is the caller's current view, used for the
-    first attempt (a revision conflict re-reads)."""
+                          record: dict[str, Any], *, log: ChangeLog | None = None) -> None:
+    """Submit one observer fact; `log` is the caller's current view of the Change,
+    used for the first attempt (a revision conflict reads again)."""
     policy = load_policy(root)
     if not policy or "keepsail-cli-observer" not in policy["observation_issuers"]:
         raise KnowledgeError("CLI observer is not recognized", exit_code=3)
     for _ in range(3):
-        if ledger is None:
-            ledger, _ = load_ledger(changes.read(root, entry["change_id"]), policy)
+        if log is None:
+            log = changes.read(root, entry["change_id"])
+        ledger, _ = load_ledger(log, policy)
         prior = ledger["operations"].get(operation)
         if prior and prior["request"]["record"] != record:
             raise KnowledgeError("observation operation identity conflict; retry", exit_code=5)
@@ -290,19 +292,19 @@ def _record_observer_fact(root: Path, entry: dict[str, Any], operation: str,
             "change_id": entry["change_id"], "record": record,
         }
         try:
-            _submit(root, NOTE_EVENT, request)
+            _submit(root, NOTE_EVENT, request, log=log)
             return
         except KnowledgeError as exc:
             if exc.exit_code != 5:
                 raise
-            ledger = None
+            log = None
     raise KnowledgeError("acquisition revision conflict; retrieve again", exit_code=5)
 
 
 def _record_context_acquisition(
     root: Path, entry: dict[str, Any], manifest: dict[str, Any],
     receipts: list[dict[str, Any]], versions: list[dict[str, Any]],
-    ledger: dict[str, Any],
+    log: ChangeLog, ledger: dict[str, Any],
 ) -> str:
     policy = load_policy(root)
     prior = compact_context_observation(ledger, entry, manifest)
@@ -334,7 +336,7 @@ def _record_context_acquisition(
                      for v in sorted(versions, key=lambda v: v["version_digest"])],
         "status": "complete", "limits": ["local-observer-trust", "not-understanding-or-compliance"],
     }
-    _record_observer_fact(root, entry, identifier, record, ledger=ledger)
+    _record_observer_fact(root, entry, identifier, record, log=log)
     return identifier
 
 
@@ -382,7 +384,8 @@ def record_statement(root: Path, change: str, entry_id: str, path: str) -> dict[
     for version in sorted(set(selected)):
         operation = "statement-" + digest_record([entry_id, statement_id, version])
         for _ in range(3):
-            ledger, _ = load_ledger(changes.read(root, change), load_policy(root))
+            log = changes.read(root, change)
+            ledger, _ = load_ledger(log, load_policy(root))
             prior = ledger["operations"].get(operation)
             request = prior["request"] if prior else {
                 "schema_version": PROTOCOL, "operation_id": operation,
@@ -397,7 +400,7 @@ def record_statement(root: Path, change: str, entry_id: str, path: str) -> dict[
                 },
             }
             try:
-                _submit(root, NOTE_EVENT, request)
+                _submit(root, NOTE_EVENT, request, log=log)
                 break
             except KnowledgeError as exc:
                 if exc.exit_code != 5:
@@ -465,7 +468,8 @@ def _record_complete_returns(root: Path, entry: dict[str, Any], manifest: dict[s
     content = json.loads(returned)
     versions = _supplied(content["knowledge"])
     # One view decides: what was acquired and whether the authority is current.
-    inputs = changes.knowledge_inputs(root, entry["change_id"])
+    log = changes.read(root, entry["change_id"])
+    inputs = read_inputs(log)
     ledger = inputs.ledger
     acquired = acquired_versions(ledger, entry, manifest)
     # Complete legacy acquisitions remain idempotent and keep their original raw.
@@ -477,7 +481,7 @@ def _record_complete_returns(root: Path, entry: dict[str, Any], manifest: dict[s
     if current["authority_digest"] != manifest["authority_digest"]:
         raise KnowledgeError("current authority requires context refresh", code="context_stale")
     observation_id = _record_context_acquisition(root, entry, manifest, ordered, versions,
-                                                 ledger)
+                                                 log, ledger)
     for version in versions:
         if version["version_digest"] not in acquired:
             _record_acquisition(root, entry, manifest, version, observation_id)

@@ -115,14 +115,20 @@ def _run(ctx: click.Context, command: str, action: Any) -> None:
     _output(ctx, command, data)
 
 
-def _submit(root: Path, event_type: str, request: dict[str, Any]) -> dict[str, Any]:
-    return _submit_logged(root, event_type, request)[0]
+def _submit(root: Path, event_type: str, request: dict[str, Any], *,
+            log: ChangeLog | None = None) -> dict[str, Any]:
+    return _submit_logged(root, event_type, request, log=log)[0]
 
 
-def _submit_logged(root: Path, event_type: str, request: dict[str, Any]
-                   ) -> tuple[dict[str, Any], ChangeLog]:
-    """`_submit`, plus the governing Change's log value after the operation."""
-    log = changes.read(root, request["change_id"])
+def _submit_logged(root: Path, event_type: str, request: dict[str, Any], *,
+                   log: ChangeLog | None = None) -> tuple[dict[str, Any], ChangeLog]:
+    """`_submit`, plus the governing Change's log value after the operation.
+
+    `log` is the caller's view of the Change (its command's one read); without it
+    the Change is read here. The append validates again under the Change's lock.
+    """
+    if log is None or log.change_id != request["change_id"]:
+        log = changes.read(root, request["change_id"])
     payload, replay = prepare(root, event_type, request, log=log)
     if not replay:
         event = Event(
@@ -242,7 +248,7 @@ def deliver_knowledge(root: Path, change: str, operation_id: str,
         }
         if scope is not None:
             request["scope"] = scope
-    result, after = _submit_logged(root, SUPPLY_EVENT, request)
+    result, after = _submit_logged(root, SUPPLY_EVENT, request, log=log)
     current = report(root, change, scope=scope, inputs=read_inputs(after))
     result["stale"] = not delivery_is_current(result, current)
     result["missing_observations"] = ["recipient-acquisition", "understanding", "compliance"]
@@ -329,7 +335,8 @@ def reconcile(ctx: click.Context, change: str, record_id: str, reason: str,
             note = reconcile_note(root, record_id, reason)
         except ValueError as exc:
             raise KnowledgeError(str(exc)) from exc
-        ledger, _ = load_ledger(changes.read(root, change), load_policy(root))
+        log = changes.read(root, change)
+        ledger, _ = load_ledger(log, load_policy(root))
         request = {
             "schema_version": PROTOCOL,
             "operation_id": operation_id or f"reconcile-{record_id}-{new_event_id()}",
@@ -337,23 +344,27 @@ def reconcile(ctx: click.Context, change: str, record_id: str, reason: str,
             "change_id": change,
             "record": note,
         }
-        return _submit(root, NOTE_EVENT, request)
+        return _submit(root, NOTE_EVENT, request, log=log)
 
     _run(ctx, "knowledge reconcile", action)
 
 
 def _note(root: Path, change: str, record: dict[str, Any], *, prefix: str,
-          operation_id: str | None = None, expected_revision: str | None = None
-          ) -> dict[str, Any]:
-    """Append one note to CHANGE's knowledge trace (revision read now unless given)."""
-    ledger, _ = load_ledger(changes.read(root, change), load_policy(root))
+          operation_id: str | None = None, expected_revision: str | None = None,
+          log: ChangeLog | None = None) -> dict[str, Any]:
+    """Append one note to CHANGE's knowledge trace (revision read now unless given).
+
+    `log` is the command's view of the Change, when it already read one."""
+    if log is None:
+        log = changes.read(root, change)
+    ledger, _ = load_ledger(log, load_policy(root))
     return _submit(root, NOTE_EVENT, {
         "schema_version": PROTOCOL,
         "operation_id": operation_id or f"{prefix}-{new_event_id()}",
         "expected_revision": expected_revision or change_revision(ledger, change),
         "change_id": change,
         "record": record,
-    })
+    }, log=log)
 
 
 CAPTURE_PROMPT = (
@@ -434,7 +445,8 @@ def close_out(ctx: click.Context, change: str, none_reason: str | None,
         if load_policy(root) is None:
             raise KnowledgeError("no enabled knowledge policy at the trusted base: no close-out "
                                  "obligation", exit_code=3)
-        replay = changes.knowledge_inputs(root, change)
+        log = changes.read(root, change)  # the command's one view of the Change
+        replay = read_inputs(log)
         view = report(root, change, inputs=replay)
         status = close_out_status(replay.ledger, change, view,
                                   **close_out_inputs(root, change))
@@ -465,7 +477,8 @@ def close_out(ctx: click.Context, change: str, none_reason: str | None,
         result = _note(root, change, {
             "kind": "close-out", "candidates": candidates, "facts": sorted(by_id),
             "signals": signals, "none_reason": None if candidates else none_reason,
-        }, prefix="close-out", operation_id=operation_id, expected_revision=expected_revision)
+        }, prefix="close-out", operation_id=operation_id, expected_revision=expected_revision,
+            log=log)
         from keepsail.core.knowledge import _supplied_version
 
         rejects = [{"knowledge_id": (_supplied_version(replay.ledger, s["version_digest"],

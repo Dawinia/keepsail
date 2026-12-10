@@ -175,3 +175,57 @@ def test_verify_derives_one_run_from_one_read(tmp_path: Path, reads: _Reads) -> 
                                context)
     # The approval, the reusable conclusions and both baseline checks come from one view.
     assert reads.of(CHANGE) == 1
+
+
+def _log_lines(root: Path, change: str) -> int:
+    from keepsail.store import _layout
+
+    path = _layout.change_log(root, change)
+    return len(path.read_bytes().splitlines()) if path.exists() else 0
+
+
+def test_verify_command_derives_from_one_view(tmp_path: Path, reads: _Reads) -> None:
+    """`verify`'s precheck and its run share the command's one view; each append it
+    makes validates once more under the Change's lock."""
+    repo = _approved(tmp_path)
+    before = _log_lines(repo.root, CHANGE)
+    reads.reset()
+    repo.ok("verify", CHANGE)
+    counted = reads.of(CHANGE)
+    reads.reset()
+    appended = _log_lines(repo.root, CHANGE) - before
+    assert appended >= 1
+    assert counted <= 1 + appended
+
+
+def test_done_derives_from_one_view(tmp_path: Path, reads: _Reads) -> None:
+    """`done`'s state gate, approval, baseline checks and code subject share one view;
+    its append validates once more under the lock."""
+    repo = _approved(tmp_path)
+    (repo.root / "product.txt").write_text("delivery\n", encoding="utf-8")
+    repo.commit("implement")
+    repo.record(CHANGE, ["product.txt"])
+    repo.commit("record")
+    reads.reset()
+    result = repo.cli("done", CHANGE)
+    counted = reads.of(CHANGE)
+    reads.reset()
+    assert result.exit_code == 0, result.output
+    assert counted <= 2  # the command's view + the in-lock validation
+
+
+def test_knowledge_close_out_derives_from_one_view(context_workspace: object,
+                                                   reads: _Reads) -> None:
+    """The close-out's facts and the note it appends share one view of the Change."""
+    from click.testing import CliRunner
+
+    from keepsail.cli import main
+
+    root = context_workspace.root  # type: ignore[attr-defined]
+    reads.reset()
+    result = CliRunner().invoke(main, ["--workspace", str(root), "knowledge", "close-out",
+                                       "change-a", "--none", "nothing to capture"])
+    counted = reads.of("change-a")
+    reads.reset()
+    assert result.exit_code == 0, result.output
+    assert counted <= 2  # the command's view + the in-lock validation

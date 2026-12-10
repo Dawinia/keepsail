@@ -86,9 +86,10 @@ def recover_completion(ctx: click.Context, slug: str) -> None:
     try:
         validate_slug(slug)
         root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
-        recovered = changes.recover_completion(root, slug)
-        if recovered:
-            changes.refresh(root, slug)
+        after = changes.recover_completion(root, slug)
+        recovered = after is not None
+        if after is not None:
+            changes.refresh(root, slug, after=after)
         data = {"change_id": slug, "recovered": recovered}
         if ctx.obj.get("json"):
             click.echo(json_envelope(command="change recover-completion", status="pass",

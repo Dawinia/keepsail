@@ -216,7 +216,10 @@ def verify_cmd(
         )
         sys.exit(EXIT_VALIDATION)
 
-    _cs = derive_state(changes.read(root, resolved)).get(resolved)
+    # One view of the Change for the whole command: the precheck below and the
+    # runner (through the context) derive from the same read.
+    log = changes.read(root, resolved)
+    _cs = derive_state(log).get(resolved)
     if _cs is not None and _cs.effective_approval is None:
         from keepsail.core.approval import ApprovalError
         from keepsail.core.transition_guard import validate_legacy_risk_boundary
@@ -304,6 +307,7 @@ def verify_cmd(
         git_branch=None,
         active_change_id=resolved,
         framework=_cs.framework if _cs is not None else None,
+        change_log=log,
     )
     dispatcher = SensorDispatcher(
         [VerificationRunner()],

@@ -81,6 +81,7 @@ from keepsail.core.approval import (
     recognition_contract_active,
     resolve_contract_base,
 )
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
@@ -117,12 +118,6 @@ from keepsail.sensors.verification_runner import (
 from keepsail.store import changes
 from keepsail.store.state_index import read_active_change_id
 from keepsail.store.verification_results import new_run
-
-
-def _current_state(root: Path, slug: str) -> str | None:
-    """Current derived state for `slug`, or None if the change has no events."""
-    cs = derive_state(changes.read(root, slug)).get(slug)
-    return cs.current_state if cs else None
 
 
 @click.command("done")
@@ -213,7 +208,11 @@ def done_cmd(
 
     # `done` freezes a candidate of an in-progress change, or a corrected candidate
     # after a rejected code review. Gate this BEFORE emitting anything.
-    current = _current_state(root, resolved)
+    # One view of the Change for the whole command: the state gate, the approval,
+    # the knowledge check, the baseline checks and the completion's code subject.
+    log = changes.read(root, resolved)
+    current_change = derive_state(log).get(resolved)
+    current = current_change.current_state if current_change else None
     if current not in {"IMPLEMENTATION_IN_PROGRESS", "CODE_REVIEW_REJECTED"}:
         click.echo(
             format_error(
@@ -232,8 +231,6 @@ def done_cmd(
         )
         sys.exit(EXIT_VALIDATION)
 
-    log = changes.read(root, resolved)
-    current_change = derive_state(log).get(resolved)
     try:
         active_recognition = recognition_contract_active(root)
     except ApprovalError as exc:
@@ -428,7 +425,7 @@ def done_cmd(
     archive = new_run(root, resolved)
     tasks = (baseline_check_tasks(cfg, context=ctx_ws, archive=archive,
                                   variables=build_variables(resolved, ctx_ws),
-                                  builtin_version=builtin_version)
+                                  builtin_version=builtin_version, log=log)
              if cfg.layers.baseline else [])
     results = run_checks(tasks, mode="sequential", max_workers=1, fail_fast=False)
     details = verify_data_block(resolved, results, archive, root)
@@ -452,7 +449,7 @@ def done_cmd(
                 click.echo(rich, err=True)
         sys.exit(EXIT_VALIDATION)
 
-    if not _emit_implementation_complete(ctx, root, resolved, pr):
+    if not _emit_implementation_complete(ctx, root, resolved, pr, log):
         return  # error already reported + sys.exit()'d inside
     _report_done_success(ctx, root, resolved, details if results else None)
 
@@ -462,17 +459,18 @@ def _emit_implementation_complete(
     root: Path,
     slug: str,
     pr: str | None,
+    log: ChangeLog,
 ) -> bool:
     """Emit `implementation_complete` (strict) + refresh state.
 
-    Returns True on success. On EmitPreconditionError (e.g. the change is not in
-    a state that accepts completion) reports the error and
+    `log` is the command's one view of the Change; the append validates again
+    under the Change's lock. Returns True on success. On EmitPreconditionError
+    (e.g. the change is not in a state that accepts completion) reports the error and
     `sys.exit(EXIT_VALIDATION)` — so a False return is never actually observed
     by the caller (the sys.exit raises first); the bool keeps the call sites
     readable.
     """
     payload: dict[str, object] = {"pr_url": pr} if pr else {}
-    log = changes.read(root, slug)
     current = derive_state(log).get(slug)
     if current is not None and isinstance(current.effective_approval, dict):
         try:

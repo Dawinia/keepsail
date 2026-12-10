@@ -141,10 +141,11 @@ def emit(root: Path, event: Event, *, skip_validation: bool = False,
                   historical_replay=historical_replay)
 
 
-def recover_completion(root: Path, change_id: str) -> bool:
-    """Resume the Change's interrupted completion transaction, if any."""
+def recover_completion(root: Path, change_id: str) -> ChangeLog | None:
+    """Resume the Change's interrupted completion transaction, if any; the log value
+    after the recovery (None when nothing was pending)."""
     ensure_switched(root)
-    return _writer.ChangeWriter(root, change_id).recover_completion(change=change_id)
+    return _writer.ChangeWriter(root, change_id).recover_completion_view(change=change_id)
 
 
 def change_ids(root: Path) -> list[str]:

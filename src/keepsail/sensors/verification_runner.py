@@ -1070,8 +1070,11 @@ class VerificationRunner(Sensor):
 
         root = context.workspace_root
         # One view of the Change's log for the whole run: the approval, the reusable
-        # conclusions and both baseline checks are derived from it.
-        log = changes.read(root, change_id)
+        # conclusions and both baseline checks are derived from it (the command's
+        # own view when the caller passes it in the context).
+        held = context.change_log
+        log = (held if held is not None and held.change_id == change_id
+               else changes.read(root, change_id))
         state_before = derive_state(log).get(change_id)
         approval_before = state_before.effective_approval if state_before is not None else None
         trusted_base: str | None = None

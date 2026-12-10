@@ -218,7 +218,9 @@ class ChangeWriter:
                     return prefix.appended(data)
                 fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _BINARY, 0o644)
                 try:
-                    os.write(fd, data)
+                    # Every byte is written before the value after the append is
+                    # returned: a short write continues, no progress raises.
+                    _write_all(fd, memoryview(data), "append")
                     os.fsync(fd)
                 finally:
                     os.close(fd)
@@ -265,12 +267,7 @@ class ChangeWriter:
             raise EmitPreconditionError("pending completion suffix was modified")
         fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _BINARY, 0o644)
         try:
-            remaining = memoryview(data)[len(suffix):]
-            while remaining:
-                written = os.write(fd, remaining)
-                if written <= 0 or written > len(remaining):
-                    raise OSError("completion append made no progress")
-                remaining = remaining[written:]
+            _write_all(fd, memoryview(data)[len(suffix):], "completion append")
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -279,9 +276,14 @@ class ChangeWriter:
 
     def recover_completion(self, *, change: str | None = None) -> bool:
         """Resume an interrupted completion by appending only its validated missing suffix."""
+        return self.recover_completion_view(change=change) is not None
+
+    def recover_completion_view(self, *, change: str | None = None) -> ChangeLog | None:
+        """`recover_completion`, returning the log value after the recovery (None when
+        nothing was pending)."""
         with self._lock, exclusive_file_lock(self._lock_path):
             if not self._completion_journal.exists():
-                return False  # A repeated recovery after success is a no-op.
+                return None  # A repeated recovery after success is a no-op.
             try:
                 journal = load_json_record(self._completion_journal)
                 if (set(journal) != {"schema_version", "prefix_length", "prefix_sha256",
@@ -309,7 +311,16 @@ class ChangeWriter:
             # ledger view even if the live file has a torn suffix.
             self._validate_batch(ChangeLog(self.root, self.change_id, prefix), events)
             self._finish_completion(data, suffix)
-            return True
+            return ChangeLog(self.root, self.change_id, prefix + data)
+
+
+def _write_all(fd: int, data: memoryview, what: str) -> None:
+    """Write every byte of DATA to FD, continuing after a short write."""
+    while data:
+        written = os.write(fd, data)
+        if written <= 0 or written > len(data):
+            raise OSError(f"{what} made no progress")
+        data = data[written:]
 
 
 def read_log_bytes(path: Path) -> bytes:

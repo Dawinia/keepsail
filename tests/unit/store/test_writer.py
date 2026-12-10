@@ -46,6 +46,27 @@ def test_writer_appends_one_event(tmp_path: Path):
     assert parsed["type"] == "intent_declared"
 
 
+def test_short_write_is_continued_before_the_value_is_returned(tmp_path: Path, monkeypatch):
+    """An ordinary append writes every byte before returning the log value after it."""
+    actual_write = os.write
+
+    def short_write(fd, data):
+        return actual_write(fd, bytes(data[:5]))
+
+    monkeypatch.setattr("keepsail.store._writer.os.write", short_write)
+    w = ChangeWriter(tmp_path, "c1")
+    after = w.emit(_make_event("c1"))
+    assert after.content == w.path.read_bytes()
+    assert len(after.content) > 5 and after.content.endswith(b"\n")
+
+
+def test_append_without_progress_raises_and_returns_no_value(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("keepsail.store._writer.os.write", lambda _fd, _data: 0)
+    w = ChangeWriter(tmp_path, "c1")
+    with pytest.raises(OSError, match="append made no progress"):
+        w.emit(_make_event("c1"))
+
+
 @pytest.mark.parametrize("release", [True, False])
 def test_journal_staging_retries_windows_sharing_lock(tmp_path, monkeypatch, release):
     journal = tmp_path / "completion-prepared-example.tmp"
