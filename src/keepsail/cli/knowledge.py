@@ -127,8 +127,9 @@ def _submit_logged(root: Path, event_type: str, request: dict[str, Any], *,
     `log` is the caller's view of the Change (its command's one read); without it
     the Change is read here. The append validates again under the Change's lock.
     """
-    if log is None or log.change_id != request["change_id"]:
-        log = changes.read(root, request["change_id"])
+    change = str(request.get("change_id"))  # prepare diagnoses a malformed request
+    if log is None or log.change_id != change:
+        log = changes.read(root, change)
     payload, replay = prepare(root, event_type, request, log=log)
     if not replay:
         event = Event(

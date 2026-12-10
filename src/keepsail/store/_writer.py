@@ -323,9 +323,15 @@ def _write_all(fd: int, data: memoryview, what: str) -> None:
         data = data[written:]
 
 
-def read_log_bytes(path: Path) -> bytes:
-    """The one place a Change log's content is read (b"" when it has no log yet)."""
+def read_log_value(path: Path) -> bytes | None:
+    """The one place a Change log's content is read (None when it has no log yet)."""
     try:
         return path.read_bytes()
     except FileNotFoundError:
-        return b""
+        return None
+
+
+def read_log_bytes(path: Path) -> bytes:
+    """`read_log_value`, with b"" when the Change has no log yet."""
+    content = read_log_value(path)
+    return b"" if content is None else content

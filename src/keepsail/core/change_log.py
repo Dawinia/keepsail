@@ -26,6 +26,9 @@ class ChangeLog:
     root: Path
     change_id: str
     content: bytes = b""
+    # Whether the log file existed at the read (None: judged by the content). An
+    # existing empty log is a Change log that holds no event yet.
+    present: bool | None = None
 
     @property
     def size(self) -> int:
@@ -33,8 +36,8 @@ class ChangeLog:
 
     @property
     def exists(self) -> bool:
-        """Whether the Change had any logged event when this value was read."""
-        return bool(self.content)
+        """Whether the Change's log existed when this value was read."""
+        return self.present if self.present is not None else bool(self.content)
 
     @cached_property
     def lines(self) -> tuple[str, ...]:
@@ -50,4 +53,4 @@ class ChangeLog:
 
     def appended(self, data: bytes) -> ChangeLog:
         """The value this log has after `data` is appended to it."""
-        return ChangeLog(self.root, self.change_id, self.content + data)
+        return ChangeLog(self.root, self.change_id, self.content + data, present=True)

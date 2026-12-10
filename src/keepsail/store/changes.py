@@ -42,6 +42,7 @@ from keepsail.store._switch import (
     open_legacy_changes,
     read_switch_record,
     switch_abandoning,
+    switch_recorded,
 )
 from keepsail.store.runtime_area import has_runtime_area, init_runtime_area
 
@@ -74,6 +75,7 @@ __all__ = [
     "refresh",
     "state_record",
     "switch_abandoning",
+    "switch_recorded",
     "unchanged_since",
 ]
 
@@ -87,7 +89,8 @@ def read(root: Path, change_id: str) -> ChangeLog:
     """
     path = _layout.change_log(root, change_id)
     ensure_switched(root)
-    return ChangeLog(root, change_id, _writer.read_log_bytes(path))
+    content = _writer.read_log_value(path)
+    return ChangeLog(root, change_id, content or b"", present=content is not None)
 
 
 def has_log(root: Path, change_id: str) -> bool:
