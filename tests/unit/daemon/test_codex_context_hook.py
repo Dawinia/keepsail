@@ -126,10 +126,10 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
 
     submit = context_hook._submit
 
-    def fail_relation(root, event_type, request):
+    def fail_relation(root, event_type, request, **kwargs):
         if request.get("record", {}).get("kind") == "acquisition":
             raise OSError("fixture native association append failure")
-        return submit(root, event_type, request)
+        return submit(root, event_type, request, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(context_hook, "_submit", fail_relation)
