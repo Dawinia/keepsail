@@ -9,8 +9,9 @@ paths. Each form the scan recognizes has a minimal counterexample below.
 Recognized forms: a string literal, or a module-level string constant of the same
 module, used where a path is built (an operand of `/`, an argument of `Path`,
 `joinpath`, `os.path.join` or `open`) whose `/`- or `\\`-separated segments include
-`.harness`, a runtime segment or a lock file name; any path built from
-`harness_dir(...)` (directly or through a name bound to it); importing the store's
+`.harness`, a runtime segment or a lock file name; `harness_dir(...)`, directly or
+through a name bound to it, as the left operand of `/`, the receiver of `joinpath`
+or an argument of `Path`, `os.path.join` or `open`; importing the store's
 private parts; and taking a file lock (`exclusive_file_lock`, `fcntl`/`msvcrt`, or a
 `flock`/`lockf`/`locking` call). An exception names a same-named segment that is not
 keepsail runtime data and how many uses it allows, so a new use still fails.
@@ -141,8 +142,10 @@ def scan(source: str, rel: str,
             if name in _PATH_CALLS:
                 for arg in node.args:
                     literal(arg, node)
-                if name == "joinpath" and isinstance(node.func, ast.Attribute) and owner_dir(
-                        node.func.value):
+                receiver = (node.func.value if name == "joinpath"
+                            and isinstance(node.func, ast.Attribute) else None)
+                if (receiver is not None and owner_dir(receiver)) or any(
+                        owner_dir(arg) for arg in node.args):
                     hit(node, "owner-input location built outside keepsail.core.paths")
             if name in _LOCK_CALLS:
                 hit(node, "file lock outside the store")
@@ -213,6 +216,10 @@ def test_an_excepted_segment_used_once_more_is_caught() -> None:
     'p = harness_dir(root) / "adapters.yaml"',                # owner input outside core.paths
     'h = harness_dir(root)\np = h / "sensors.yaml"',          # ... through a bound name
     'p = harness_dir(root).joinpath("gates.yaml")',           # ... through joinpath
+    'import os\np = os.path.join(harness_dir(root), "x.yaml")',  # ... through os.path.join
+    'h = harness_dir(root)\np = os.path.join(h, "x.yaml")',     # ... bound, os.path.join
+    'p = Path(harness_dir(root), "x.yaml")',                  # ... through Path(...)
+    'h = harness_dir(root)\np = Path(h) / "x.yaml"',           # ... bound, Path(h)
     'import fcntl',                                           # lock module
     'from msvcrt import locking',                             # lock module (Windows)
     'os.lockf(fd, 1, 0)',                                     # lock call

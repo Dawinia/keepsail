@@ -113,18 +113,43 @@ def _drop_index_and_other_summary(repo: PolicyRepo, other: str) -> None:
     _layout.change_summary(repo.root, other).unlink()
 
 
-def test_index_repair_in_a_one_change_command_reads_no_other_log(
+def _index_changes(repo: PolicyRepo) -> set[str]:
+    from keepsail.store import _layout
+    from keepsail.store._index import read_entries
+
+    return set(read_entries(_layout.state_index(repo.root)))
+
+
+def test_index_repair_reads_another_log_only_when_its_summary_is_missing(
         tmp_path: Path, reads: _Reads) -> None:
+    """Index repair is a workspace-level cache repair (owner decision 2026-12-10): the
+    rebuilt index must not hide an unfinished Change from the hook, so a Change whose
+    summary is missing is re-folded from its own log; this Change's log is read once."""
     repo = _approved(tmp_path)
     repo.ok("change", "start", "other", "--framework", "plain")
     _drop_index_and_other_summary(repo, "other")
     reads.reset()
     repo.ok("status", CHANGE)
     assert reads.of(CHANGE) <= 1
-    assert reads.of("other") == 0  # a command about one Change reads only its log
+    assert reads.of("other") == 1
+    assert {CHANGE, "other"} <= _index_changes(repo)
 
 
-def test_index_repair_after_an_append_reads_no_other_log(
+def test_index_repair_reads_no_other_log_with_a_current_summary(
+        tmp_path: Path, reads: _Reads) -> None:
+    from keepsail.store import _layout
+
+    repo = _approved(tmp_path)
+    repo.ok("change", "start", "other", "--framework", "plain")
+    _layout.state_index(repo.root).unlink()
+    reads.reset()
+    repo.ok("status", CHANGE)
+    assert reads.of(CHANGE) <= 1
+    assert reads.of("other") == 0
+    assert {CHANGE, "other"} <= _index_changes(repo)
+
+
+def test_index_repair_after_an_append_uses_the_appended_value(
         tmp_path: Path, reads: _Reads) -> None:
     repo = _approved(tmp_path)
     repo.ok("change", "start", "other", "--framework", "plain")
@@ -134,7 +159,8 @@ def test_index_repair_after_an_append_reads_no_other_log(
     reads.reset()
     repo.record(CHANGE, ["product.txt"])
     assert reads.of(CHANGE) <= 2
-    assert reads.of("other") == 0
+    assert reads.of("other") == 1  # missing summary: re-folded once, from its own log
+    assert {CHANGE, "other"} <= _index_changes(repo)
 
 
 def test_verify_derives_one_run_from_one_read(tmp_path: Path, reads: _Reads) -> None:

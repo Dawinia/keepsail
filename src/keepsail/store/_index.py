@@ -19,7 +19,8 @@ Changes are not in it, so its size does not grow with them.
 A command about one Change (every emit path, `status <change>`) reads and writes
 only that Change's log, its summary and the index; after an append the caller
 hands over the log value the append returned, so the log is not read again when
-its size still matches. Listing commands (`change list`, `status` without a
+its size still matches. The one exception is a missing or unreadable index: its
+repair is workspace-level (owner decision 2026-12-10), like a listing command. Listing commands (`change list`, `status` without a
 Change, `report`) read every Change's summary, re-fold only a missing or stale
 one, and bring the index in line with the unfinished summaries. `state rebuild`
 rebuilds every summary and the index.
@@ -212,27 +213,16 @@ def _current_summary(root: Path, change_id: str, *, force: bool = False,
     return summary, True
 
 
-def _refresh_all(root: Path, *, full: bool, only: str | None = None,
+def _refresh_all(root: Path, *, full: bool,
                  after: ChangeLog | None = None) -> tuple[dict[str, dict[str, Any]], int]:
-    """Every Change's summary, and the index brought in line with the unfinished ones.
-    Caller holds the state lock.
+    """Every Change's summary (stale or missing ones re-folded), and the index
+    brought in line with the unfinished ones. Caller holds the state lock.
 
-    Without `only` (a listing command), a stale or missing summary is re-folded.
-    With `only` (the index repair inside a command about one Change), only that
-    Change's summary may be re-folded (from `after` when it is the whole log); every
-    other Change contributes its stored summary as it is, stale or not, and one with
-    no readable summary is left out, exactly as the ordinary one-Change refresh
-    leaves other Changes' entries alone: a command about one Change reads only that
-    Change's log (`d-events-per-change-append-only`). The next listing command
-    re-folds the others."""
+    `after` (the log value a command about one Change already holds) is used for
+    that Change instead of reading its log again."""
     summaries: dict[str, dict[str, Any]] = {}
     refolded = 0
     for cid in logged_change_ids(root):
-        if only is not None and cid != only:
-            stored = _read_summary(_layout.change_summary(root, cid))
-            if stored is not None:
-                summaries[cid] = stored
-            continue
         summaries[cid], folded = _current_summary(root, cid, force=full, after=after)
         refolded += folded
     # Only Changes with a per-Change log exist after the switch (plan C1.4):
@@ -261,11 +251,12 @@ def refresh(root: Path, change_id: str | None = None, *, full: bool = False,
             return _refresh_all(root, full=full)[1]
         path = _layout.state_index(root)
         if not _index_readable(path):
-            # A missing or unreadable index is repaired from every Change's stored
-            # summary (the disclosed cache repair); writing back only this Change
-            # would hide the other unfinished Changes from the hook. Only this
-            # Change's log may be folded.
-            return _refresh_all(root, full=False, only=change_id, after=after)[1]
+            # A missing or unreadable index is a workspace-level cache repair (owner
+            # decision 2026-12-10): every Change's summary is used, and a missing or
+            # stale one is re-folded from its own log, so the rebuilt index hides no
+            # unfinished Change from the hook. The one-Change read isolation governs
+            # ordinary operation, not this repair. This Change uses `after`.
+            return _refresh_all(root, full=False, after=after)[1]
         entries = read_entries(path)
         if _log_size(root, change_id) is None:
             if change_id in entries:

@@ -292,6 +292,11 @@ explicitly; no module keeps ledger state.
   `tests/unit/store/test_runtime_store_guard.py` (it cannot see strings computed at
   run time — those are left to review). The agent hosts' own configuration
   (`.claude/`, `.codex/`) is the one exception: `keepsail.adapters.agent` owns it.
+  A command about one Change reads only that Change's log, with one disclosed
+  exception (owner decision 2026-12-10): when `state.yaml` is missing or unreadable,
+  rebuilding it is a workspace-level cache repair, like a listing command — a
+  missing or stale summary of another Change is re-folded from that Change's own
+  log, so the rebuilt index hides no unfinished Change from the gate.
 - **Fail-closed**: ambiguity blocks. A check that times out, can't run, or emits
   garbage counts as a failure, not a pass.
 - **Layered hardness**: soft local sensors for the cooperative agent, hard
