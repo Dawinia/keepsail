@@ -1,13 +1,16 @@
-"""The workspace's runtime area as a whole: whether it exists, and creating it at `init`.
+"""The workspace's runtime area at `init`: whether it exists, and creating it.
 
-Deliberately light (it imports only the private layout): `init` and its plan load it
-without the Change writer, the index or the file locks.
+This is the light face of the Change records' owner for `init` (the former single
+log and the state index are Change-record files); the other stores create their own
+areas (`verification_results.ensure_area`, `operation_log.ensure_area`). It imports
+only light modules: `init` and its plan load it without the Change writer, the index
+or the file locks.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-from keepsail.store import _layout
+from keepsail.store import _layout, operation_log, verification_results
 
 
 def has_runtime_area(root: Path) -> bool:
@@ -19,13 +22,13 @@ def init_runtime_area(root: Path) -> None:
     """Create the runtime area for a new workspace (`keepsail init`).
 
     Creates the empty former single log, as before, so the one-time switch finds
-    no history to carry over, and the verification-results and operation-logs
-    directories.
+    no history to carry over; the verification-results and operation-logs owners
+    create their own directories.
     """
     _layout.harness(root).mkdir(parents=True, exist_ok=True)
     _layout.legacy_log(root).touch()
-    _layout.verification_results(root).mkdir(exist_ok=True)
-    _layout.operation_logs(root).mkdir(exist_ok=True)
+    verification_results.ensure_area(root)
+    operation_log.ensure_area(root)
 
 
 def init_display_texts() -> tuple[str, str]:

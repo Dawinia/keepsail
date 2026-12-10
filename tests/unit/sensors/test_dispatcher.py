@@ -9,6 +9,7 @@ wiring (B-3).
 
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from typing import ClassVar
@@ -205,6 +206,7 @@ class _ParallelTwoB(Sensor):
 def test_dispatcher_runs_matching(tmp_path: Path) -> None:
     d = SensorDispatcher(
         [_Slow()],
+        change_id="c1",
         context=WorkspaceContext(workspace_root=tmp_path),
     )
     results = d.on_event_emit(_mk_event())
@@ -219,6 +221,7 @@ def test_dispatcher_runs_matching(tmp_path: Path) -> None:
 def test_dispatcher_emits_sensor_crashed(tmp_path: Path) -> None:
     d = SensorDispatcher(
         [_Boom()],
+        change_id="c1",
         context=WorkspaceContext(workspace_root=tmp_path),
     )
     results = d.on_event_emit(_mk_event())
@@ -233,6 +236,7 @@ def test_dispatcher_emits_sensor_crashed(tmp_path: Path) -> None:
 def test_dispatcher_emits_sensor_timeout_exceeded(tmp_path: Path) -> None:
     d = SensorDispatcher(
         [_Sleeper()],
+        change_id="c1",
         context=WorkspaceContext(workspace_root=tmp_path),
         timeout_s=0.1,
     )
@@ -256,6 +260,7 @@ def test_dispatcher_runs_sensors_in_parallel(tmp_path: Path) -> None:
     _PARALLEL_STARTS.clear()
     d = SensorDispatcher(
         [_ParallelTwoA(), _ParallelTwoB()],
+        change_id="c1",
         context=WorkspaceContext(workspace_root=tmp_path),
     )
     results = d.on_event_emit(_mk_event())
@@ -299,7 +304,7 @@ def test_dispatcher_emits_extension_events_from_sensor_result(tmp_path: Path) ->
         )
     )
 
-    d = SensorDispatcher([_Emits()], context=ctx)
+    d = SensorDispatcher([_Emits()], change_id="c1", context=ctx)
     results = d.on_event_emit(_mk_event(etype="plan_ready", change_id="c1"))
 
     # The emitting sensor's SensorResult is returned (with its emit_events).
@@ -320,6 +325,7 @@ def test_dispatcher_skips_non_matching_sensors(tmp_path: Path) -> None:
     sensor = _NonMatcher()
     d = SensorDispatcher(
         [sensor],
+        change_id="c1",
         context=WorkspaceContext(workspace_root=tmp_path),
     )
     results = d.on_event_emit(_mk_event(etype="plan_ready"))  # sensor triggers on "foo"
@@ -333,6 +339,7 @@ def test_dispatcher_handles_activity_trigger(tmp_path: Path) -> None:
     sensor = _ActivityEcho()
     d = SensorDispatcher(
         [sensor],
+        change_id="c1",
         context=WorkspaceContext(workspace_root=tmp_path),
     )
     results = d.on_activity(Activity(type="commit", change_id="c1"))
@@ -371,7 +378,7 @@ def test_dispatcher_handles_emit_precondition_error_gracefully(
         )
     )
 
-    d = SensorDispatcher([_BadEmit()], context=ctx)
+    d = SensorDispatcher([_BadEmit()], change_id="c1", context=ctx)
     import logging as _logging
 
     with caplog.at_level(_logging.WARNING):
@@ -391,6 +398,7 @@ def test_dispatcher_handles_emit_precondition_error_gracefully(
 def test_dispatcher_with_empty_sensors_list(tmp_path: Path) -> None:
     d = SensorDispatcher(
         [],
+        change_id="c1",
         context=WorkspaceContext(workspace_root=tmp_path),
     )
     # No-op for both event and activity triggers; both return empty lists.
@@ -425,7 +433,7 @@ def test_dispatcher_refreshes_state_after_emit(tmp_path: Path) -> None:
         ),
     )
 
-    d = SensorDispatcher([_Emits()], context=ctx)
+    d = SensorDispatcher([_Emits()], change_id="c1", context=ctx)
     d.on_event_emit(_mk_event(etype="plan_ready", change_id="c1"))
 
     state_file = _layout.state_index(tmp_path)
@@ -435,3 +443,29 @@ def test_dispatcher_refreshes_state_after_emit(tmp_path: Path) -> None:
 
     data = read_state_yaml(state_file)
     assert data["changes"]["c1"]["current_state"] == "PLAN_APPROVED"
+
+
+def test_dispatcher_rejects_events_for_another_change(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The dispatcher writes only its own Change's log, as its bound writer did."""
+    ctx, _events_file = _setup_harness(tmp_path)
+    d = SensorDispatcher([_Emits()], change_id="c2", context=ctx)
+    with caplog.at_level(logging.WARNING):
+        d.on_event_emit(_mk_event(etype="plan_ready", change_id="c1"))
+    assert _read_events(_layout.change_log(tmp_path, "c1")) == []
+    assert _read_events(_layout.change_log(tmp_path, "c2")) == []
+    assert any("cannot be written to the log of 'c2'" in rec.message
+               for rec in caplog.records)
+
+
+def test_dispatcher_crash_for_another_change_writes_nothing(tmp_path: Path) -> None:
+    """A crash signal whose trigger names another Change is not written anywhere."""
+    d = SensorDispatcher(
+        [_Boom()],
+        change_id="c2",
+        context=WorkspaceContext(workspace_root=tmp_path),
+    )
+    assert d.on_event_emit(_mk_event()) == []
+    assert _read_events(_layout.change_log(tmp_path, "c1")) == []
+    assert _read_events(_layout.change_log(tmp_path, "c2")) == []

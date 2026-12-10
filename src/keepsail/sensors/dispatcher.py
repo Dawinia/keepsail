@@ -145,11 +145,16 @@ class SensorDispatcher:
         self,
         sensors: list[Sensor],
         *,
+        change_id: str,
         context: WorkspaceContext,
         timeout_s: float = DEFAULT_TIMEOUT_S,
         max_parallelism: int = DEFAULT_PARALLELISM,
     ) -> None:
+        """`change_id` is the one Change whose log this dispatcher writes: an
+        event a sensor returns for any other Change (or for none) is rejected,
+        as is a crash/timeout signal whose trigger names another Change."""
         self.sensors = sensors
+        self.change_id = change_id
         self.context = context
         self.timeout_s = timeout_s
         self.max_parallelism = max_parallelism
@@ -273,6 +278,7 @@ class SensorDispatcher:
                 payload=ev.payload,
             )
             try:
+                self._require_own(stamped.change_id)
                 emitted[stamped.change_id] = changes.emit(
                     self.context.workspace_root, stamped)
             except EmitPreconditionError as err:
@@ -286,6 +292,12 @@ class SensorDispatcher:
         for change_id, after in emitted.items():
             # B-3 wiring: refresh state.yaml after sensor-emitted events.
             changes.refresh(self.context.workspace_root, change_id, after=after)
+
+    def _require_own(self, change_id: str) -> None:
+        if change_id != self.change_id:
+            raise EmitPreconditionError(
+                f"event for Change {change_id!r} cannot be written to the log of "
+                f"{self.change_id!r}")
 
     def _emit_lifecycle(
         self,
@@ -303,6 +315,7 @@ class SensorDispatcher:
         """
         change_id = getattr(trigger, "change_id", None) or ""
         try:
+            self._require_own(change_id)
             changes.emit(
                 self.context.workspace_root,
                 Event(

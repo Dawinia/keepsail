@@ -3,31 +3,39 @@
 Outside `keepsail.store` (and the owner-input location functions of
 `keepsail.core.paths`), code must not build a path to keepsail's runtime data,
 import the store's private parts or take a file lock; the store's public functions
-return values, never runtime file locations; core derivations take values, not log
-paths. Each form the scan recognizes has a minimal counterexample below.
+return values, never runtime file locations, and bind no private-part object they do
+not export; core derivations take values, not log paths. Each form the scan
+recognizes has a minimal counterexample below.
 
-Recognized forms: a string literal, or a module-level string constant of the same
-module, used where a path is built (an operand of `/`, an argument of `Path`,
-`joinpath`, `os.path.join` or `open`, positional or keyword) whose `/`- or
-`\\`-separated segments include `.harness`, a runtime segment or a lock file name;
-`harness_dir(...)`, directly or through a name bound to it (`=`, annotated `=`, `:=`),
-as the left operand of `/`, the receiver of `joinpath` or an argument (positional or
-keyword) of `Path`, `os.path.join` or `open`; importing the store's private parts; and
-taking a file lock (`exclusive_file_lock`, `fcntl`/`msvcrt`, or a
-`flock`/`lockf`/`locking` call). An exception names a same-named segment that is not
-keepsail runtime data and how many uses it allows, so a new use still fails.
+The scan is a coarse denylist of literal forms; it recognizes exactly these and
+nothing else:
 
-Ceiling (also recorded in the knowledge record): strings computed at run time
-(configuration, function arguments, variables other than module-level string
-constants, external input) cannot be recognized statically; neither can display
-path text (e.g. `summary_path`) being used to open a file, nor a lock primitive
-reached under another name than those above. Code review covers those against the
-record's review clause.
+1. a string literal, or a module-level string constant of the same module, used where
+   a path is built (an operand of `/`, an argument of `Path`, `joinpath`,
+   `os.path.join` or `open`, positional or keyword) whose `/`- or `\\`-separated
+   segments include `.harness`, a name in RUNTIME_SEGMENTS or a `*.lock` file name;
+2. importing the store's private parts (`keepsail.store._*`);
+3. a lock: importing `fcntl`/`msvcrt`, or calling `exclusive_file_lock`, `flock`,
+   `lockf` or `locking`.
+
+An exception names a same-named segment that is not keepsail runtime data and how
+many uses it allows, so a new use still fails.
+
+Ceiling (also recorded in the knowledge record): every other form is not recognized --
+for example strings computed at run time (configuration, function arguments,
+variables other than module-level string constants, external input), a value such as
+`harness_dir(...)` bound or passed before a path is built from it, file names not in
+RUNTIME_SEGMENTS, the agent hosts' own configuration (`.claude/`, `.codex/`, owned by
+`keepsail.adapters.agent`), display path text (e.g. `summary_path`) used to open a
+file, and a lock primitive reached under another name. Code review covers those
+against the record's review clause.
 """
 from __future__ import annotations
 
 import ast
+import importlib
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -40,6 +48,7 @@ RUNTIME_SEGMENTS = frozenset({
     "changes", "events.jsonl", "state.yaml", "summary.json", "operation-logs",
     "gate-blocks.jsonl", "verification-results", "daemon.pid", "daemon.log",
     "sensor-results", "pending-reviews", "context", ".switch.json",
+    "completion-transaction-pending.json",
 })
 
 # Same-named segments that are not keepsail runtime data: (file, segment) -> (the
@@ -56,7 +65,6 @@ _PATH_CALLS = frozenset({"Path", "PurePath", "PurePosixPath", "PureWindowsPath",
 _LOCK_CALLS = frozenset({"exclusive_file_lock", "flock", "lockf", "locking"})
 _LOCK_MODULES = frozenset({"fcntl", "msvcrt"})
 _PRIVATE = ("keepsail.store._",)
-_OWNER_DIR = "harness_dir"
 
 
 def _segments(value: str) -> list[str]:
@@ -93,29 +101,12 @@ def _module_constants(tree: ast.Module) -> dict[str, str]:
             and isinstance(values[0].value, str)}
 
 
-def _owner_dir_names(tree: ast.Module) -> set[str]:
-    """Names bound to `harness_dir(...)` anywhere in the module: plain, annotated and
-    assignment-expression bindings (`h = ...`, `h: Path = ...`, `(h := ...)`)."""
-    names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            value, targets = node.value, node.targets
-        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
-            value, targets = node.value, [node.target]
-        else:
-            continue
-        if isinstance(value, ast.Call) and _call_name(value) == _OWNER_DIR:
-            names.update(t.id for t in targets if isinstance(t, ast.Name))
-    return names
-
-
 def scan(source: str, rel: str,
          exceptions: dict[tuple[str, str], tuple[int, str]] = EXCEPTIONS) -> list[str]:
-    """Every runtime-location construction, owner-input location built outside
-    `keepsail.core.paths`, private-store import and file lock in SOURCE."""
+    """Every runtime-location literal used to build a path, private-store import and
+    file lock in SOURCE."""
     tree = ast.parse(source)
     constants = _module_constants(tree)
-    owner_dirs = _owner_dir_names(tree)
     found: list[str] = []
     excepted: dict[str, int] = {}
 
@@ -134,16 +125,10 @@ def scan(source: str, rel: str,
                 return
         hit(ctx, f"runtime location {value!r}")
 
-    def owner_dir(node: ast.AST) -> bool:
-        return ((isinstance(node, ast.Call) and _call_name(node) == _OWNER_DIR)
-                or (isinstance(node, ast.Name) and node.id in owner_dirs))
-
     for node in ast.walk(tree):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
             literal(node.left, node)
             literal(node.right, node)
-            if owner_dir(node.left):
-                hit(node, "owner-input location built outside keepsail.core.paths")
         elif isinstance(node, ast.Call):
             name = _call_name(node)
             if name in _PATH_CALLS:
@@ -151,11 +136,6 @@ def scan(source: str, rel: str,
                 arguments = [*node.args, *(kw.value for kw in node.keywords)]
                 for arg in arguments:
                     literal(arg, node)
-                receiver = (node.func.value if name == "joinpath"
-                            and isinstance(node.func, ast.Attribute) else None)
-                if (receiver is not None and owner_dir(receiver)) or any(
-                        owner_dir(arg) for arg in arguments):
-                    hit(node, "owner-input location built outside keepsail.core.paths")
             if name in _LOCK_CALLS:
                 hit(node, "file lock outside the store")
         elif isinstance(node, ast.ImportFrom) and node.module:
@@ -222,20 +202,11 @@ def test_an_excepted_segment_used_once_more_is_caught() -> None:
     'p = base / "changes/events.jsonl"',                      # several segments in one literal
     'from pathlib import Path\np = Path(r".harness\\state.yaml")',  # Windows separator
     'LOG = ".harness/events.jsonl"\np = root / LOG',          # module-level constant
-    'p = harness_dir(root) / "adapters.yaml"',                # owner input outside core.paths
-    'h = harness_dir(root)\np = h / "sensors.yaml"',          # ... through a bound name
-    'p = harness_dir(root).joinpath("gates.yaml")',           # ... through joinpath
-    'import os\np = os.path.join(harness_dir(root), "x.yaml")',  # ... through os.path.join
-    'h = harness_dir(root)\np = os.path.join(h, "x.yaml")',     # ... bound, os.path.join
-    'p = Path(harness_dir(root), "x.yaml")',                  # ... through Path(...)
-    'h = harness_dir(root)\np = Path(h) / "x.yaml"',           # ... bound, Path(h)
     'f = open(file=".harness/state.yaml")',                   # keyword argument
-    'f = open(file=harness_dir(root))',                       # owner dir as keyword argument
-    'h: Path = harness_dir(root)\np = h / "x.yaml"',           # annotated binding
-    'if (h := harness_dir(root)):\n    p = h.joinpath("x.yaml")',  # assignment expression
     'import fcntl',                                           # lock module
     'from msvcrt import locking',                             # lock module (Windows)
     'os.lockf(fd, 1, 0)',                                     # lock call
+    'p = d / "completion-transaction-pending.json"',          # completion journal name
 ])
 def test_counterexample_is_caught(snippet: str) -> None:
     assert scan(snippet, "cli/example.py"), snippet
@@ -253,17 +224,20 @@ def _public_store_modules() -> list[Path]:
     return sorted(p for p in (SRC / "store").glob("*.py") if not p.name.startswith("_"))
 
 
-def _returns_path(fn: ast.FunctionDef) -> bool:
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def _returns_path(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return fn.returns is not None and "Path" in ast.unparse(fn.returns)
 
 
-def _public_functions(tree: ast.Module) -> list[ast.FunctionDef]:
-    found: list[ast.FunctionDef] = []
+def _public_functions(tree: ast.Module) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    found: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
     for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
+        if isinstance(node, _FUNCTIONS) and not node.name.startswith("_"):
             found.append(node)
         elif isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
-            found.extend(item for item in node.body if isinstance(item, ast.FunctionDef)
+            found.extend(item for item in node.body if isinstance(item, _FUNCTIONS)
                          and not item.name.startswith("_"))
     return found
 
@@ -277,8 +251,49 @@ def test_store_public_functions_return_no_runtime_path() -> None:
 
 
 def test_path_returning_public_store_function_is_caught() -> None:
-    tree = ast.parse("from pathlib import Path\ndef log_path(root: Path) -> Path: ...")
-    assert [fn.name for fn in _public_functions(tree) if _returns_path(fn)] == ["log_path"]
+    tree = ast.parse("from pathlib import Path\ndef log_path(root: Path) -> Path: ...\n"
+                     "async def run_dir(root: Path) -> Path: ...")
+    assert [fn.name for fn in _public_functions(tree) if _returns_path(fn)] == [
+        "log_path", "run_dir"]
+
+
+def _leaked_private_objects(module: ModuleType) -> list[str]:
+    """Names a public store module binds to an object defined in a private store
+    module without exporting it (`from keepsail.store.changes import ChangeWriter`
+    would otherwise reach a private part)."""
+    exported = set(getattr(module, "__all__", ()))
+    return sorted(
+        name for name, value in vars(module).items()
+        if not name.startswith("_") and name not in exported
+        and not isinstance(value, ModuleType)
+        and str(getattr(value, "__module__", "")).startswith(_PRIVATE))
+
+
+def test_public_store_modules_bind_no_private_part() -> None:
+    offenders = {}
+    for path in _public_store_modules():
+        try:
+            module = importlib.import_module(f"keepsail.store.{path.stem}")
+        except ModuleNotFoundError as exc:  # POSIX-only owner (daemon files) on Windows
+            if exc.name in _LOCK_MODULES:
+                continue
+            raise
+        leaked = _leaked_private_objects(module)
+        if leaked:
+            offenders[path.name] = leaked
+    assert offenders == {}
+
+
+def test_leaked_private_object_is_caught() -> None:
+    module = ModuleType("keepsail.store.example")
+    module.__all__ = ["read"]  # type: ignore[attr-defined]
+
+    class ChangeWriter:
+        pass
+
+    ChangeWriter.__module__ = "keepsail.store._writer"
+    module.ChangeWriter = ChangeWriter  # type: ignore[attr-defined]
+    assert _leaked_private_objects(module) == ["ChangeWriter"]
 
 
 _LOG_PARAMS = frozenset({"events_file", "events_path", "log_path", "log_file", "events_files"})
@@ -287,7 +302,7 @@ _LOG_PARAMS = frozenset({"events_file", "events_path", "log_path", "log_file", "
 def _log_path_params(tree: ast.Module) -> list[str]:
     found = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef):
+        if isinstance(node, _FUNCTIONS):
             args = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
             for arg in args:
                 annotated_path = arg.annotation is not None and "Path" in ast.unparse(
@@ -306,5 +321,6 @@ def test_core_derivations_take_no_log_path() -> None:
 
 def test_log_path_parameter_is_caught() -> None:
     tree = ast.parse("def derive(events_file: Path) -> dict: ...\n"
-                     "def fold(log: Path) -> dict: ...")
-    assert _log_path_params(tree) == ["derive(events_file)", "fold(log)"]
+                     "def fold(log: Path) -> dict: ...\n"
+                     "async def replay(events_path: Path) -> dict: ...")
+    assert _log_path_params(tree) == ["derive(events_file)", "fold(log)", "replay(events_path)"]

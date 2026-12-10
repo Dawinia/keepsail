@@ -27,12 +27,11 @@ from keepsail.core.change_log import ChangeLog
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Event
 from keepsail.core.state import ChangeState
-from keepsail.store import _layout
+from keepsail.store import _index, _layout, _writer
 from keepsail.store._index import (
     SUMMARY_FIELDS,
     index_state,
     load_summaries,
-    logged_change_ids,
     refresh,
     state_record,
 )
@@ -44,7 +43,6 @@ from keepsail.store._switch import (
     read_switch_record,
     switch_abandoning,
 )
-from keepsail.store._writer import ChangeWriter, read_log_bytes
 from keepsail.store.runtime_area import has_runtime_area, init_runtime_area
 
 if TYPE_CHECKING:
@@ -89,7 +87,7 @@ def read(root: Path, change_id: str) -> ChangeLog:
     """
     path = _layout.change_log(root, change_id)
     ensure_switched(root)
-    return ChangeLog(root, change_id, read_log_bytes(path))
+    return ChangeLog(root, change_id, _writer.read_log_bytes(path))
 
 
 def has_log(root: Path, change_id: str) -> bool:
@@ -131,7 +129,7 @@ def append(root: Path, events: list[Event], *, skip_validation: bool = False,
     if not events:
         raise ValueError("append needs at least one event")
     ensure_switched(root)
-    writer = ChangeWriter(root, events[0].change_id)
+    writer = _writer.ChangeWriter(root, events[0].change_id)
     return writer.emit_many(events, skip_validation=skip_validation,
                             historical_replay=historical_replay)
 
@@ -146,13 +144,13 @@ def emit(root: Path, event: Event, *, skip_validation: bool = False,
 def recover_completion(root: Path, change_id: str) -> bool:
     """Resume the Change's interrupted completion transaction, if any."""
     ensure_switched(root)
-    return ChangeWriter(root, change_id).recover_completion(change=change_id)
+    return _writer.ChangeWriter(root, change_id).recover_completion(change=change_id)
 
 
 def change_ids(root: Path) -> list[str]:
     """Every Change that has a log, sorted by id (no log is read)."""
     ensure_switched(root)
-    return logged_change_ids(root)
+    return _index.logged_change_ids(root)
 
 
 def read_all(root: Path) -> list[ChangeLog]:

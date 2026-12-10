@@ -29,19 +29,24 @@ from keepsail.store.context import (
     compact_context_observation,
     context_invocation,
     entry_command,
+    has_current_manifest,
     make_manifest,
     new_entry,
     observed_pages,
     page_data,
     project_context,
+    read_announced,
     read_entry,
     read_manifest,
-    read_record,
-    receipt_parts,
-    record_exists,
     returned_stdout,
-    save_context_record,
+    save_announced,
+    save_manifest,
+    save_rejected_return,
+    save_return_receipt,
+    save_session_start,
+    save_statement,
     session_entry,
+    set_current_manifest,
     validate_return,
 )
 
@@ -154,14 +159,18 @@ def run_context_hook(event: str, cli: str | None) -> None:
                 entry = session_entry(root, payload.get("session_id", ""))
                 if entry["change_id"] != change:
                     raise KnowledgeError("session Change binding changed; restart the task session")
-            projection = project_context(root, change)
+            # One view of the Change: the projection and the ledger that decides
+            # whether every page was observed come from the same read.
+            inputs = changes.knowledge_inputs(root, change)
+            projection = project_context(root, change, inputs=inputs)
             announced = {"authority_digest": projection["authority_digest"]}
-            if (event != "session-start"
-                    and record_exists(root, entry["entry_id"], "announced.json")):
-                if read_record(root, entry["entry_id"], "announced.json") == announced:
+            prior_announced = (read_announced(root, entry["entry_id"])
+                               if event != "session-start" else None)
+            if prior_announced is not None:
+                if prior_announced == announced:
                     try:
                         manifest = read_manifest(root, entry)
-                        ledger, _ = load_ledger(changes.read(root, change), load_policy(root))
+                        ledger = inputs.ledger
                         compact = compact_context_observation(ledger, entry, manifest)
                         complete = compact is not None or len({
                             validate_return(root, entry, manifest, receipt)
@@ -179,8 +188,7 @@ def run_context_hook(event: str, cli: str | None) -> None:
                     except (ValueError, KeyError, TypeError, OSError):
                         pass  # A prepared hint is not proof that the session received it.
             text = _summary(root, entry, projection)
-            save_context_record(root, (entry["entry_id"], "announced.json"),
-                                announced, pointer=True)
+            save_announced(root, entry["entry_id"], announced)
         sys.stdout.write(json.dumps({"hookSpecificOutput": {
             "hookEventName": names[event], "additionalContext": text,
         }}, ensure_ascii=False) + "\n")
@@ -213,7 +221,7 @@ def start_session(root: Path, payload: dict[str, Any], *, cli_executable: str,
         raise KnowledgeError("invalid session-start callback", code="entry_unbound")
     entry = new_entry(root, change, payload.get("session_id", ""),
                        payload.get("source", ""), cli_executable)
-    save_context_record(root, (entry["entry_id"], "session-start.json"), {
+    save_session_start(root, entry["entry_id"], {
         "boundary": "session-start-callback-required-fields",
         "callback": {k: payload[k] for k in (
             "hook_event_name", "session_id", "cwd", "source", "model", "agent_type",
@@ -228,8 +236,9 @@ def retrieve_context(root: Path, change: str, entry_id: str, page: int) -> dict[
     if entry["change_id"] != change:
         raise KnowledgeError("entry belongs to another Change", code="entry_unbound")
     for _ in range(3):
-        projection = project_context(root, change)
-        if record_exists(root, entry_id, "current.json"):
+        inputs = changes.knowledge_inputs(root, change)
+        projection = project_context(root, change, inputs=inputs)
+        if has_current_manifest(root, entry_id):
             manifest = read_manifest(root, entry)
             if manifest["authority_digest"] == projection["authority_digest"]:
                 return page_data(manifest, page)
@@ -239,7 +248,7 @@ def retrieve_context(root: Path, change: str, entry_id: str, page: int) -> dict[
         if projection["knowledge"]["coverage"] == "not_recorded":
             raise KnowledgeError("no owner-activated knowledge policy", exit_code=3)
         operation = "context-" + entry_id + "-" + projection["authority_digest"]
-        ledger, _ = load_ledger(changes.read(root, change), load_policy(root))
+        ledger = inputs.ledger
         prior = ledger["operations"].get(operation)
         expected = (prior["request"]["expected_revision"] if prior
                     else change_revision(ledger, change))
@@ -253,22 +262,25 @@ def retrieve_context(root: Path, change: str, entry_id: str, page: int) -> dict[
         if delivered["stale"] or current["authority_digest"] != projection["authority_digest"]:
             continue
         manifest = make_manifest(current, entry, delivered["delivery_id"])
-        save_context_record(root, (entry_id, manifest["manifest_id"] + ".json"), manifest)
+        save_manifest(root, entry_id, manifest)
         read_entry(root, entry_id)  # A concurrent SessionStart must not revive the old epoch.
-        save_context_record(root, (entry_id, "current.json"),
-                            {"manifest_id": manifest["manifest_id"]}, pointer=True)
+        set_current_manifest(root, entry_id, manifest["manifest_id"])
         return page_data(manifest, page)
     raise KnowledgeError("context changed during supply; retry page 1", exit_code=5,
                          code="context_stale")
 
 
 def _record_observer_fact(root: Path, entry: dict[str, Any], operation: str,
-                          record: dict[str, Any]) -> None:
+                          record: dict[str, Any], *,
+                          ledger: dict[str, Any] | None = None) -> None:
+    """Submit one observer fact; `ledger` is the caller's current view, used for the
+    first attempt (a revision conflict re-reads)."""
     policy = load_policy(root)
     if not policy or "keepsail-cli-observer" not in policy["observation_issuers"]:
         raise KnowledgeError("CLI observer is not recognized", exit_code=3)
     for _ in range(3):
-        ledger, _ = load_ledger(changes.read(root, entry["change_id"]), policy)
+        if ledger is None:
+            ledger, _ = load_ledger(changes.read(root, entry["change_id"]), policy)
         prior = ledger["operations"].get(operation)
         if prior and prior["request"]["record"] != record:
             raise KnowledgeError("observation operation identity conflict; retry", exit_code=5)
@@ -283,15 +295,16 @@ def _record_observer_fact(root: Path, entry: dict[str, Any], operation: str,
         except KnowledgeError as exc:
             if exc.exit_code != 5:
                 raise
+            ledger = None
     raise KnowledgeError("acquisition revision conflict; retrieve again", exit_code=5)
 
 
 def _record_context_acquisition(
     root: Path, entry: dict[str, Any], manifest: dict[str, Any],
     receipts: list[dict[str, Any]], versions: list[dict[str, Any]],
+    ledger: dict[str, Any],
 ) -> str:
     policy = load_policy(root)
-    ledger, _ = load_ledger(changes.read(root, entry["change_id"]), policy)
     prior = compact_context_observation(ledger, entry, manifest)
     if prior:
         return str(prior["observation_id"])
@@ -321,7 +334,7 @@ def _record_context_acquisition(
                      for v in sorted(versions, key=lambda v: v["version_digest"])],
         "status": "complete", "limits": ["local-observer-trust", "not-understanding-or-compliance"],
     }
-    _record_observer_fact(root, entry, identifier, record)
+    _record_observer_fact(root, entry, identifier, record, ledger=ledger)
     return identifier
 
 
@@ -391,7 +404,7 @@ def record_statement(root: Path, change: str, entry_id: str, path: str) -> dict[
                     raise
         else:
             raise KnowledgeError("statement revision conflict", exit_code=5)
-    save_context_record(root, (entry_id, "statements", statement_id + ".json"), statement)
+    save_statement(root, entry_id, statement_id, statement)
     return {"schema_version": "entry-statement/v1", "statement_id": statement_id,
             "recorded": True, "authority_effect": "unchanged", "check_result": "not_recorded"}
 
@@ -415,15 +428,10 @@ def observe_return(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     try:
         page = validate_return(root, entry, manifest, receipt)
     except (ValueError, KeyError, TypeError) as exc:
-        rejected = ((entry["entry_id"], "rejected-v2", manifest["manifest_id"])
-                    if manifest.get("observation_schema") == CONTEXT_OBSERVATION_SCHEMA
-                    else (entry["entry_id"], "rejected"))
-        save_context_record(root, (*rejected, digest_record(receipt) + ".json"),
-                            {"receipt": receipt, "error": str(exc),
-                             "error_code": getattr(exc, "code", "page_incomplete")})
+        save_rejected_return(root, entry, manifest, receipt, error=str(exc),
+                             error_code=getattr(exc, "code", "page_incomplete"))
         raise
-    save_context_record(root, (*receipt_parts(entry, manifest),
-                        digest_record(receipt["tool_use_id"]) + ".json"), receipt)
+    save_return_receipt(root, entry, manifest, receipt)
     ledger, _ = load_ledger(changes.read(root, entry["change_id"]), policy)
     compact = compact_context_observation(ledger, entry, manifest)
     required = {v["version_digest"] for v in _supplied(json.loads("".join(manifest["chunks"]))[
@@ -456,17 +464,20 @@ def _record_complete_returns(root: Path, entry: dict[str, Any], manifest: dict[s
         raise KnowledgeError("incomplete returned context", code="page_incomplete")
     content = json.loads(returned)
     versions = _supplied(content["knowledge"])
-    ledger, _ = load_ledger(changes.read(root, entry["change_id"]), load_policy(root))
+    # One view decides: what was acquired and whether the authority is current.
+    inputs = changes.knowledge_inputs(root, entry["change_id"])
+    ledger = inputs.ledger
     acquired = acquired_versions(ledger, entry, manifest)
     # Complete legacy acquisitions remain idempotent and keep their original raw.
     if manifest.get("observation_schema") != CONTEXT_OBSERVATION_SCHEMA and versions and (
         {v["version_digest"] for v in versions}.issubset(acquired)
     ):
         return len(versions)
-    current = project_context(root, entry["change_id"])
+    current = project_context(root, entry["change_id"], inputs=inputs)
     if current["authority_digest"] != manifest["authority_digest"]:
         raise KnowledgeError("current authority requires context refresh", code="context_stale")
-    observation_id = _record_context_acquisition(root, entry, manifest, ordered, versions)
+    observation_id = _record_context_acquisition(root, entry, manifest, ordered, versions,
+                                                 ledger)
     for version in versions:
         if version["version_digest"] not in acquired:
             _record_acquisition(root, entry, manifest, version, observation_id)
@@ -484,9 +495,11 @@ def finalize_acquisition(root: Path, change: str, entry_id: str) -> dict[str, An
     if entry.get("harness") != "codex" or entry["change_id"] != change:
         raise KnowledgeError("finalization requires the selected Codex entry")
     manifest = read_manifest(root, entry)
-    if project_context(root, change)["authority_digest"] != manifest["authority_digest"]:
+    inputs = changes.knowledge_inputs(root, change)
+    if (project_context(root, change, inputs=inputs)["authority_digest"]
+            != manifest["authority_digest"]):
         raise KnowledgeError("current authority requires context refresh", code="context_stale")
-    ledger, _ = load_ledger(changes.read(root, change), load_policy(root))
+    ledger = inputs.ledger
     compact = compact_context_observation(ledger, entry, manifest)
     if compact and {v["version_digest"] for v in compact["versions"]}.issubset(
         acquired_versions(ledger, entry, manifest)

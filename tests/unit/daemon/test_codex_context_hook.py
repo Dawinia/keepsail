@@ -122,7 +122,7 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
     # A partial native append keeps the actual returns for retry and cannot make ready.
     from keepsail.daemon import context_hook
     from keepsail.store.context import _context_path as context_path
-    from keepsail.store.context import entry_readiness, receipt_parts
+    from keepsail.store.context import _receipt_parts, entry_readiness
 
     submit = context_hook._submit
 
@@ -137,7 +137,7 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
                       "--finalize-acquisition", code=1)
     from keepsail.store.context import read_manifest
 
-    raw_directory = context_path(tmp_path, *receipt_parts(entry, read_manifest(tmp_path, entry)))
+    raw_directory = context_path(tmp_path, *_receipt_parts(entry, read_manifest(tmp_path, entry)))
     assert raw_directory.exists()
     partial = workspace.cli("knowledge", "show", "--change", "change-a")["data"]["trace"]
     assert len(partial["context_observations"]) == 1
@@ -283,9 +283,9 @@ def test_codex_complete_cli_returns_require_observed_root_turn(tmp_path, context
     assert "tool_response" not in json.dumps(receipt)
     assert "callbacks" not in json.dumps(receipt)
     from keepsail.store.context import _context_path as context_path
-    from keepsail.store.context import read_manifest, receipt_parts
+    from keepsail.store.context import _receipt_parts, read_manifest
 
-    raw_path = context_path(tmp_path, *receipt_parts(entry, read_manifest(tmp_path, entry)))
+    raw_path = context_path(tmp_path, *_receipt_parts(entry, read_manifest(tmp_path, entry)))
     assert not raw_path.exists()
     original = {k: v for k, v in observations[0].items() if k != "change_id"}
     for mutation in ({"observation_id": "missing"}, {"session_id": "wrong"},

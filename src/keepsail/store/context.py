@@ -44,8 +44,7 @@ from keepsail.core.scope_match import resolve_commit
 from keepsail.core.slug import validate_slug
 from keepsail.core.state import ChangeState
 from keepsail.core.ulid import new_event_id
-from keepsail.store import _layout, changes
-from keepsail.store._lock import exclusive_file_lock
+from keepsail.store import _layout, _lock, changes
 
 SCHEMA = "agent-context/v2"
 AUTHORITY_SCHEMA = "context-authority/v4"
@@ -124,8 +123,8 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def _context_path(root: Path, *parts: str) -> Path:
     """Only the existing operation-log area; refuse links/reparse-point escapes.
 
-    Private to this owner module: other code reads records with `read_record`,
-    tests existence with `record_exists` and serializes with `session_lock`."""
+    Private to this owner module: other code reads records with `_read_record`,
+    tests existence with `_record_exists` and serializes with `session_lock`."""
     base = root.resolve()
     path = base
     for part in (*_layout.context_root(base).relative_to(base).parts, *parts):
@@ -139,7 +138,7 @@ def _context_path(root: Path, *parts: str) -> Path:
     return path
 
 
-def save_context_record(root: Path, parts: tuple[str, ...], value: dict[str, Any], *,
+def _save_record(root: Path, parts: tuple[str, ...], value: dict[str, Any], *,
                         pointer: bool = False) -> None:
     """Receipts are immutable. Only reconstructible current pointers are replaced."""
     path = _context_path(root, *parts)
@@ -165,21 +164,109 @@ def save_context_record(root: Path, parts: tuple[str, ...], value: dict[str, Any
             os.unlink(name)
 
 
-def read_record(root: Path, *parts: str) -> dict[str, Any]:
+def _read_record(root: Path, *parts: str) -> dict[str, Any]:
     """One context record (JSON object) by its identifying parts."""
     record: dict[str, Any] = load_json_record(_context_path(root, *parts))
     return record
 
 
-def record_exists(root: Path, *parts: str) -> bool:
+def _record_exists(root: Path, *parts: str) -> bool:
     return _context_path(root, *parts).exists()
 
 
 @contextmanager
-def session_lock(root: Path, session: str) -> Iterator[None]:
+def _session_lock(root: Path, session: str) -> Iterator[None]:
     """The per-session lock that serializes a session's pointer and receipts."""
-    with exclusive_file_lock(_context_path(root, "sessions", digest_record(session) + ".lock")):
+    lock = _context_path(root, "sessions", digest_record(session) + ".lock")
+    with _lock.exclusive_file_lock(lock):
         yield
+
+
+# --- Records by identity (the only way other modules reach context records) -------
+
+
+def read_session_pointer(root: Path, session: str) -> dict[str, Any]:
+    """The session's current pointer (its startup or entry)."""
+    return _read_record(root, "sessions", digest_record(session) + ".json")
+
+
+def read_startup(root: Path, startup_id: str) -> dict[str, Any]:
+    """A captured Codex startup."""
+    return _read_record(root, "startups", startup_id + ".json")
+
+
+def read_announced(root: Path, entry_id: str) -> dict[str, Any] | None:
+    """The entry's last announced authority, or None when nothing was announced."""
+    if not _record_exists(root, entry_id, "announced.json"):
+        return None
+    return _read_record(root, entry_id, "announced.json")
+
+
+def save_announced(root: Path, entry_id: str, value: dict[str, Any]) -> None:
+    """Replace the entry's announced authority (a reconstructible pointer)."""
+    _save_record(root, (entry_id, "announced.json"), value, pointer=True)
+
+
+def save_session_start(root: Path, entry_id: str, value: dict[str, Any]) -> None:
+    """The entry's retained session-start callback fields (immutable)."""
+    _save_record(root, (entry_id, "session-start.json"), value)
+
+
+def has_current_manifest(root: Path, entry_id: str) -> bool:
+    """Whether the entry has a current manifest pointer."""
+    return _record_exists(root, entry_id, "current.json")
+
+
+def save_manifest(root: Path, entry_id: str, manifest: dict[str, Any]) -> None:
+    """Retain a manifest (immutable); `set_current_manifest` publishes it."""
+    _save_record(root, (entry_id, manifest["manifest_id"] + ".json"), manifest)
+
+
+def set_current_manifest(root: Path, entry_id: str, manifest_id: str) -> None:
+    """Point the entry at its current manifest (a reconstructible pointer)."""
+    _save_record(root, (entry_id, "current.json"), {"manifest_id": manifest_id}, pointer=True)
+
+
+def save_statement(root: Path, entry_id: str, statement_id: str,
+                   statement: dict[str, Any]) -> None:
+    """Retain an executor statement (immutable)."""
+    _save_record(root, (entry_id, "statements", statement_id + ".json"), statement)
+
+
+def save_return_receipt(root: Path, entry: dict[str, Any], manifest: dict[str, Any],
+                        receipt: dict[str, Any]) -> None:
+    """Retain an accepted native tool return (immutable), keyed by its tool use."""
+    _save_record(root, (*_receipt_parts(entry, manifest),
+                        digest_record(receipt["tool_use_id"]) + ".json"), receipt)
+
+
+def save_rejected_return(root: Path, entry: dict[str, Any], manifest: dict[str, Any],
+                         receipt: dict[str, Any], *, error: str, error_code: str) -> None:
+    """Retain a rejected tool return with its reason (immutable)."""
+    parts = ((entry["entry_id"], "rejected-v2", manifest["manifest_id"])
+             if manifest.get("observation_schema") == CONTEXT_OBSERVATION_SCHEMA
+             else (entry["entry_id"], "rejected"))
+    _save_record(root, (*parts, digest_record(receipt) + ".json"),
+                 {"receipt": receipt, "error": error, "error_code": error_code})
+
+
+def record_root_prompt(root: Path, session: str, turn: str,
+                       callback: dict[str, Any]) -> dict[str, Any]:
+    """Attribute a root user prompt to the session's startup, under the session lock."""
+    with _session_lock(root, session):
+        pointer = read_session_pointer(root, session)
+        startup = pointer.get("startup_id", pointer.get("entry_id"))
+        if not isinstance(startup, str):
+            raise KnowledgeError("root prompt startup unavailable")
+        original = read_startup(root, startup)
+        if (original.get("session_id") != session
+                or original.get("root") != root.resolve().as_posix()):
+            raise KnowledgeError("root prompt startup identity mismatch")
+        value = {"session_id": session, "turn_id": turn, "startup_id": startup,
+                 "attribution": "user-prompt", "callback": callback}
+        save_codex_root_turn(root, value)
+    return value
+
 
 
 def read_entry(root: Path, entry_id: str) -> dict[str, Any]:
@@ -214,8 +301,8 @@ def new_entry(root: Path, change: str, session: str, source: str, cli: str, *,
     if harness == "codex":
         entry["harness"] = harness
         entry["return_transport"] = CODEX_RETURN_TRANSPORT
-    save_context_record(root, (entry["entry_id"], "entry.json"), entry)
-    save_context_record(root, ("sessions", digest_record(session) + ".json"),
+    _save_record(root, (entry["entry_id"], "entry.json"), entry)
+    _save_record(root, ("sessions", digest_record(session) + ".json"),
                         {"entry_id": entry["entry_id"]}, pointer=True)
     return entry
 
@@ -233,7 +320,7 @@ def capture_codex_startup(root: Path, payload: dict[str, Any], cli: str) -> dict
                "callback": {k: payload[k] for k in (
                    "hook_event_name", "session_id", "source", "cwd", "model",
                ) if k in payload}}
-    with exclusive_file_lock(_context_path(root, "sessions", digest_record(session) + ".lock")):
+    with _session_lock(root, session):
         continuing = None
         pointer_path = _context_path(root, "sessions", digest_record(session) + ".json")
         turn_path = _context_path(root, "sessions", digest_record(session) + "-turn.json")
@@ -252,8 +339,8 @@ def capture_codex_startup(root: Path, payload: dict[str, Any], cli: str) -> dict
         warning = invalidate_for_new_epoch(root, session)
         if warning:
             startup["previous_raw_cleanup"] = warning
-        save_context_record(root, ("startups", startup["startup_id"] + ".json"), startup)
-        save_context_record(root, ("sessions", digest_record(session) + ".json"),
+        _save_record(root, ("startups", startup["startup_id"] + ".json"), startup)
+        _save_record(root, ("sessions", digest_record(session) + ".json"),
                             {"startup_id": startup["startup_id"]}, pointer=True)
         if continuing:
             save_codex_root_turn(root, {**continuing, "startup_id": startup["startup_id"],
@@ -271,7 +358,7 @@ def bind_startup(root: Path, change: str, startup_id: str) -> dict[str, Any]:
     if startup.get("return_transport") != CODEX_RETURN_TRANSPORT:
         raise KnowledgeError("Codex transport changed; resume for a fresh real SessionStart")
     session = startup["session_id"]
-    with exclusive_file_lock(_context_path(root, "sessions", digest_record(session) + ".lock")):
+    with _session_lock(root, session):
         pointer = load_json_record(
             _context_path(root, "sessions", digest_record(session) + ".json"))
         if pointer == {"entry_id": startup_id}:
@@ -347,8 +434,8 @@ def entry_supply_command(entry: dict[str, Any], basis: str, revision: str) -> st
 def save_codex_root_turn(root: Path, value: dict[str, Any]) -> None:
     """Caller holds the session lock; retain each epoch's attribution separately."""
     key = digest_record([value["session_id"], value["turn_id"], value["startup_id"]])
-    save_context_record(root, ("turns", key + ".json"), value)
-    save_context_record(root, ("sessions", digest_record(value["session_id"]) + "-turn.json"),
+    _save_record(root, ("turns", key + ".json"), value)
+    _save_record(root, ("sessions", digest_record(value["session_id"]) + "-turn.json"),
                         value, pointer=True)
 
 
@@ -585,7 +672,7 @@ def validate_return(root: Path, entry: dict[str, Any], manifest: dict[str, Any],
     return page
 
 
-def receipt_parts(entry: dict[str, Any], manifest: dict[str, Any]) -> tuple[str, ...]:
+def _receipt_parts(entry: dict[str, Any], manifest: dict[str, Any]) -> tuple[str, ...]:
     directory = "receipts-v2" if manifest.get(
         "observation_schema") == CONTEXT_OBSERVATION_SCHEMA else "receipts"
     return entry["entry_id"], directory, manifest["manifest_id"]
@@ -613,7 +700,7 @@ def cleanup_context_returns(root: Path, entry: dict[str, Any], manifest: dict[st
                         failure = "corrupt_temporary_return"
                     if not isinstance(failure, str) or not _ID.fullmatch(failure):
                         failure = "context_return_rejected"
-                    save_context_record(root, (entry["entry_id"], "failure-types",
+                    _save_record(root, (entry["entry_id"], "failure-types",
                         manifest["manifest_id"] + "-" + failure + ".json"), {
                         "schema_version": "context-observer-failure/v1",
                         "entry_id": entry["entry_id"], "manifest_id": manifest["manifest_id"],
@@ -624,7 +711,7 @@ def cleanup_context_returns(root: Path, entry: dict[str, Any], manifest: dict[st
             directory.rmdir()
         except FileNotFoundError:
             pass
-    save_context_record(root, (entry["entry_id"], "raw-status",
+    _save_record(root, (entry["entry_id"], "raw-status",
                               manifest["manifest_id"] + "-" + reason + ".json"), {
         "schema_version": "context-raw-lifecycle/v1", "entry_id": entry["entry_id"],
         "manifest_id": manifest["manifest_id"], "reason": reason, "status": "cleared",
@@ -703,7 +790,7 @@ def compact_context_observation(ledger: dict[str, Any], entry: dict[str, Any],
 
 def observed_pages(root: Path, entry: dict[str, Any],
                    manifest: dict[str, Any]) -> list[dict[str, Any]]:
-    parts = receipt_parts(entry, manifest)
+    parts = _receipt_parts(entry, manifest)
     directory = _context_path(root, *parts)
     receipts = []
     for path in sorted(directory.glob("*.json")) if directory.exists() else []:

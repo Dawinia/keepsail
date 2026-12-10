@@ -128,12 +128,12 @@ def test_cleanup_keeps_legacy_raw_and_cleanup_failure_cannot_keep_old_epoch(
     manifest = context.read_manifest(tmp_path, entry)
     legacy = {k: v for k, v in manifest.items() if k != "observation_schema"}
     legacy_parts = (entry["entry_id"], "receipts", packet["manifest_id"], "legacy.json")
-    context.save_context_record(tmp_path, legacy_parts, {"fixture": "legacy original"})
+    context._save_record(tmp_path, legacy_parts, {"fixture": "legacy original"})
     before = context._context_path(tmp_path, *legacy_parts).read_bytes()
     context.cleanup_context_returns(tmp_path, entry, legacy)
     assert context._context_path(tmp_path, *legacy_parts).read_bytes() == before
-    v2_parts = (*context.receipt_parts(entry, manifest), "a" * 64 + ".json")
-    context.save_context_record(tmp_path, v2_parts, {"fixture": "incomplete temporary return"})
+    v2_parts = (*context._receipt_parts(entry, manifest), "a" * 64 + ".json")
+    context._save_record(tmp_path, v2_parts, {"fixture": "incomplete temporary return"})
 
     def failed_cleanup(*args, **kwargs):
         raise PermissionError("fixture cleanup failure")

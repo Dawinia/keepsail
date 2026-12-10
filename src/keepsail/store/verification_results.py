@@ -21,6 +21,11 @@ from keepsail.store import _layout
 SUMMARY_NAME = "summary.json"
 
 
+def ensure_area(root: Path) -> None:
+    """Create the verification-results directory (`keepsail init`)."""
+    _layout.verification_results(root).mkdir(exist_ok=True)
+
+
 @dataclass(frozen=True, eq=False)
 class RunArchive:
     """One verification run's archive. Its location is private to this module."""

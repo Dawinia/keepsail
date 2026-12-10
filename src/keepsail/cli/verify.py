@@ -307,6 +307,7 @@ def verify_cmd(
     )
     dispatcher = SensorDispatcher(
         [VerificationRunner()],
+        change_id=resolved,
         context=ctx_ws,
         timeout_s=ONESHOT_DISPATCHER_TIMEOUT_S,
         max_parallelism=ONESHOT_DISPATCHER_PARALLELISM,

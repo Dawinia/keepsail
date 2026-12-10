@@ -4,12 +4,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import digest_record
 from keepsail.core.knowledge import (
     CONTEXT_OBSERVATION_SCHEMA,
     KnowledgeError,
-    load_ledger,
-    load_policy,
 )
 from keepsail.store import changes
 from keepsail.store.context import (
@@ -24,11 +21,11 @@ from keepsail.store.context import (
     observed_pages,
     project_context,
     read_manifest,
-    read_record,
-    save_codex_root_turn,
-    save_context_record,
+    read_session_pointer,
+    read_startup,
+    record_root_prompt,
+    save_rejected_return,
     session_entry,
-    session_lock,
     validate_return,
 )
 
@@ -44,28 +41,16 @@ def record_prompt(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
             or not isinstance(session, str) or not session
             or not isinstance(turn, str) or not turn):
         raise KnowledgeError("root prompt identity unavailable")
-    with session_lock(root, session):
-        pointer = read_record(root, "sessions", digest_record(session) + ".json")
-        startup = pointer.get("startup_id", pointer.get("entry_id"))
-        if not isinstance(startup, str):
-            raise KnowledgeError("root prompt startup unavailable")
-        original = read_record(root, "startups", startup + ".json")
-        if (original.get("session_id") != session
-                or original.get("root") != root.resolve().as_posix()):
-            raise KnowledgeError("root prompt startup identity mismatch")
-        value = {"session_id": session, "turn_id": turn, "startup_id": startup,
-                 "attribution": "user-prompt", "callback": {k: payload[k] for k in (
-                     "hook_event_name", "session_id", "turn_id", "cwd",
-                 )}}
-        save_codex_root_turn(root, value)
-    return value
+    return record_root_prompt(root, session, turn, {k: payload[k] for k in (
+        "hook_event_name", "session_id", "turn_id", "cwd",
+    )})
 
 
 def observe_return(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     from keepsail.daemon.context_hook import observe_return as observe
 
     session = payload.get("session_id", "")
-    pointer = read_record(root, "sessions", digest_record(session) + ".json")
+    pointer = read_session_pointer(root, session)
     if set(pointer) == {"startup_id"}:
         return {"ignored": True}  # An unbound startup cannot have a context return yet.
     entry = session_entry(root, session)
@@ -77,24 +62,22 @@ def observe_return(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     try:
         codex_root_turn(root, entry["entry_id"], payload)
     except (ValueError, KeyError, OSError) as exc:
-        receipt = {k: payload[k] for k in ("hook_event_name", "session_id", "turn_id", "cwd",
-                   "tool_name", "tool_use_id", "tool_input", "tool_response", "agent_id")
-                   if k in payload}
+        receipt: dict[str, Any] = {
+            k: payload[k] for k in ("hook_event_name", "session_id", "turn_id", "cwd",
+                                    "tool_name", "tool_use_id", "tool_input",
+                                    "tool_response", "agent_id")
+            if k in payload}
         manifest = read_manifest(root, entry)
-        parts = ((entry["entry_id"], "rejected-v2", manifest["manifest_id"])
-                 if manifest.get("observation_schema") == CONTEXT_OBSERVATION_SCHEMA
-                 else (entry["entry_id"], "rejected"))
-        save_context_record(root, (*parts, digest_record(receipt) + ".json"),
-                            {"receipt": receipt, "error": str(exc),
-                             "error_code": "root_attribution_unavailable"})
+        save_rejected_return(root, entry, manifest, receipt, error=str(exc),
+                             error_code="root_attribution_unavailable")
         raise
     return observe(root, payload)
 
 
 def _hint(root: Path, session: str) -> dict[str, Any] | None:
-    pointer = read_record(root, "sessions", digest_record(session) + ".json")
+    pointer = read_session_pointer(root, session)
     if "entry_id" not in pointer:
-        startup = read_record(root, "startups", pointer["startup_id"] + ".json")
+        startup = read_startup(root, pointer["startup_id"])
         provisional = {**startup, "entry_id": startup["startup_id"], "change_id": "<CHANGE_ID>"}
         return {"startup_id": startup["startup_id"], "session_id": session,
                 "next_command": entry_command(provisional, bind=True),
@@ -107,10 +90,13 @@ def _hint(root: Path, session: str) -> dict[str, Any] | None:
         return {"entry_id": entry["entry_id"], "instructions":
                 "Codex return transport changed. Resume the actual task for a fresh "
                 "SessionStart entry, then retrieve every page; old returns are retained."}
-    projection = project_context(root, entry["change_id"])
+    # One view of the Change: the projection and the ledger that decides
+    # whether every page was observed come from the same read.
+    inputs = changes.knowledge_inputs(root, entry["change_id"])
+    projection = project_context(root, entry["change_id"], inputs=inputs)
     try:
         manifest = read_manifest(root, entry)
-        ledger, _ = load_ledger(changes.read(root, entry["change_id"]), load_policy(root))
+        ledger = inputs.ledger
         compact = compact_context_observation(ledger, entry, manifest)
         complete = compact is not None or len({
             validate_return(root, entry, manifest, r)

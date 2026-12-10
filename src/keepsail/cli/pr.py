@@ -322,6 +322,7 @@ def pr_emit_opened(ctx: click.Context, pr_number: int, change: str) -> None:
     )
     dispatcher = SensorDispatcher(
         [PRDecorator()],
+        change_id=change,
         context=ctx_ws,
         timeout_s=ONESHOT_DISPATCHER_TIMEOUT_S,
         max_parallelism=ONESHOT_DISPATCHER_PARALLELISM,

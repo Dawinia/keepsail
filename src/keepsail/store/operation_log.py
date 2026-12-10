@@ -26,7 +26,12 @@ from pathlib import Path
 from keepsail.core.clock import utc_now_iso
 from keepsail.store import _layout
 
-__all__ = ["write_operation_log"]
+__all__ = ["ensure_area", "write_operation_log"]
+
+
+def ensure_area(root: Path) -> None:
+    """Create the operation-logs directory (`keepsail init`)."""
+    _layout.operation_logs(root).mkdir(exist_ok=True)
 
 
 def write_operation_log(root: Path, subdir: str, body: str) -> None:
