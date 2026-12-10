@@ -9,6 +9,13 @@ stage: plan
 
 ## 修订历史
 
+修订 3：代码评审第 1 轮（`codex-code-257b598fe769-85b0124-20261210`）拒绝；其后第 2–4 轮评审未完成、未给决定；第 5 轮（不在认可合同内的模型，未导入）拒绝。
+owner 与作者复盘后认定，评审不收敛的原因在计划本身：附带约束与主线写成了同等的无条件承诺，其中几条彼此冲突（无条件的读取上限、
+门在并发时沿用基线的重读、owner 2026-12-10 对索引修复的决定、记录中"读写一个 Change 只读它自己的日志"一句），完整的评审只能拒绝；
+守卫候选记录声称的识别能力也超出了计划所需。本修订只改四处：增加"主线与判定标准"；COST 的上限限定在常态，列出沿用基线的例外；
+以 owner 对索引修复的决定替换"单个 Change 的命令不读其他 Change 的日志"，并为该记录提出后继记录；GUARD 写明扫描是只看字面量的
+粗粒度黑名单。其余承诺、限制与验收不变。
+
 修订 2：修订 1 的计划评审（`codex-plan-5ab76adcaa9b-b6b19bd-20261209`）拒绝，3 个阻塞问题经核对属实：守卫只写了"扫描位置字符串 +
 一个反例"，分段拼接等旁路不在其内，也没写上限；daemon 的 pid 文件并非只由 `daemon.server` 使用（`daemon.supervisor` 读取并探测锁），
 且负责模块放在 store 外与验收矛盾；"不持路径"与验证结果对外给出的路径文本（`verify --json`、`summary.json`）未划界。两个非阻塞项
@@ -34,10 +41,23 @@ stage: plan
 文档 `docs/implementation-architecture.md` §10 写的是"纯逻辑留在 core/、不做 I/O，I/O 放在专门模块"，但只有 import-linter
 的 `core-is-base` 合同被执行，它只管层间导入方向，不管谁持有运行时文件路径、谁做 I/O，于是偏离逐处累积。
 
+## 主线与判定标准
+
+本 Change 的目的：#179 重做归档时，定位、列出、移动与追加之间的交错只需在负责模块内部处理，调用方不变。评审以此为主线判定：
+
+1. 负责模块以外的代码不决定运行时数据的位置（目录名、文件名及其拼接），不对运行时数据做文件读写、不对其加锁；它们按标识调用负责模块，
+   拿到值。
+2. core 中的派生与校验函数只接收值；一条命令据以作决定的同一 Change 的事实来自同一个视图（写入时锁内的校验读取、并发冲突后的重试除外）。
+
+以下各项承诺、限制与验收按各自写明的条件判定。行为与基线（main `4c9ac32`）相同之处不因本 Change 成为缺陷；评审发现基线本身的问题时，
+记为继承项，不在本 Change 内修复。
+
 ## 依据
 
 - **d-events-per-change-append-only**：每个 Change 自己的日志是该 Change 的事实源，只追加，状态是确定性折叠；读写一个 Change
-  只读写它自己的日志。本 Change 不改变其任何义务，只改变实现它的代码位置。
+  只读写它自己的日志。最后一句与基线已有、本 Change 原样保留的索引修复行为不一致（见 COST）；本 Change 提出后继记录
+  `d-events-per-change-append-only-v2`，其余义务逐字不变，只为该句加上索引修复的例外，由 owner 认可。本 Change 不改变其他义务，
+  只改变实现它的代码位置。
 - **d-state-pure-fold**：状态是对事件日志的纯左折叠。
 - **d-keepsail-core-is-base**：core 是基础层，不导入 cli/gates/sensors/engineering。
 - **p-reuse-settled-results-v2**：命令成本不随过去的 Change 数增长；已确立的结果不重算。
@@ -126,14 +146,14 @@ stage: plan
 - **位置构造扫描**（对 src 的静态语法扫描测试）：在负责模块以外，以下形式都使测试失败：
   1. 构造路径时使用 `.harness` 或以 `.harness/` 开头的字符串（作为 `/` 的操作数，或 `Path()`、`joinpath`、`os.path.join`、`open` 的参数），
      owner 输入的位置除外——它们只经 `keepsail.core.paths` 的位置函数给出（本 Change 把各处对 owner 输入位置的拼接集中到这些函数，
-     读取方式不变）；门在 `gates.decisions` 中以字符串比较的硬编码白名单不属于路径构造，保持原样（`d-gate-governs-git-product`）；
+     读取方式不变；这一集中由代码评审对照检查，扫描不追踪值的流向，例如 `harness_dir(...)` 的返回值经绑定或传递后再拼接）；门在 `gates.decisions` 中以字符串比较的硬编码白名单不属于路径构造，保持原样（`d-gate-governs-git-product`）；
   2. 构造路径时使用运行时位置的段名（如 `changes`、`events.jsonl`、`state.yaml`、`operation-logs`、`gate-blocks.jsonl`、
      `verification-results`、`daemon.pid`、锁文件名），无论拼在什么值上（例如 `harness / "operation-logs"`）；与运行时数据无关的
      同名用法（例如 openspec 的 `openspec/changes`）列入测试中的明确例外并写明理由。
 - **接口形态**：`keepsail.store` 的公开函数不以 `Path` 返回运行时文件位置（按类型注解检查）；core 中的派生与校验函数不接收日志路径。
 - **反例**：守卫测试对每种形式各带一个最小反例并断言其失败——完整位置字面量、分段拼接、在变量上拼接段名、`os.path.join`、
   `Path(".harness/…")`、导入 store 私有模块、在 store 外调用文件锁。
-- **上限**（如实写入知识记录）：运行时才算出的字符串（来自配置、变量拼接或外部输入）不能被静态识别；把显示用的路径文本拿去访问
+- **上限**（如实写入知识记录）：扫描是只看字面量的粗粒度黑名单，只识别上面列出的形式，其余写法一概不识别；例如运行时才算出的字符串（来自配置、变量拼接或外部输入）不能被静态识别；把显示用的路径文本拿去访问
   文件也不能被静态识别。这两类由知识记录的评审条款覆盖，代码评审对照它检查。
 - 以 `keepsail knowledge new` 提出一条约束候选，措辞为一般原则（每一份运行时数据只有一个负责模块，其余代码拿值、不持有其路径），
   写明上述上限；可执行检查运行上述合同与扫描（只读、可重入，不写缓存或临时文件到工作区），并经 `keepsail knowledge bite-test`
@@ -142,18 +162,24 @@ stage: plan
 ### COST 读取次数
 
 - 派生不重读：同一视图上的所有派生不再读日志；写入返回追加后的视图，写后状态与派生摘要的刷新由它得出，不为此再读日志。
-- 可判定的上限（读取计数测试，计"读取该 Change 日志文件内容"的次数）：
+- 可判定的上限，在常态下成立：没有其他进程并发追加该 Change，`state.yaml` 可读，该 Change 的派生摘要是当前的（读取计数测试，
+  计"读取该 Change 日志文件内容"的次数）：
   - `status <id>`：至多 1 次；
   - `plan ready`、`implementation record`（各含一次追加）：写入前的视图 1 次 + 锁内校验 1 次，共至多 2 次；
   - 一次 PreToolUse hook 调用：普通路径不读 Change 日志（与 main 一样读 `state.yaml`）；`--context` 路径对会话绑定的 Change 至多 1 次。
-- 与过去 Change 数量的关系不变（`p-reuse-settled-results-v2`）：列表命令照旧读各 Change 的派生摘要、只重折叠缺失或落后的；
-  单个 Change 的命令不读其他 Change 的日志。
+- 与过去 Change 数量的关系不变（`p-reuse-settled-results-v2`）：列表命令照旧读各 Change 的派生摘要、只重折叠缺失或落后的。
+- 常态以外沿用基线，不受上述上限约束：门在决定的计算期间发现日志变化时重读一次、再变化则拒绝；其他进程追加后摘要落后时，刷新
+  重新读取该 Change 的日志以折叠摘要；`state.yaml` 缺失或不可读时的修复见下一条。
+- 索引修复（owner 2026-12-10 的决定，与基线相同）：单个 Change 的命令遇到缺失或不可读的 `state.yaml` 时，修复它属于工作区级缓存修复，
+  与列表命令相同——其他 Change 的摘要缺失或落后时从它自己的日志重新折叠，重建的索引不漏掉任何未结束的 Change；本 Change 已持有的
+  视图仍是当前的时，不为此重读。除此之外，单个 Change 的命令不读其他 Change 的日志。
 
 ## 限制
 
 - 不改变用户可见的行为：事件格式、日志位置、`state.yaml` 与 `summary.json` 的内容、门的决定、CLI 输出与退出码不变；唯一例外是上面
   列出的两项遗留数据的删除（`status` 不再显示旧的 `pending-reviews` packet）。不实施归档，不改门的判定。
-- `d-events-per-change-append-only`、`d-state-pure-fold` 的义务不变；其锚点随代码移动，完成后复核并 reconcile。
+- `d-events-per-change-append-only` 的义务除上述索引修复的例外外不变，`d-state-pure-fold` 的义务不变；锚点随代码移动。合并前后继记录须经
+  owner 认可，锚点改指后继记录，复核后 reconcile。
 - core 中读取 Git 对象与 owner 配置的现状不在本 Change 内（属于更大的纯逻辑/I/O 分离问题，未出现本类缺陷）。
 - 运行时数据按 checkout 存放的现状不变（worktree 问题另行记录）。
 - 测试的断言不变；测试中直接构造日志位置的准备代码改为使用测试辅助函数或公开接口（tests 不受上述合同约束）。
@@ -168,7 +194,7 @@ stage: plan
 - 读取计数测试（COST）通过。
 - 守卫（合同、位置构造扫描、接口形态）通过，且每个反例都使其失败；清单中每个位置只出现在表中所列的负责模块。
 - 知识约束候选已提出并 bite-test 为"bites"；`keepsail knowledge check --changed`、`keepsail doc check` 与 `keepsail verify` 通过；
-  `d-events-per-change-append-only`、`d-state-pure-fold` 复核后 reconcile。
+  后继记录 `d-events-per-change-append-only-v2` 经 owner 认可，锚点改指它并复核后 reconcile；`d-state-pure-fold` 复核。
 - `docs/implementation-architecture.md` 按 PRINCIPLE 更新。
 
 ## 范围（估计）
