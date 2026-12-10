@@ -33,9 +33,10 @@ from keepsail.core.active_change import pick_active_change
 from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
+    legacy_trust_files,
 )
 from keepsail.core.reducer import derive_state
-from keepsail.core.risk_boundary import LEGACY_TRUST_FILES, legacy_trust_notice
+from keepsail.core.risk_boundary import legacy_trust_notice
 from keepsail.core.scope_match import GitScopeError
 from keepsail.engineering.delivery_policy import (
     approval_recognition,
@@ -473,9 +474,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                     exit_code=EXIT_OK,
                     data={"changes": changes_data,
                           "trusted_policy_error": _trusted_policy_error(root),
-                          "legacy_trust_files": [
-                              name for name in LEGACY_TRUST_FILES if (root / name).exists()
-                          ]},
+                          "legacy_trust_files": legacy_trust_files(root)},
                 )
             )
         else:

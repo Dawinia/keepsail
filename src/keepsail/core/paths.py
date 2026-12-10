@@ -211,6 +211,16 @@ def knowledge_recognition_path(root: Path) -> Path:
     return root / ".harness" / "knowledge-recognition.yaml"
 
 
+_LEGACY_TRUST_NAMES = ("policy-authority.yaml", "policy-initial-trust.json")
+
+
+def legacy_trust_files(root: Path) -> list[str]:
+    """The legacy signed-trust files (former owner input, now ignored) present in the
+    workspace, by their workspace-relative display names."""
+    return [f".harness/{name}" for name in _LEGACY_TRUST_NAMES
+            if (root / ".harness" / name).exists()]
+
+
 def canonical_relpath(root: Path, file: str | None) -> str | None:
     """Resolve `file` to a POSIX repo-relative path under `root`, or None.
 

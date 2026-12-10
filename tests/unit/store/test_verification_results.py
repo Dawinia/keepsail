@@ -21,8 +21,8 @@ def test_same_named_checks_keep_their_own_output_digest(tmp_path: Path) -> None:
     archive = RunArchive(tmp_path / "run")
     adapter_out = archive.write_output("foo", "stdout", "from the adapter\n")
     user_err = archive.write_output("foo", "stderr", "from the user check\n")
-    assert archive.output_digest("foo", adapter_out) == _digest(Path(adapter_out))
-    assert archive.output_digest("foo", user_err) == _digest(Path(user_err))
+    assert archive.output_digest("foo", ("stdout",)) == _digest(Path(adapter_out))
+    assert archive.output_digest("foo", ("stderr",)) == _digest(Path(user_err))
     assert _digest(Path(adapter_out)) != _digest(Path(adapter_out), Path(user_err))
 
 
@@ -30,7 +30,7 @@ def test_capture_none_has_no_digest_even_when_a_same_named_check_archived(
         tmp_path: Path) -> None:
     archive = RunArchive(tmp_path / "run")
     archive.write_output("foo", "stdout", "x\n")
-    assert archive.output_digest("foo", None) is None
+    assert archive.output_digest("foo", ()) is None
 
 
 def test_capture_both_digests_stdout_then_stderr_of_the_archive(tmp_path: Path) -> None:
@@ -38,5 +38,5 @@ def test_capture_both_digests_stdout_then_stderr_of_the_archive(tmp_path: Path) 
     archive.write_output("foo", "stderr", "err\n")
     archive.write_output("foo", "stdout", "out\n")
     run = Path(archive.text)
-    assert archive.output_digest("foo", archive.text) == _digest(
+    assert archive.output_digest("foo", ("stdout", "stderr")) == _digest(
         run / "foo.stdout", run / "foo.stderr")

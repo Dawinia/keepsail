@@ -295,12 +295,11 @@ def require_matching_acceptance(
             f"`keepsail policy accept {change_id}` again")
 
 
-LEGACY_TRUST_FILES = (".harness/policy-authority.yaml", ".harness/policy-initial-trust.json")
-
-
 def legacy_trust_notice(root: Path) -> str | None:
     """One line naming legacy signed-trust files that are now ignored."""
-    present = [name for name in LEGACY_TRUST_FILES if (root / name).exists()]
+    from keepsail.core.paths import legacy_trust_files
+
+    present = legacy_trust_files(root)
     if not present:
         return None
     return (f"keepsail: {', '.join(present)} no longer used and can be deleted (deleting is not a "

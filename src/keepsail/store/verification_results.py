@@ -10,7 +10,7 @@ digest of a check's archived output. The path text it returns (`output_path`,
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -31,7 +31,6 @@ class RunArchive:
     """One verification run's archive. Its location is private to this module."""
 
     _dir: Path
-    _issued: dict[str, Path] = field(default_factory=dict)
 
     @property
     def text(self) -> str:
@@ -52,29 +51,23 @@ class RunArchive:
         self.prepare()
         path = self._dir / f"{check_id}.{suffix}"
         path.write_text(text, encoding="utf-8")
-        text = str(path)
-        self._issued[text] = path
-        return text
+        return str(path)
 
     def write_summary(self, summary: dict[str, Any]) -> None:
         self.prepare()
         (self._dir / SUMMARY_NAME).write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
-    def output_digest(self, check_id: str, output_text: str | None) -> str | None:
+    def output_digest(self, check_id: str, archived: tuple[str, ...]) -> str | None:
         """sha256 of one result's archived output, or None when it archived nothing.
 
-        `output_text` is the result's own `output_path` as this archive issued it:
-        the archive directory (`capture: both`: `<id>.stdout` then `<id>.stderr`)
-        or one output file. Only text this archive issued is resolved; the digest is
-        of that result's output, not of another check that shares the id.
+        The result is named by its identity: the check id and the suffixes of the
+        outputs that result archived, in order (`capture: both`: `stdout` then
+        `stderr`). The digest is of that result's output, not of another check
+        that shares the id; display path text is never used to find it.
         """
-        if output_text is None:
+        if not archived:
             return None
-        if output_text == self.text:
-            parts = [self._dir / f"{check_id}.stdout", self._dir / f"{check_id}.stderr"]
-        else:
-            issued = self._issued.get(output_text)
-            parts = [issued] if issued is not None else []
+        parts = [self._dir / f"{check_id}.{suffix}" for suffix in archived]
         digest = sha256()
         for part in parts:
             if part.is_file():

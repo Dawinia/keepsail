@@ -142,6 +142,9 @@ class CheckResult:
     must_pass: bool
     command: Command
     output_path: str | None
+    # The suffixes of the outputs this result archived, in order: the archive's key
+    # for its content (`output_path` is display and evidence text only).
+    archived: tuple[str, ...] = ()
 
 
 def run_check(
@@ -227,10 +230,13 @@ def run_check(
         exit_code = res.exit_code
 
     output_path: str | None = None
+    archived: list[str] = []
     if check.capture in ("stdout", "both"):
         output_path = archive_dir.write_output(check.id, "stdout", out_text)
+        archived.append("stdout")
     if check.capture in ("stderr", "both"):
         output_path = archive_dir.write_output(check.id, "stderr", err_text)
+        archived.append("stderr")
     if check.capture == "both":
         output_path = archive_dir.text
 
@@ -242,6 +248,7 @@ def run_check(
         must_pass=check.must_pass,
         command=cmd,
         output_path=output_path,
+        archived=tuple(archived),
     )
 
 
@@ -353,6 +360,7 @@ def _make_baseline_result(
         must_pass=must_pass,
         command=command,
         output_path=output_path,
+        archived=("txt",) if report else (),
     )
 
 
@@ -1228,7 +1236,7 @@ class VerificationRunner(Sensor):
                         "exit_code": result.exit_code, "duration_ms": result.duration_ms,
                         "must_pass": result.must_pass,
                         "output_digest": archive.output_digest(result.id,
-                                                               result.output_path)}))
+                                                               result.archived)}))
         local_keys = {(record["source"], record["id"]) for record in records}
         for key, record in reusable_records(events, tree, origin="ci").items():
             row = definitions.get(key[:2])
