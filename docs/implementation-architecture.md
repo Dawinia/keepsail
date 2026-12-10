@@ -289,8 +289,9 @@ explicitly; no module keeps ledger state.
   `summary_path`) is never used to open a file. Owner input under `.harness/` is
   located only by `keepsail.core.paths`. Enforced by the `core-without-store` and
   `store-private` import contracts and the static scan in
-  `tests/unit/store/test_runtime_store_guard.py` (it cannot see strings computed at
-  run time — those are left to review). The agent hosts' own configuration
+  `tests/unit/store/test_runtime_store_guard.py` (a coarse denylist of literal forms;
+  every other form — strings computed at run time, values bound or passed before a
+  path is built — is left to review). The agent hosts' own configuration
   (`.claude/`, `.codex/`) is the one exception: `keepsail.adapters.agent` owns it.
   A command about one Change reads only that Change's log, with one disclosed
   exception (owner decision 2026-12-10): when `state.yaml` is missing or unreadable,
