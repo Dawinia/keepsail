@@ -257,16 +257,25 @@ def test_path_returning_public_store_function_is_caught() -> None:
         "log_path", "run_dir"]
 
 
+def _private_origin(value: object) -> str:
+    """The module a bound value comes from: a module's own name, else the module
+    that defines the object."""
+    if isinstance(value, ModuleType):
+        return value.__name__
+    return str(getattr(value, "__module__", ""))
+
+
 def _leaked_private_objects(module: ModuleType) -> list[str]:
-    """Names a public store module binds to an object defined in a private store
-    module without exporting it (`from keepsail.store.changes import ChangeWriter`
-    would otherwise reach a private part)."""
+    """Public names a public store module binds to a private part without exporting
+    it: a private module itself (`from keepsail.store import _layout as layout`) or
+    an object defined in one (`from keepsail.store.changes import ChangeWriter`
+    would otherwise reach a private part). Private parts are bound only under
+    `_`-prefixed names."""
     exported = set(getattr(module, "__all__", ()))
     return sorted(
         name for name, value in vars(module).items()
         if not name.startswith("_") and name not in exported
-        and not isinstance(value, ModuleType)
-        and str(getattr(value, "__module__", "")).startswith(_PRIVATE))
+        and _private_origin(value).startswith(_PRIVATE))
 
 
 def test_public_store_modules_bind_no_private_part() -> None:
@@ -293,7 +302,9 @@ def test_leaked_private_object_is_caught() -> None:
 
     ChangeWriter.__module__ = "keepsail.store._writer"
     module.ChangeWriter = ChangeWriter  # type: ignore[attr-defined]
-    assert _leaked_private_objects(module) == ["ChangeWriter"]
+    module.layout = ModuleType("keepsail.store._layout")  # type: ignore[attr-defined]
+    module._layout = module.layout  # type: ignore[attr-defined]  # private name: allowed
+    assert _leaked_private_objects(module) == ["ChangeWriter", "layout"]
 
 
 _LOG_PARAMS = frozenset({"events_file", "events_path", "log_path", "log_file", "events_files"})
