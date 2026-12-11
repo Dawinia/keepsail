@@ -39,19 +39,21 @@ work betrays a human decision it surfaces back to the human and can't be launder
 
 ## 2. The data plane: event-sourced
 
-The system of record is an **append-only event log**, `.harness/events.jsonl`. Every
-meaningful act — a change declared, a plan approved, an implementation completed, a
-PR merged — is an immutable event. Nothing mutates events; new facts are appended.
+The system of record is an **append-only event log per Change**,
+`.harness/changes/<change-id>/events.jsonl` (the former single log
+`.harness/events.jsonl` is kept untouched as history). Every meaningful act — a
+change declared, a plan approved, an implementation completed, a PR merged — is an
+immutable event. Nothing mutates events; new facts are appended.
 
-Current state is **derived, never authoritative**: `state.yaml` is a cache produced
-by a **pure fold** over the event log (`compute_target_state`). Any state can be
+Current state is **derived, never authoritative**: each Change's `summary.json` and the
+`state.yaml` index are caches produced by a **pure fold** over the Change's log (`compute_target_state`). Any state can be
 reproduced by replaying the log (`keepsail state rebuild`), which is also how
 correctness is checked (`state verify`). This is the backbone that makes the gates
 trustworthy — there is no hidden mutable state for an agent to corrupt; the trail is
 the truth.
 
 ```
-acts → append → events.jsonl ──pure fold──▶ state.yaml (cache)
+acts → append → changes/<id>/events.jsonl ──pure fold──▶ summary.json, state.yaml (cache)
                                    │
                                    ▼
                           gates read derived state
@@ -275,6 +277,27 @@ explicitly; no module keeps ledger state.
   checks) stays free of I/O; subprocess / sandbox / git / network live in dedicated
   modules (e.g. `core/check_runner.py`, `engineering/gh.py`, `daemon/` observer host).
   This keeps the load-bearing logic unit-testable and the trust surface small.
+- **One owner per runtime store**: every piece of runtime data keepsail writes under
+  `.harness/` (Change logs, summaries and the `state.yaml` index, context session
+  records, operation logs, gate-block records, verification archives, the observer
+  host's pid file and log) has exactly one owner module in `keepsail.store`. That
+  module alone decides the location, takes the locks and keeps reads consistent;
+  other code calls it by identity (a Change id, a session) and gets **values**
+  (immutable snapshots such as `ChangeLog`), never a runtime file path. Core
+  derivations take those values, not log paths, so all facts of one command come
+  from one read. Path text kept for display or as recorded evidence (e.g.
+  `summary_path`) is never used to open a file. Owner input under `.harness/` is
+  located only by `keepsail.core.paths`. Enforced by the `core-without-store` and
+  `store-private` import contracts and the static scan in
+  `tests/unit/store/test_runtime_store_guard.py` (a coarse denylist of literal forms;
+  every other form — strings computed at run time, values bound or passed before a
+  path is built — is left to review). The agent hosts' own configuration
+  (`.claude/`, `.codex/`) is the one exception: `keepsail.adapters.agent` owns it.
+  A command about one Change reads only that Change's log, with one disclosed
+  exception (owner decision 2026-12-10): when `state.yaml` is missing or unreadable,
+  rebuilding it is a workspace-level cache repair, like a listing command — a
+  missing or stale summary of another Change is re-folded from that Change's own
+  log, so the rebuilt index hides no unfinished Change from the gate.
 - **Fail-closed**: ambiguity blocks. A check that times out, can't run, or emits
   garbage counts as a failure, not a pass.
 - **Layered hardness**: soft local sensors for the cooperative agent, hard
@@ -287,7 +310,8 @@ explicitly; no module keeps ledger state.
 |---|---|
 | Pure core (records, fold, checks) | `src/keepsail/core/` (`decisions.py`, `decision_check.py`, `check_runner.py`, `doc_check.py`, `anchor_scanner.py`, `frontmatter.py`, `source_scope.py`) |
 | CLI verbs | `src/keepsail/cli/` |
-| Lifecycle state / events | `src/keepsail/core/` (state fold) + `.harness/events.jsonl` |
+| Lifecycle state / events | `src/keepsail/core/` (state fold over values) + `.harness/changes/<id>/events.jsonl` |
+| Runtime stores (one owner module each) | `src/keepsail/store/` (`changes.py`, `state_index.py`, `context.py`, `gate_blocks.py`, `operation_log.py`, `verification_results.py`, `daemon_files.py`; `_`-prefixed modules are private) |
 | Observer host (optional framework-event watcher) | `src/keepsail/daemon/` |
 | Adapters | `src/keepsail/adapters/` |
 | Sensors / verification | `src/keepsail/sensors/` |

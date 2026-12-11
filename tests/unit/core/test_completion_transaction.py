@@ -16,12 +16,19 @@ from keepsail.core.completion_transaction import (
     encode_completion,
     wrap_derived_completion,
 )
+from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event, EventSchemaError, serialize_event
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
-from keepsail.core.writer import EmitPreconditionError, EventWriter
+from keepsail.store import changes
+from keepsail.store._writer import ChangeWriter
+from tests.change_logs import as_log
 
 _LOG = ".harness/changes/delivery/events.jsonl"  # the fixture Change's own log
+
+
+def _derive(path: Path):
+    """Derive state over the bytes of a log file (the Change's log value)."""
+    return derive_state(as_log(path, "delivery"))
 
 
 def pair():
@@ -89,20 +96,20 @@ def test_torn_envelope_never_exposes_one_completion_event(tmp_path: Path):
     for offset in range(len(data)):
         path.write_bytes(prefix + data[:offset])
         try:
-            state = derive_state(path)["delivery"]
+            state = _derive(path)["delivery"]
         except EventSchemaError:
             continue  # A complete JSON object without its newline fails closed.
         assert state.current_state == "IMPLEMENTATION_IN_PROGRESS"
         assert state.event_counts.get("implementation_complete", 0) == 0
         assert state.event_counts.get("code_review_not_required", 0) == 0
     path.write_bytes(prefix + data)
-    state = derive_state(path)["delivery"]
+    state = _derive(path)["delivery"]
     assert state.current_state == "READY_TO_MERGE"
     assert state.event_counts["implementation_complete"] == 1
     assert state.event_counts["code_review_not_required"] == 1
     path.write_bytes(prefix + data[:-1] + b"\r\n")
     with pytest.raises(EventSchemaError, match="encoding"):
-        derive_state(path)
+        _derive(path)
 
 
 def test_bare_no_review_is_rejected_and_derived_pair_is_rewrapped(tmp_path: Path):
@@ -110,7 +117,7 @@ def test_bare_no_review_is_rejected_and_derived_pair_is_rewrapped(tmp_path: Path
     path = tmp_path / "events.jsonl"
     path.write_bytes(_prefix() + "".join(serialize_event(e) + "\n" for e in events).encode())
     with pytest.raises(EventSchemaError, match="requires a completion transaction"):
-        derive_state(path)
+        _derive(path)
     wrapped = wrap_derived_completion([serialize_event(e) for e in events])
     assert len(wrapped) == 1
     assert decode_completion((wrapped[0] + "\n").encode()) == events
@@ -122,7 +129,7 @@ def test_event_log_and_state_cache_include_transaction_events(tmp_path: Path):
     harness = tmp_path / ".harness"
     (tmp_path / _LOG).parent.mkdir(parents=True)
     (tmp_path / _LOG).write_bytes(_prefix() + encode_completion(pair()))
-    refresh_state_after_emit(tmp_path)
+    changes.refresh(tmp_path)
     state = yaml.safe_load((harness / "state.yaml").read_text())
     assert state["last_reduced_event_id"] == "two"
     runner = CliRunner()
@@ -147,8 +154,8 @@ def test_failed_validation_does_not_create_a_completion_journal(tmp_path: Path, 
         if event.type == "code_review_not_required":
             raise EmitPreconditionError("second precondition failed")
 
-    monkeypatch.setattr("keepsail.core.writer.validate_preconditions", validate)
-    writer = EventWriter(path)
+    monkeypatch.setattr("keepsail.store._writer.validate_preconditions", validate)
+    writer = ChangeWriter(tmp_path, "delivery")
     with pytest.raises(EmitPreconditionError, match="second precondition"):
         writer.emit_many(pair())
     assert path.read_bytes() == prefix
@@ -157,12 +164,10 @@ def test_failed_validation_does_not_create_a_completion_journal(tmp_path: Path, 
         writer.emit(pair()[1])
 
 
-def _knowledge_revision(path):
+def _knowledge_revision(root):
     from keepsail.core.knowledge import change_revision, load_ledger, load_policy
-    from keepsail.core.paths import workspace_of_log
 
-    ledger, _ = load_ledger(path, load_policy(workspace_of_log(path)),
-                            _content=path.read_bytes())
+    ledger, _ = load_ledger(changes.read(root, "delivery"), load_policy(root))
     return change_revision(ledger, "delivery")
 
 
@@ -178,16 +183,16 @@ def test_completion_recovers_a_partial_suffix_with_active_knowledge(tmp_path, mo
     path = repo.root / _LOG
     repo.ok("change", "start", change, "--framework", "plain")
     repo.ok("knowledge", "deliver", change, "--operation-id", "for-plan",
-            "--expected-revision", _knowledge_revision(path), "--scope", "[plan.md]")
+            "--expected-revision", _knowledge_revision(repo.root), "--scope", "[plan.md]")
     repo.approve(change, OWNER_PROCESS, policy, start=False)
     repo.ok("knowledge", "deliver", change, "--operation-id", "for-start",
-            "--expected-revision", _knowledge_revision(path))
+            "--expected-revision", _knowledge_revision(repo.root))
     repo.ok("implementation", "start", change)
     (repo.root / "feature.txt").write_bytes(b"feature\n")
     repo.commit("feature")
     repo.record(change, ["feature.txt"])
     repo.ok("knowledge", "deliver", change, "--operation-id", "for-completion",
-            "--expected-revision", _knowledge_revision(path))
+            "--expected-revision", _knowledge_revision(repo.root))
     repo.ok("knowledge", "close-out", change, "--none", "no product knowledge to keep")
     before = path.read_bytes()
 
@@ -199,9 +204,9 @@ def test_completion_recovers_a_partial_suffix_with_active_knowledge(tmp_path, mo
             os.fsync(log.fileno())
         raise OSError("interrupted completion append")
 
-    writer = EventWriter(path)
+    writer = ChangeWriter(repo.root, change)
     with monkeypatch.context() as context:
-        context.setattr(EventWriter, "_finish_completion", interrupt_append)
+        context.setattr(ChangeWriter, "_finish_completion", interrupt_append)
         interrupted = repo.cli("done", change)
     assert interrupted.exit_code != 0, interrupted.output
     assert writer._completion_journal.exists(), (interrupted.output, interrupted.exception)
@@ -233,7 +238,8 @@ def test_process_exit_recovers_only_the_missing_suffix(tmp_path: Path, monkeypat
     script = """\
 import json, os, sys
 from pathlib import Path
-import keepsail.core.writer as writer
+import keepsail.store._writer as writer
+from keepsail.store import _layout
 from keepsail.core.events import parse_event_line
 writer.validate_preconditions = lambda path, event, **_kwargs: None
 events = [parse_event_line(json.dumps(item)) for item in json.loads(sys.argv[3])]
@@ -244,30 +250,30 @@ def abort(fd, data):
         original(fd, data[:cut])
     os._exit(47)
 os.write = abort
-writer.EventWriter(Path(sys.argv[1])).emit_many(events)
+writer.ChangeWriter(Path(sys.argv[1]), "delivery").emit_many(events)
 """
-    result = subprocess.run([sys.executable, "-c", script, str(path), str(cut), encoded],
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path), str(cut), encoded],
                             check=False, capture_output=True, env=os.environ.copy())
     assert result.returncode == 47, result.stderr.decode(errors="replace")
-    writer = EventWriter(path)
+    writer = ChangeWriter(tmp_path, "delivery")
     assert writer._completion_journal.exists()
     with pytest.raises(EmitPreconditionError, match="completion transaction pending"):
         writer.emit(Event(event_id="blocked", type="gate_bypassed", change_id="delivery",
                           timestamp="2026-11-11T00:00:00Z", actor=Actor("human", "fixture"),
                           framework="plain"), skip_validation=True)
     if cut < len(data) - 1:
-        state = derive_state(path)["delivery"]
+        state = _derive(path)["delivery"]
         assert state.current_state == "IMPLEMENTATION_IN_PROGRESS"
     elif cut == len(data) - 1:
         with pytest.raises(EventSchemaError):
-            derive_state(path)
+            _derive(path)
     else:
-        assert derive_state(path)["delivery"].current_state == "READY_TO_MERGE"
-    monkeypatch.setattr("keepsail.core.writer.validate_preconditions",
+        assert _derive(path)["delivery"].current_state == "READY_TO_MERGE"
+    monkeypatch.setattr("keepsail.store._writer.validate_preconditions",
                         lambda _path, _event, **_kwargs: None)
     assert writer.recover_completion(change="delivery") is True
     assert path.read_bytes() == prefix + data
-    assert derive_state(path)["delivery"].current_state == "READY_TO_MERGE"
+    assert _derive(path)["delivery"].current_state == "READY_TO_MERGE"
     assert writer.recover_completion(change="delivery") is False
     assert path.read_bytes() == prefix + data
 
@@ -277,9 +283,9 @@ def test_short_writes_and_interrupted_recovery_are_resumable(tmp_path: Path, mon
     path.parent.mkdir(parents=True)
     prefix, data = _prefix(), encode_completion(pair())
     path.write_bytes(prefix)
-    monkeypatch.setattr("keepsail.core.writer.validate_preconditions",
+    monkeypatch.setattr("keepsail.store._writer.validate_preconditions",
                         lambda _path, _event, **_kwargs: None)
-    writer = EventWriter(path)
+    writer = ChangeWriter(tmp_path, "delivery")
     actual_write = os.write
 
     def fail_after_short_write():
@@ -295,18 +301,18 @@ def test_short_writes_and_interrupted_recovery_are_resumable(tmp_path: Path, mon
         return write
 
     with monkeypatch.context() as context:
-        context.setattr("keepsail.core.writer.os.write", fail_after_short_write())
+        context.setattr("keepsail.store._writer.os.write", fail_after_short_write())
         with pytest.raises(OSError, match="injected interruption"):
             writer.emit_many(pair())
     assert path.read_bytes() == prefix + data[:17]
     with pytest.raises(EmitPreconditionError, match="another Change"):
         writer.recover_completion(change="wrong")
     with monkeypatch.context() as context:
-        context.setattr("keepsail.core.writer.os.write", fail_after_short_write())
+        context.setattr("keepsail.store._writer.os.write", fail_after_short_write())
         with pytest.raises(OSError, match="injected interruption"):
             writer.recover_completion(change="delivery")
     assert path.read_bytes() == prefix + data[:34]
-    assert derive_state(path)["delivery"].current_state == "IMPLEMENTATION_IN_PROGRESS"
+    assert _derive(path)["delivery"].current_state == "IMPLEMENTATION_IN_PROGRESS"
     assert writer.recover_completion(change="delivery") is True
     assert path.read_bytes() == prefix + data
 
@@ -320,26 +326,28 @@ def test_process_exit_after_log_fsync_does_not_duplicate_pair(tmp_path: Path, mo
     script = """\
 import json, os, sys
 from pathlib import Path
-import keepsail.core.writer as writer
+import keepsail.store._writer as writer
+from keepsail.store import _layout
 from keepsail.core.events import parse_event_line
 writer.validate_preconditions = lambda path, event, **_kwargs: None
 events = [parse_event_line(json.dumps(item)) for item in json.loads(sys.argv[2])]
 original = os.fsync
-target = Path(sys.argv[1])
+root = Path(sys.argv[1])
+target = _layout.change_log(root, "delivery")
 def abort_after_log_sync(fd):
     original(fd)
     if os.path.samestat(os.fstat(fd), os.stat(target)):
         os._exit(48)
 os.fsync = abort_after_log_sync
-writer.EventWriter(target).emit_many(events)
+writer.ChangeWriter(root, "delivery").emit_many(events)
 """
-    result = subprocess.run([sys.executable, "-c", script, str(path), encoded],
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path), encoded],
                             check=False, capture_output=True)
     assert result.returncode == 48, result.stderr.decode(errors="replace")
     assert path.read_bytes() == prefix + data
-    writer = EventWriter(path)
+    writer = ChangeWriter(tmp_path, "delivery")
     assert writer._completion_journal.exists()
-    monkeypatch.setattr("keepsail.core.writer.validate_preconditions",
+    monkeypatch.setattr("keepsail.store._writer.validate_preconditions",
                         lambda _path, _event, **_kwargs: None)
     assert writer.recover_completion(change="delivery") is True
     assert path.read_bytes() == prefix + data
@@ -354,11 +362,13 @@ def test_exit_while_preparing_journal_never_starts_append(tmp_path: Path):
     script = """\
 import json, os, stat, sys
 from pathlib import Path
-import keepsail.core.writer as writer
+import keepsail.store._writer as writer
+from keepsail.store import _layout
 from keepsail.core.events import parse_event_line
 writer.validate_preconditions = lambda path, event, **_kwargs: None
 events = [parse_event_line(json.dumps(item)) for item in json.loads(sys.argv[2])]
-target = Path(sys.argv[1])
+root = Path(sys.argv[1])
+target = _layout.change_log(root, "delivery")
 original = os.fsync
 def abort_preparing(fd):
     current = os.fstat(fd)
@@ -366,12 +376,12 @@ def abort_preparing(fd):
         os._exit(49)
     original(fd)
 os.fsync = abort_preparing
-writer.EventWriter(target).emit_many(events)
+writer.ChangeWriter(root, "delivery").emit_many(events)
 """
-    result = subprocess.run([sys.executable, "-c", script, str(path), encoded],
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path), encoded],
                             check=False, capture_output=True)
     assert result.returncode == 49, result.stderr.decode(errors="replace")
-    writer = EventWriter(path)
+    writer = ChangeWriter(tmp_path, "delivery")
     assert path.read_bytes() == prefix
     assert not writer._completion_journal.exists()
     writer.emit(Event(event_id="later", type="gate_bypassed", change_id="delivery",
@@ -385,9 +395,9 @@ def test_recovery_command_resumes_the_named_change(tmp_path: Path, monkeypatch):
     path.parent.mkdir(parents=True)
     prefix, data = _prefix(), encode_completion(pair())
     path.write_bytes(prefix)
-    monkeypatch.setattr("keepsail.core.writer.validate_preconditions",
+    monkeypatch.setattr("keepsail.store._writer.validate_preconditions",
                         lambda _path, _event, **_kwargs: None)
-    writer = EventWriter(path)
+    writer = ChangeWriter(tmp_path, "delivery")
     actual_write = os.write
     calls = 0
 
@@ -399,7 +409,7 @@ def test_recovery_command_resumes_the_named_change(tmp_path: Path, monkeypatch):
         raise OSError("interrupted")
 
     with monkeypatch.context() as context:
-        context.setattr("keepsail.core.writer.os.write", interrupt)
+        context.setattr("keepsail.store._writer.os.write", interrupt)
         with pytest.raises(OSError):
             writer.emit_many(pair())
     result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "change",

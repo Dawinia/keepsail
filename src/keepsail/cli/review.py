@@ -29,15 +29,15 @@ from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
 from keepsail.core.identity import resolve_identity
-from keepsail.core.paths import HarnessNotInitialized, change_events_path, find_harness_root
-from keepsail.core.post_emit import refresh_state_after_emit
+from keepsail.core.paths import HarnessNotInitialized, find_harness_root
 from keepsail.core.reducer import derive_state
 from keepsail.core.review_basis import resolve_local_review_basis
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from keepsail.store import changes
+from keepsail.store.changes import ChangeLog
 
 # Kept as a pure historical reader helper for old report tests.  It is not
 # used by the active external-evidence import path and does not select or run a
@@ -182,8 +182,8 @@ def human_confirm(change: str) -> None:
     _retired("human confirm")
 
 
-def _subject_for_change(root: Path, change: str, kind: str) -> tuple[str, dict[str, Any]]:
-    state = derive_state(change_events_path(root, change)).get(change)
+def _subject_for_change(log: ChangeLog, change: str, kind: str) -> tuple[str, dict[str, Any]]:
+    state = derive_state(log).get(change)
     if state is None:
         raise ApprovalError(f"unknown Change {change!r}")
     if kind == "plan":
@@ -198,9 +198,9 @@ def _subject_for_change(root: Path, change: str, kind: str) -> tuple[str, dict[s
     return subject["subject_id"], subject
 
 
-def _prior_evidence(root: Path, change: str) -> list[dict[str, Any]]:
+def _prior_evidence(log: ChangeLog, change: str) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for event in read_change_events(change_events_path(root, change), change):
+    for event in read_change_events(log, change):
         if event.type == "review_evidence_imported":
             evidence = event.payload.get("evidence")
             if isinstance(evidence, dict):
@@ -211,6 +211,7 @@ def _prior_evidence(root: Path, change: str) -> list[dict[str, Any]]:
 def _emit_imported_conclusion(
     root: Path,
     *,
+    log: ChangeLog,
     change: str,
     evidence: dict[str, Any],
     subject: dict[str, Any],
@@ -218,12 +219,12 @@ def _emit_imported_conclusion(
     trusted_base: str,
     recognition_basis: dict[str, str],
     historical_only: bool = False,
-) -> None:
-    state = derive_state(change_events_path(root, change)).get(change)
+) -> ChangeLog:
+    """Append the conclusion (and its lifecycle step); returns the log after it."""
+    state = derive_state(log).get(change)
     if state is None:
         raise ApprovalError(f"unknown Change {change!r}")
     framework = state.framework
-    writer = EventWriter(change_events_path(root, change))
     digest = evidence_digest(evidence)
     reference = {"review_reference_version": REVIEW_REFERENCE_VERSION,
                  "evidence_id": evidence["evidence_id"], "evidence_digest": digest}
@@ -251,11 +252,11 @@ def _emit_imported_conclusion(
     ):
         # Preserve a late verdict for audit, but never let it reactivate a
         # candidate that was explicitly withdrawn.
-        writer.emit(evidence_event)
-        return
+        return changes.emit(root, evidence_event)
     if evidence["kind"] == "plan":
         if evidence["decision"] == "approve":
-            writer.emit_many(
+            return changes.append(
+            root, 
                 [
                     evidence_event,
                     Event(
@@ -277,7 +278,8 @@ def _emit_imported_conclusion(
                 ]
             )
         else:
-            writer.emit_many(
+            return changes.append(
+            root, 
                 [
                     evidence_event,
                     Event(
@@ -292,7 +294,8 @@ def _emit_imported_conclusion(
                 ]
             )
     elif evidence["decision"] == "approve":
-        writer.emit_many(
+        return changes.append(
+            root, 
             [
                 evidence_event,
                 Event(
@@ -310,7 +313,8 @@ def _emit_imported_conclusion(
             ]
         )
     else:
-        writer.emit_many(
+        return changes.append(
+            root, 
             [
                 evidence_event,
                 Event(
@@ -347,12 +351,12 @@ def import_evidence(ctx: click.Context, change: str, evidence_path: str) -> None
         evidence = load_json_input(evidence_path)
         validate_evidence(evidence, change_id=change)
         base = resolve_contract_base(root)
-        state = derive_state(change_events_path(root, change)).get(change)
-        basis = resolve_local_review_basis(root, change_events_path(root, change), state, evidence,
-                                           expected_base=base)
-        subject_id, subject = _subject_for_change(root, change, str(evidence["kind"]))
+        log = changes.read(root, change)
+        state = derive_state(log).get(change)
+        basis = resolve_local_review_basis(root, state, evidence, expected_base=base)
+        subject_id, subject = _subject_for_change(log, change, str(evidence["kind"]))
         historical_only = evidence.get("subject_id") != subject_id
-        prior = _prior_evidence(root, change)
+        prior = _prior_evidence(log, change)
         same_id = [item for item in prior if item.get("evidence_id") == evidence["evidence_id"]]
         if same_id:
             if evidence_digest(same_id[-1]) != evidence_digest(evidence):
@@ -383,8 +387,9 @@ def import_evidence(ctx: click.Context, change: str, evidence_path: str) -> None
                 "a new conclusion for this subject must explicitly supersede the current conclusion"
             )
         actor = Actor(type="human", identifier=resolve_identity(root, None))
-        _emit_imported_conclusion(
+        after = _emit_imported_conclusion(
             root,
+            log=log,
             change=change,
             evidence=evidence,
             subject=subject,
@@ -402,7 +407,7 @@ def import_evidence(ctx: click.Context, change: str, evidence_path: str) -> None
     except (ApprovalError, EmitPreconditionError, GitScopeError) as exc:
         click.echo(format_error(subcommand=subcommand, message=str(exc)), err=True)
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root, change)
+    changes.refresh(root, change, after=after)
     data = {
         "change": change,
         "evidence_id": evidence["evidence_id"],

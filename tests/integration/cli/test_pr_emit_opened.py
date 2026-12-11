@@ -46,9 +46,7 @@ from click.testing import CliRunner
 from keepsail.cli import main
 from keepsail.cli.pr import pr_group
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import change_events_path, change_log_paths
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.engineering.gh import GhError
 from keepsail.engineering.pr_metadata import METADATA_BEGIN, METADATA_END
 from keepsail.exit_codes import (
@@ -57,6 +55,7 @@ from keepsail.exit_codes import (
     EXIT_NO_CONFIG,
     EXIT_OK,
 )
+from keepsail.store import changes
 from tests.change_logs import all_lines
 
 # Mock at the SENSOR import site (Phase 12 pattern): the dispatcher
@@ -95,8 +94,7 @@ def _seed_intent_declared(root: Path, change_id: str) -> None:
     at least one ``intent_declared`` on the change before ``pr_opened`` is legal.
     """
     (root / ".harness").mkdir(parents=True, exist_ok=True)
-    writer = EventWriter(change_events_path(root, change_id))
-    writer.emit(_evt(change_id, "intent_declared", {"description": "x"}))
+    changes.emit(root, _evt(change_id, "intent_declared", {"description": "x"}))
 
 
 def _read_events(root: Path) -> list[dict[str, Any]]:
@@ -490,5 +488,69 @@ def test_invalid_slug_exits_1_before_emit(tmp_path: Path) -> None:
     err = (r.stderr or "") + r.output
     assert "invalid change" in err
     assert "feature/foo" in err
-    # No event file should have been touched (gate fires before EventWriter).
-    assert all(not log.read_text().strip() for log in change_log_paths(tmp_path))
+    # No event file should have been touched (gate fires before the store append).
+    assert all(not log.content.strip() for log in changes.read_all(tmp_path))
+
+
+def test_decorator_derives_metadata_from_the_appended_value(tmp_path: Path) -> None:
+    """Code review 9: the decorator builds the metadata from the value this command
+    appended; nothing reads the Change's log outside the append."""
+    from tests.one_view import assert_one_view, one_view
+
+    _seed_intent_declared(tmp_path, CHANGE_ID)
+    with (
+        mock.patch(VIEW_PR, return_value={"body": "original body text"}),
+        mock.patch(EDIT_PR_BODY) as m_edit,
+        one_view(CHANGE_ID) as seen,
+    ):
+        r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "pr", "emit-opened",
+                                      "--pr", str(PR_NUMBER), "--change", CHANGE_ID])
+    assert r.exit_code == EXIT_OK, r.output
+    m_edit.assert_called_once()
+    assert "lock" in seen and "read" not in seen, seen
+    assert_one_view(seen)
+
+
+def test_bootstrap_metadata_decides_and_decorates_on_one_view(tmp_path: Path) -> None:
+    """The metadata-only bootstrap (merged from main, #181) decides that the Change has
+    no log on one read and builds the block from that same view; when the Change has a
+    log, the command appends as before and the decorator uses the appended value."""
+    from keepsail.sensors import pr_decorator
+    from tests.one_view import assert_one_view, one_view
+
+    _seed_intent_declared(tmp_path, "2026-05-30-other")
+    real_build = pr_decorator.build_metadata
+    logs: list[Any] = []
+
+    def build(change_id: str, root: Path, *, log: Any = None) -> str:
+        logs.append(log)
+        return real_build(change_id, root, log=log)
+
+    args = ["--workspace", str(tmp_path), "pr", "emit-opened", "--pr", str(PR_NUMBER),
+            "--change", CHANGE_ID, "--bootstrap-metadata"]
+    with (
+        mock.patch(VIEW_PR, return_value={"body": "original body text"}),
+        mock.patch(EDIT_PR_BODY) as m_edit,
+        mock.patch.object(pr_decorator, "build_metadata", build),
+        one_view(CHANGE_ID) as seen,
+    ):
+        r = CliRunner().invoke(main, args)
+    assert r.exit_code == EXIT_OK, r.output
+    m_edit.assert_called_once()
+    assert seen == ["read"], seen
+    assert len(logs) == 1 and logs[0] is not None and not logs[0].present
+    assert not changes.has_log(tmp_path, CHANGE_ID)
+
+    _seed_intent_declared(tmp_path, CHANGE_ID)
+    logs.clear()
+    with (
+        mock.patch(VIEW_PR, return_value={"body": "original body text"}),
+        mock.patch(EDIT_PR_BODY),
+        mock.patch.object(pr_decorator, "build_metadata", build),
+        one_view(CHANGE_ID) as seen,
+    ):
+        r = CliRunner().invoke(main, args)
+    assert r.exit_code == EXIT_OK, r.output
+    assert seen == ["read", "lock"], seen
+    assert_one_view(seen)
+    assert len(logs) == 1 and logs[0] is not None and "pr_opened" in logs[0].content.decode()

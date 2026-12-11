@@ -74,14 +74,13 @@ def test_kill_switch_allows(tmp_path: Path) -> None:
 def test_block_records_a_gate_block_line(tmp_path: Path) -> None:
     """Stage 2: a real BLOCK writes one telemetry record with the tool + file +
     lifecycle state that triggered it."""
-    from keepsail.core.gate_blocks import read_blocks
-    from keepsail.core.paths import gate_blocks_path
+    from keepsail.store.gate_blocks import read_blocks
 
     _init(tmp_path, "c1", "INTENT_DECLARED")
     payload = json.dumps({"tool_name": "Write", "tool_input": {"file_path": "src/x.py"}})
     res = _run(tmp_path, "--agent", "claude-code", stdin=payload)
     assert res.returncode == 2  # blocked
-    recs = read_blocks(gate_blocks_path(tmp_path))
+    recs = read_blocks(tmp_path)
     assert len(recs) == 1
     r = recs[0]
     assert (r.change_id, r.state, r.tool, r.file) == (
@@ -91,11 +90,11 @@ def test_block_records_a_gate_block_line(tmp_path: Path) -> None:
 
 def test_allow_records_nothing(tmp_path: Path) -> None:
     """An ALLOW (edit-permitted state) writes no telemetry — only BLOCKs count."""
-    from keepsail.core.paths import gate_blocks_path
+    from keepsail.store._layout import gate_blocks
 
     _init(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
     assert _run(tmp_path, "Edit", "f.py").returncode == 0
-    assert not gate_blocks_path(tmp_path).exists()
+    assert not gate_blocks(tmp_path).exists()
 
 
 def test_block_still_blocks_when_recording_fails(tmp_path: Path, monkeypatch) -> None:
@@ -111,7 +110,7 @@ def test_block_still_blocks_when_recording_fails(tmp_path: Path, monkeypatch) ->
     def boom(*_a, **_k):
         raise OSError("disk full")
 
-    monkeypatch.setattr("keepsail.core.gate_blocks.record_block", boom)
+    monkeypatch.setattr("keepsail.store.gate_blocks.record_block", boom)
     decision, _reason, _suggested = hook_entry._decide("Write", "src/x.py")
     assert decision == "block"
 

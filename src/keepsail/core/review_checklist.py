@@ -15,6 +15,8 @@ from typing import Any
 
 import yaml
 
+from keepsail.core.paths import review_checklists_path
+
 DEFAULT_CHECKLISTS: dict[str, list[str]] = {
     "code-reviewer": [
         "spec-compliance",
@@ -69,7 +71,7 @@ class ReviewChecklistError(ValueError):
 
 
 def _checklists_file(root: Path) -> Path:
-    return root / ".harness" / "review-checklists.yaml"
+    return review_checklists_path(root)
 
 
 def resolve_checklist(root: Path, reviewer: str) -> list[str]:

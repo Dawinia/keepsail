@@ -31,6 +31,7 @@ from typing import Any
 
 import yaml
 
+from keepsail.core.paths import review_recognition_path
 from keepsail.core.scope_match import (
     GitScopeError,
     file_text_at_commit,
@@ -152,11 +153,13 @@ def make_plan_subject(
     prior_approval: str | None = None,
     ref: str | None = None,
     scope: list[str] | None = None,
+    knowledge_inputs: Any,
 ) -> dict[str, Any]:
     """Build an immutable plan subject from a finite adopted artifact set.
 
     scope is the estimate the plan_ready carrying this subject will leave in effect;
-    the knowledge basis is computed under it (it replaces the stored estimate).
+    the knowledge basis is computed under it (it replaces the stored estimate) from
+    ``knowledge_inputs`` (the Change's knowledge inputs, `core.knowledge.read_inputs`).
     """
     manifest = [
         _artifact_snapshot(root, path, role, ref)
@@ -199,7 +202,7 @@ def make_plan_subject(
         "commitments": commitment_list,
     }
     from keepsail.core.knowledge import report
-    knowledge = report(root, change_id, scope=scope)
+    knowledge = report(root, change_id, scope=scope, inputs=knowledge_inputs)
     if knowledge["coverage"] != "not_recorded":
         subject["knowledge_basis"] = {
             "version": "knowledge-basis/v1", "digest": knowledge["basis_digest"]}
@@ -634,7 +637,7 @@ def _recognition_from_mapping(raw: object) -> Recognition:
 
 def load_recognition(root: Path, *, ref: str | None = None) -> Recognition:
     """Load the owner-recognized policy from the working tree or a Git ref."""
-    path = root / ".harness" / "review-recognition.yaml"
+    path = review_recognition_path(root)
     try:
         text = (
             path.read_text(encoding="utf-8")
@@ -764,7 +767,7 @@ def recognition_contract_active(root: Path) -> bool:
     # Preserve the legacy structural check for workspaces without an active
     # trusted policy.  This signals that strict event checks are needed; it does
     # not make the candidate an authority for review evidence.
-    path = root / ".harness" / "review-recognition.yaml"
+    path = review_recognition_path(root)
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -1157,7 +1160,11 @@ def make_code_subject(
     legacy_paths: bool = False,
     knowledge_inputs: Any = None,
 ) -> dict[str, Any]:
-    """Build the code subject; ``knowledge_inputs`` reuses a held ledger snapshot."""
+    """Build the code subject.
+
+    Live preparation (``knowledge_basis`` omitted) computes the knowledge basis from
+    ``knowledge_inputs`` (the Change's knowledge inputs), which it then requires.
+    """
     requested_base = resolve_commit(root, base)
     resolved_head = resolve_commit(root, head)
     # The merge gate compares a PR with base...head (the merge-base tree to the
@@ -1187,6 +1194,8 @@ def make_code_subject(
     # had no knowledge basis. Git verification must not consult mutable state.
     if knowledge_basis is _AUTO_KNOWLEDGE_BASIS:
         from keepsail.core.knowledge import report
+        if knowledge_inputs is None:
+            raise ApprovalError("a live code subject needs the Change's knowledge inputs")
         knowledge = report(root, change_id, extra_paths=[str(row["path"]) for row in manifest],
                            inputs=knowledge_inputs)
         knowledge_basis = None

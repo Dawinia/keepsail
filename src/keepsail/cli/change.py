@@ -37,7 +37,6 @@ into a dedicated `cli/resume_renderer.py` only if they grow past ~80 lines.
 from __future__ import annotations
 
 import sys
-from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -46,28 +45,27 @@ import click
 
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
-from keepsail.core.active_change import read_active_change_id
 from keepsail.core.clock import utc_now_iso
+from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import (
     Actor,
     Event,
     EventSchemaError,
-    effective_event_lines,
     parse_event_line,
 )
 from keepsail.core.identity import resolve_identity
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    change_events_path,
     find_harness_root,
 )
-from keepsail.core.post_emit import load_change_index, refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.slug import SlugError, validate_slug
 from keepsail.core.state import STATES, ChangeState
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EmitPreconditionError, EventWriter
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from keepsail.store import changes
+from keepsail.store.changes import ChangeLog
+from keepsail.store.state_index import read_active_change_id
 
 # v0.1 default recent-event window for `change resume`. The number 20 mirrors
 # adapter-architecture §3.5 `read_recent_events(change_id, limit=20)` so the
@@ -88,9 +86,10 @@ def recover_completion(ctx: click.Context, slug: str) -> None:
     try:
         validate_slug(slug)
         root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
-        recovered = EventWriter(change_events_path(root, slug)).recover_completion(change=slug)
-        if recovered:
-            refresh_state_after_emit(root, slug)
+        after = changes.recover_completion(root, slug)
+        recovered = after is not None
+        if after is not None:
+            changes.refresh(root, slug, after=after)
         data = {"change_id": slug, "recovered": recovered}
         if ctx.obj.get("json"):
             click.echo(json_envelope(command="change recover-completion", status="pass",
@@ -158,7 +157,7 @@ def start(
         payload={"description": description or slug},
     )
     try:
-        EventWriter(change_events_path(root, ev.change_id)).emit(ev)
+        after = changes.emit(root, ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(subcommand="change start", message=str(e)),
@@ -167,7 +166,7 @@ def start(
         sys.exit(EXIT_VALIDATION)
     # B-3 wiring (Task 1.9): keep state.yaml current after every emit so
     # downstream gate decisions don't read a lagged cache.
-    refresh_state_after_emit(root, slug)
+    changes.refresh(root, slug, after=after)
     click.echo(f"started change {slug}")
     sys.exit(EXIT_OK)
 
@@ -211,7 +210,7 @@ def abandon(ctx: click.Context, slug: str, reason: str) -> None:
         payload={"reason": reason},
     )
     try:
-        EventWriter(change_events_path(root, ev.change_id)).emit(ev)
+        after = changes.emit(root, ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(subcommand="change abandon", message=str(e)),
@@ -219,7 +218,7 @@ def abandon(ctx: click.Context, slug: str, reason: str) -> None:
         )
         sys.exit(EXIT_VALIDATION)
     # B-3 wiring (Task 1.9): same rationale as `change start`.
-    refresh_state_after_emit(root, slug)
+    changes.refresh(root, slug, after=after)
     click.echo(f"abandoned {slug}")
     sys.exit(EXIT_OK)
 
@@ -270,7 +269,7 @@ def list_cmd(
         sys.exit(EXIT_NO_CONFIG)
     # v0.1: always recompute from events.jsonl for read-after-write consistency.
     # Phase 8 daemon hot path should consume state.yaml instead (O(1) vs O(N)).
-    derived = load_change_index(root)
+    derived = changes.load_change_index(root)
     rows = []
     for _cid, cs in derived.items():
         if state_filter and cs.current_state != state_filter:
@@ -297,8 +296,7 @@ def list_cmd(
     sys.exit(EXIT_OK)
 
 
-def _tail_events_for_change(events_file: Path, slug: str, limit: int, *,
-                            lines: Sequence[str] | None = None) -> list[Event]:
+def _tail_events_for_change(log: ChangeLog, slug: str, limit: int) -> list[Event]:
     """Return up to `limit` most-recent events for `slug`, chronological order.
 
     "Chronological" here = events.jsonl append order (per lifecycle §3.8.3 the
@@ -309,17 +307,10 @@ def _tail_events_for_change(events_file: Path, slug: str, limit: int, *,
     layered-validation). A resume dump that omits a malformed line is preferable
     to crashing the command.
 
-    v0.1 reads the whole file into memory and filters in Python. For expected
-    v0.1 log sizes (<10k events) this is well under 10ms. Phase 8 daemon can
-    optimize with a slug-indexed offset table if profiling shows it's needed.
+    It filters the log value's expanded lines in memory (no read here).
     """
-    if lines is None:
-        if not events_file.exists():
-            return []
-        lines = tuple(effective_event_lines(
-            events_file.read_bytes().decode("utf-8").splitlines(keepends=True)))
     matched: list[Event] = []
-    for line in lines:
+    for line in log.effective_lines:
         if not line.strip():
             continue
         try:
@@ -398,24 +389,25 @@ def _render_resume_markdown(cs: ChangeState, recent: list[Event]) -> str:
 
 
 def _resume_inputs(root: Path, slug: str
-                   ) -> tuple[Any, dict[str, ChangeState], Exception | None]:
+                   ) -> tuple[Any, dict[str, ChangeState], Exception | None, ChangeLog]:
     """One read and one expansion serve the state, the knowledge report and the tail.
 
     ``knowledge.read_inputs`` replays the ledger and derives state from the same
-    bytes.  If the knowledge replay itself fails, state is derived as before
+    log value.  If the knowledge replay itself fails, state is derived as before
     and the failure is reported by the knowledge section, unchanged.
     """
     from keepsail.core.knowledge import KnowledgeError, read_inputs
 
+    log = changes.read(root, slug)
     try:
-        inputs = read_inputs(root, slug)
+        inputs = read_inputs(log)
     except (KnowledgeError, OSError, UnicodeError) as exc:
-        return None, derive_state(change_events_path(root, slug)), exc
-    return inputs, inputs.states, None
+        return None, derive_state(log), exc, log
+    return inputs, inputs.states, None, log
 
 
 def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
-                 inputs: Any = None, failure: Exception | None = None) -> None:
+                 log: ChangeLog, inputs: Any = None, failure: Exception | None = None) -> None:
     """Render the resume dump for a resolved (slug, ChangeState) and print it.
 
     Shared by the explicit-slug path and the no-arg active-change path so the
@@ -435,10 +427,7 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
         else:
             click.echo(format_error(subcommand="change resume", message=str(exc)), err=True)
         sys.exit(code)
-    recent = _tail_events_for_change(
-        change_events_path(root, slug), slug, limit=_RESUME_RECENT_EVENT_LIMIT,
-        lines=inputs.effective_lines if inputs is not None else None,
-    )
+    recent = _tail_events_for_change(log, slug, limit=_RESUME_RECENT_EVENT_LIMIT)
     if ctx.obj.get("json"):
         click.echo(
             json_envelope(
@@ -525,7 +514,7 @@ def resume(ctx: click.Context, slug: str | None) -> None:
     - **Explicit `<slug>`**: dump context for that change. An unknown slug is a
       user error (exit 2) — see below.
     - **No slug**: resolve the *active* change (most recently active non-terminal
-      change, via `core.active_change.read_active_change_id`) and dump it. This powers the
+      change, via `store.state_index.read_active_change_id`) and dump it. This powers the
       Claude Code SessionStart hook, which can't know the change_id at install
       time. Best-effort context injection: if there is no active change (or the
       resolved id has skewed out of derived state), print NOTHING and exit 0 —
@@ -580,17 +569,17 @@ def resume(ctx: click.Context, slug: str | None) -> None:
             # still bind any work this session starts; otherwise nothing to inject.
             _emit_global_knowledge(ctx, root)
             sys.exit(EXIT_OK)
-        inputs, derived, failure = _resume_inputs(root, active)
+        inputs, derived, failure, log = _resume_inputs(root, active)
         cs = derived.get(active)
         if cs is None:
             # state.yaml named an active change that derived state no longer
             # knows (state/events skew) — stay best-effort: print nothing,
             # exit 0. MUST NOT fall through to the explicit-slug exit-2 guard.
             sys.exit(EXIT_OK)
-        _emit_resume(ctx, root, active, cs, inputs, failure)
+        _emit_resume(ctx, root, active, cs, log, inputs, failure)
         sys.exit(EXIT_OK)
 
-    inputs, derived, failure = _resume_inputs(root, slug)
+    inputs, derived, failure, log = _resume_inputs(root, slug)
     if slug not in derived:
         # Wording aligned with `status <unknown>` (more precise — "unknown
         # change slug" vs "unknown change") so the two identifier-query
@@ -604,7 +593,7 @@ def resume(ctx: click.Context, slug: str | None) -> None:
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    _emit_resume(ctx, root, slug, derived[slug], inputs, failure)
+    _emit_resume(ctx, root, slug, derived[slug], log, inputs, failure)
     sys.exit(EXIT_OK)
 
 
@@ -624,7 +613,6 @@ def context_command(ctx: click.Context, slug: str, preview: bool,
                     page: int, statement: str | None, finalize_acquisition: bool) -> None:
     """Retrieve the explicitly selected Change's current authority context."""
     from keepsail.cli.knowledge import _run
-    from keepsail.core.context import PAGE_BYTES, project_context
     from keepsail.core.knowledge import KnowledgeError
     from keepsail.daemon.context_hook import (
         finalize_acquisition as finalize,
@@ -633,22 +621,30 @@ def context_command(ctx: click.Context, slug: str, preview: bool,
         record_statement,
         retrieve_context,
     )
+    from keepsail.store.context import PAGE_BYTES, project_context
 
     ctx.obj["unicode_output"] = True
 
     def action(root: Path) -> dict[str, Any]:
         selected_entry = entry_id
+        view = None  # the command's view of the Change, when binding read one
         if preview and (entry_id or statement or bind_startup or finalize_acquisition):
             raise KnowledgeError("--preview cannot be combined with --entry, --statement, "
                                  "--bind-startup or --finalize-acquisition")
         if preview:
             return project_context(root, slug)
         if bind_startup:
-            from keepsail.core.context import bind_startup as bind
+            from keepsail.store.context import bind_startup as bind
             if entry_id or statement or page != 1 or finalize_acquisition:
                 raise KnowledgeError("--bind-startup requires page 1 without --entry, --statement "
                                      "or --finalize-acquisition")
-            selected_entry = bind(root, slug, bind_startup)["entry_id"]
+            from keepsail.core.knowledge import read_inputs
+            from keepsail.store import changes
+
+            # One view: the binding's validation and the supply that follows.
+            view = changes.read(root, slug)
+            selected_entry = bind(root, slug, bind_startup,
+                                  inputs=read_inputs(view))["entry_id"]
         if selected_entry is None:
             raise KnowledgeError("explicit --entry or --preview required", code="entry_unbound")
         if finalize_acquisition:
@@ -657,7 +653,7 @@ def context_command(ctx: click.Context, slug: str, preview: bool,
             return finalize(root, slug, selected_entry)
         if statement:
             return record_statement(root, slug, selected_entry, statement)
-        data = retrieve_context(root, slug, selected_entry, page)
+        data = retrieve_context(root, slug, selected_entry, page, log=view)
         encoded = json_envelope(command="change context", status="pass", exit_code=0,
                                 data=data, ensure_ascii=False)
         if len(encoded.encode("utf-8")) + 1 > PAGE_BYTES:

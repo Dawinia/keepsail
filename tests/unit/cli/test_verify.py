@@ -23,16 +23,14 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import change_events_path
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import (
     EXIT_EXTERNAL_TOOL,
     EXIT_NO_CONFIG,
     EXIT_OK,
     EXIT_VALIDATION,
 )
+from keepsail.store import changes
 from tests.change_logs import all_lines
 
 # A verification.yaml with baseline disabled (keeps fixtures simple — no
@@ -105,14 +103,13 @@ def _init_workspace(ws: Path, *, yaml_text: str, slug: str | None = None) -> Non
 
 def _drive_to_in_progress(ws: Path, slug: str) -> None:
     """Emit intent_declared → plan_ready → plan_approved → implementation_started."""
-    writer = EventWriter(change_events_path(ws, slug))
     for evt_type in (
         "intent_declared",
         "plan_ready",
         "plan_approved",
         "implementation_started",
     ):
-        writer.emit(
+        changes.emit(ws,
             Event(
                 event_id=new_event_id(),
                 type=evt_type,
@@ -123,7 +120,7 @@ def _drive_to_in_progress(ws: Path, slug: str) -> None:
                 payload={},
             )
         )
-    refresh_state_after_emit(ws)
+    changes.refresh(ws)
 
 
 def _read_event_types(ws: Path) -> list[str]:
@@ -735,14 +732,13 @@ adapter_provided: []
 
 def _drive_openspec_in_progress(ws: Path, slug: str) -> None:
     """Same as _drive_to_in_progress but records framework='openspec' on the change."""
-    writer = EventWriter(change_events_path(ws, slug))
     for evt_type in (
         "intent_declared",
         "plan_ready",
         "plan_approved",
         "implementation_started",
     ):
-        writer.emit(
+        changes.emit(ws,
             Event(
                 event_id=new_event_id(),
                 type=evt_type,
@@ -753,7 +749,7 @@ def _drive_openspec_in_progress(ws: Path, slug: str) -> None:
                 payload={},
             )
         )
-    refresh_state_after_emit(ws)
+    changes.refresh(ws)
 
 
 def test_verify_resolves_spec_path_for_openspec_change(tmp_path: Path) -> None:

@@ -21,15 +21,14 @@ from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
 from keepsail.core.identity import resolve_identity
-from keepsail.core.paths import HarnessNotInitialized, change_events_path, find_harness_root
-from keepsail.core.post_emit import refresh_state_after_emit
+from keepsail.core.paths import HarnessNotInitialized, find_harness_root
 from keepsail.core.reducer import derive_state
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.risk_boundary import ACCEPTANCE_EVENT, POLICY_PATH, VERIFICATION_PATH
 from keepsail.core.scope_match import GitScopeError, working_tree_dirty
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from keepsail.store import changes
 
 
 @click.group("policy")
@@ -74,10 +73,11 @@ def accept_policy_change(ctx: click.Context, change: str,
         if working_tree_dirty(root, [POLICY_PATH, VERIFICATION_PATH]):
             raise ApprovalError("the recognition policy or verification.yaml has uncommitted "
                                 "changes; commit them first (policy accept reads HEAD)")
-        state = derive_state(change_events_path(root, change)).get(change)
+        log = changes.read(root, change)
+        state = derive_state(log).get(change)
         boundary, payload = expected_acceptance(
             root, state, accept_candidate_workflows=accept_candidate_workflows)
-        prior = [event for event in read_change_events(change_events_path(root, change), change)
+        prior = [event for event in read_change_events(log, change)
                  if event.type == ACCEPTANCE_EVENT]
         idempotent = bool(prior) and prior[-1].payload == payload
         if not ctx.obj.get("json") and not ctx.obj.get("quiet"):
@@ -99,8 +99,8 @@ def accept_policy_change(ctx: click.Context, change: str,
                           timestamp=utc_now_iso(),
                           actor=Actor(type="human", identifier=resolve_identity(root, None)),
                           framework=state.framework, payload=payload)
-            EventWriter(change_events_path(root, event.change_id)).emit(event)
-            refresh_state_after_emit(root, event.change_id)
+            after = changes.emit(root, event)
+            changes.refresh(root, event.change_id, after=after)
     except HarnessNotInitialized as exc:
         click.echo(format_error(subcommand=command, message=exc.message, hint=exc.hint), err=True)
         sys.exit(EXIT_NO_CONFIG)

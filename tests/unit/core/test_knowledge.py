@@ -23,17 +23,34 @@ from keepsail.core.knowledge import (
     POLICY_MINIMUM_READER,
     PROTOCOL,
     KnowledgeError,
-    check,
     current_delivery,
     load_ledger,
     load_policy,
     policy_digest,
-    read_inputs,
-    report,
     validate_policy,
 )
-from keepsail.core.paths import change_events_path
+from keepsail.core.knowledge import check as _knowledge_check
+from keepsail.core.knowledge import report as _knowledge_report
 from keepsail.core.reducer import derive_state
+from keepsail.store import changes
+from tests.change_logs import log as change_log
+
+
+def read_inputs(root: Path, change: str):
+    """The Change's knowledge inputs, from one read of its log."""
+    return changes.knowledge_inputs(root, change)
+
+
+def report(root: Path, change: str, *, inputs=None, **kwargs) -> dict:
+    """`core.knowledge.report` over the Change's current inputs (read now unless given)."""
+    return _knowledge_report(root, change,
+                             inputs=read_inputs(root, change) if inputs is None else inputs,
+                             **kwargs)
+
+
+def check(root: Path, change: str, **kwargs) -> dict:
+    """`core.knowledge.check` over the Change's current inputs."""
+    return _knowledge_check(root, change, inputs=read_inputs(root, change), **kwargs)
 
 
 def git(root: Path, *args: str) -> str:
@@ -187,7 +204,7 @@ class Workspace:
             "--commitment",
             "db=Use PostgreSQL",
         )
-        state = derive_state(change_events_path(root, self.change))[self.change]
+        state = derive_state(changes.read(root, self.change))[self.change]
         evidence = {
             "version": "review-evidence/v1",
             "evidence_id": f"plan-{self.change}",
@@ -219,7 +236,7 @@ class Workspace:
         from keepsail.core.knowledge import change_revision
 
         change = change or self.change
-        ledger, _ = load_ledger(change_events_path(self.root, change), load_policy(self.root))
+        ledger, _ = load_ledger(changes.read(self.root, change), load_policy(self.root))
         return change_revision(ledger, change)
 
     def operation(self, **payload) -> dict:
@@ -277,7 +294,7 @@ def test_review_conclusion_is_stored_once_with_exact_preceding_reference(workspa
     from keepsail.core.attestation_replay import _review_reference_blockers
     from keepsail.core.events import parse_event_line
 
-    log_text = change_events_path(workspace.root, workspace.change).read_text(encoding="utf-8")
+    log_text = change_log(workspace.root, workspace.change).read_text(encoding="utf-8")
     events = [parse_event_line(line) for line in log_text.splitlines()]
     imported = next(e for e in events if e.type == "review_evidence_imported")
     milestone = next(e for e in events if e.type == "plan_approved")
@@ -301,13 +318,13 @@ def test_review_conclusion_is_stored_once_with_exact_preceding_reference(workspa
 
 @pytest.mark.parametrize("command", ["review", "assessment", "import", "record", "statement"])
 def test_structured_cli_stdin_retains_native_facts_without_input_files(workspace, command):
-    from keepsail.core.context import new_entry
+    from keepsail.store.context import new_entry
 
     w = workspace
     if command == "review":
         w.cli("plan", "redeclare", "change-a", "--plan", "plan.md",
               "--commitment", "db=Use PostgreSQL")
-        state = derive_state(change_events_path(w.root, "change-a"))["change-a"]
+        state = derive_state(changes.read(w.root, "change-a"))["change-a"]
         value = {**state.evidence_references[0], "evidence_id": "stdin-plan",
                  "subject_id": state.pending_revision["candidate_id"]}
         args = ["review", "import", "change-a", "--evidence", "-"]
@@ -341,7 +358,7 @@ def test_structured_cli_stdin_retains_native_facts_without_input_files(workspace
     assert result.exit_code == 0, (result.output, result.exception)
     assert set(w.root.glob("input*.json")) == before
     if command in {"import", "record"}:
-        ledger, _ = load_ledger(change_events_path(w.root, w.change), load_policy(w.root))
+        ledger, _ = load_ledger(changes.read(w.root, w.change), load_policy(w.root))
         assert ledger["operations"][value["operation_id"]]["request"]["_input_digest"] == (
             sha256(raw).hexdigest()
         )
@@ -349,7 +366,7 @@ def test_structured_cli_stdin_retains_native_facts_without_input_files(workspace
 
 @pytest.mark.parametrize("command", ["review", "assessment", "import", "record", "statement"])
 def test_stdin_duplicate_keys_fail_without_writing_native_events(workspace, command):
-    from keepsail.core.context import new_entry
+    from keepsail.store.context import new_entry
 
     w = workspace
     args = {
@@ -363,7 +380,7 @@ def test_stdin_duplicate_keys_fail_without_writing_native_events(workspace, comm
         w.cli("change", "context", "change-a", "--entry", entry["entry_id"])
         args[command] = ["change", "context", "change-a", "--entry", entry["entry_id"],
                          "--statement", "-"]
-    path = change_events_path(w.root, w.change)
+    path = change_log(w.root, w.change)
     before = path.read_bytes()
     result = w.runner.invoke(main, ["--workspace", str(w.root), "--json", *args[command]],
                              input=b'{"duplicate":1,"duplicate":2}')
@@ -515,12 +532,12 @@ def test_operation_replay_and_conflicts(workspace):
 
 def test_historical_knowledge_events_are_kept_ignored_and_never_written(workspace):
     from keepsail.core.clock import utc_now_iso
+    from keepsail.core.emit_validation import EmitPreconditionError
     from keepsail.core.events import Actor, Event
     from keepsail.core.ulid import new_event_id
-    from keepsail.core.writer import EmitPreconditionError, EventWriter
 
     w = workspace
-    path = change_events_path(w.root, w.change)
+    path = change_log(w.root, w.change)
     old = {"event_id": new_event_id(), "type": "knowledge_checkpointed", "change_id": "old",
            "timestamp": utc_now_iso(), "actor": {"type": "agent", "identifier": "x"},
            "framework": "plain", "payload": {"anything": "historical"}}
@@ -531,7 +548,7 @@ def test_historical_knowledge_events_are_kept_ignored_and_never_written(workspac
                   timestamp=utc_now_iso(), actor=Actor("agent", "x"), framework="plain",
                   payload={"request": {}})
     with pytest.raises(EmitPreconditionError, match="retired"):
-        EventWriter(path).emit(event)
+        changes.emit(w.root, event)
 
 
 def test_malformed_records_fail_closed(workspace):

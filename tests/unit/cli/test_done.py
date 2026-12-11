@@ -26,16 +26,14 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import change_events_path, state_path
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import (
     EXIT_EXTERNAL_TOOL,
     EXIT_NO_CONFIG,
     EXIT_OK,
     EXIT_VALIDATION,
 )
+from keepsail.store import _layout, changes
 from tests.change_logs import all_lines
 
 _PASS_YAML = """\
@@ -126,7 +124,7 @@ adapter_provided: []
 
 
 def _emit(ws: Path, slug: str, evt_type: str) -> None:
-    EventWriter(change_events_path(ws, slug)).emit(
+    changes.emit(ws,
         Event(
             event_id=new_event_id(),
             type=evt_type,
@@ -147,7 +145,7 @@ def _drive_to_in_progress(ws: Path, slug: str) -> None:
         "implementation_started",
     ):
         _emit(ws, slug, evt_type)
-    refresh_state_after_emit(ws)
+    changes.refresh(ws)
 
 
 def _init_in_progress(ws: Path, *, yaml_text: str, slug: str = "my-change") -> None:
@@ -166,7 +164,7 @@ def _event_types(ws: Path) -> list[str]:
 def _state_of(ws: Path, slug: str) -> str:
     import yaml
 
-    data = yaml.safe_load(state_path(ws).read_text())
+    data = yaml.safe_load(_layout.state_index(ws).read_text())
     return data["changes"][slug]["current_state"]
 
 
@@ -216,7 +214,7 @@ def test_done_wrong_state_exit_2(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir(parents=True, exist_ok=True)
     (tmp_path / ".harness" / "verification.yaml").write_text(_PASS_YAML)
     _emit(tmp_path, "my-change", "intent_declared")
-    refresh_state_after_emit(tmp_path)
+    changes.refresh(tmp_path)
     r = CliRunner().invoke(
         main, ["--workspace", str(tmp_path), "done", "my-change"]
     )
@@ -250,7 +248,7 @@ def test_done_too_early_plan_approved_no_orphan_vp(tmp_path: Path) -> None:
     (tmp_path / ".harness" / "verification.yaml").write_text(_PASS_YAML)
     for evt in ("intent_declared", "plan_ready", "plan_approved"):
         _emit(tmp_path, "my-change", evt)
-    refresh_state_after_emit(tmp_path)
+    changes.refresh(tmp_path)
     r = CliRunner().invoke(
         main, ["--workspace", str(tmp_path), "done", "my-change"]
     )
@@ -625,7 +623,7 @@ _BASELINE_YAML = _PASS_YAML.replace("baseline: { enabled: false }", "baseline: {
 
 def _corrupt_lifecycle(ws: Path, slug: str = "my-change") -> None:
     """Append an out-of-order event the strict writer would refuse (a tamper signal)."""
-    EventWriter(change_events_path(ws, slug)).emit(
+    changes.emit(ws,
         Event(event_id=new_event_id(), type="code_review_passed", change_id=slug,
               timestamp="2026-05-29T00:00:00Z", actor=Actor(type="human", identifier="cli"),
               framework="plain", payload={}),

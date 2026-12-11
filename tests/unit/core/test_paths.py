@@ -4,21 +4,17 @@ import pytest
 
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    change_events_path,
-    change_log_paths,
     find_harness_root,
-    gate_blocks_path,
     gates_yaml_path,
-    lock_path,
     sensors_yaml_path,
-    state_path,
-    verification_results_dir,
     verification_yaml_path,
 )
+from keepsail.store import _layout
+from keepsail.store.verification_results import new_run
 
 
 def test_gate_blocks_path_is_under_harness(tmp_path: Path):
-    assert gate_blocks_path(tmp_path) == tmp_path / ".harness" / "gate-blocks.jsonl"
+    assert _layout.gate_blocks(tmp_path) == tmp_path / ".harness" / "gate-blocks.jsonl"
 
 
 def test_find_harness_root_walks_up(tmp_path: Path):
@@ -40,12 +36,12 @@ def test_find_harness_root_raises_when_missing(tmp_path: Path):
 
 
 def test_path_helpers(tmp_path: Path):
-    assert change_events_path(tmp_path, "c1") == (
+    assert _layout.change_log(tmp_path, "c1") == (
         tmp_path / ".harness" / "changes" / "c1" / "events.jsonl"
     )
-    assert change_log_paths(tmp_path) == []  # computing a path creates nothing
-    assert state_path(tmp_path) == tmp_path / ".harness" / "state.yaml"
-    assert lock_path(tmp_path, "state") == tmp_path / ".harness" / ".state.lock"
+    assert not _layout.changes_dir(tmp_path).exists()  # computing a path creates nothing
+    assert _layout.state_index(tmp_path) == tmp_path / ".harness" / "state.yaml"
+    assert _layout.state_lock(tmp_path) == tmp_path / ".harness" / ".state.lock"
 
 
 def test_sensors_and_gates_yaml_paths(tmp_path: Path):
@@ -59,19 +55,18 @@ def test_sensors_and_gates_yaml_paths(tmp_path: Path):
     assert gates_yaml_path(tmp_path) == tmp_path / ".harness" / "gates.yaml"
 
 
-def test_verification_path_helpers(tmp_path: Path):
+def test_verification_path_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Phase 8 verification path helpers (verification.yaml + per-run archive)."""
     assert (
         verification_yaml_path(tmp_path)
         == tmp_path / ".harness" / "verification.yaml"
     )
-    # Hyphen in the `verification-results` segment; change_id then ts nest under it.
-    assert verification_results_dir(tmp_path, "my-change", "2026-05-29T00:00:00Z") == (
-        tmp_path / ".harness" / "verification-results" / "my-change" / "2026-05-29T00:00:00Z"
+    # Hyphen in the `verification-results` segment; change_id then the run stamp
+    # (the start time, ":" made "-") nest under it; computing it creates nothing.
+    monkeypatch.setattr("keepsail.store.verification_results.utc_now_iso",
+                        lambda: "2026-05-29T00:00:00Z")
+    archive = new_run(tmp_path, "my-change")
+    assert Path(archive.text) == (
+        tmp_path / ".harness" / "verification-results" / "my-change" / "2026-05-29T00-00-00Z"
     )
-
-
-def test_pending_reviews_dir(tmp_path):
-    from keepsail.core.paths import pending_reviews_dir
-    p = pending_reviews_dir(tmp_path, "2026-06-23-foo")
-    assert p == tmp_path / ".harness" / "pending-reviews" / "2026-06-23-foo"
+    assert not Path(archive.text).exists()

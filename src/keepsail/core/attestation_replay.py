@@ -21,8 +21,9 @@ from keepsail.core.approval import (
     validate_code_subject,
     validate_evidence,
 )
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.emit_validation import find_ordering_violations
-from keepsail.core.events import Event, EventSchemaError, effective_event_lines, parse_event_line
+from keepsail.core.events import Event, EventSchemaError, parse_event_line
 from keepsail.core.reducer import derive_state
 from keepsail.core.scope_match import GitScopeError, resolve_commit
 
@@ -30,18 +31,18 @@ PLACEHOLDER_IDENTITY = "cli"
 
 
 def check_recognized_attestation(
-    attestation_path: Path, slug: str, *, builtin_version: str = "keepsail-baseline/v1",
+    replay: ChangeLog, slug: str, *, builtin_version: str = "keepsail-baseline/v1",
     repository_root: Path | None = None, code_review_required: bool = True,
 ) -> list[str]:
     """Check ordering, identity, state and old mandatory milestones for a replay."""
     try:
-        states = derive_state(attestation_path)
+        states = derive_state(replay)
     except (ApprovalError, EventSchemaError) as exc:
         return [f"attestation {slug}: invalid lifecycle evidence: {exc}"]
     if set(states) != {slug}:
         return [f"attestation {slug}: filename and contained Change differ"]
     blockers = []
-    violations = find_ordering_violations(attestation_path, slug, builtin_version=builtin_version,
+    violations = find_ordering_violations(replay, slug, builtin_version=builtin_version,
                                           repository_root=repository_root)
     if violations:
         blockers.append(f"attestation {slug}: lifecycle ordering invalid "
@@ -143,11 +144,11 @@ def _new_contract_blockers(
     recognition: Recognition,
     base: str | None,
     head: str | None,
-    attestation_path: Path,
+    replay: ChangeLog,
     evidence_validator: Callable[[dict[str, Any], str], None] | None = None,
     code_review_required: bool = True,
 ) -> list[str]:
-    """Check authority and subjects for a recognized delivery (``attestation_path``: its replay)."""
+    """Check authority and subjects for a recognized delivery (``replay``: its lifecycle)."""
     blockers: list[str] = []
     try:
         approval = validate_approval(state.effective_approval, change_id=slug)
@@ -207,7 +208,7 @@ def _new_contract_blockers(
     # Required-check conclusions are verified by each caller against its trusted
     # contract (`check_conclusions.verify_check_conclusions`).
 
-    attestation_events = events_from_replay(attestation_path, slug)
+    attestation_events = events_from_replay(replay, slug)
     code_review = next(
         (event for event in reversed(attestation_events) if event.type == "code_review_passed"),
         None,
@@ -302,7 +303,7 @@ def implementation_record_blockers(state: Any, slug: str, code_subject: object) 
 
 
 def _knowledge_attestation(
-    root: Path, att_path: Path, state: Any, *, base: str | None, head: str | None = None
+    root: Path, replay: ChangeLog, state: Any, *, base: str | None, head: str | None = None
 ) -> None:
     """Knowledge part of the merge gate: two commits' records and this Change's trace.
 
@@ -333,8 +334,7 @@ def _knowledge_attestation(
     )
     trace_events = []
     retired = False
-    lines = att_path.read_bytes().decode("utf-8").splitlines(keepends=True)
-    for line in effective_event_lines(lines):
+    for line in replay.effective_lines:
         if not line.strip():
             continue
         try:
@@ -423,14 +423,10 @@ def _knowledge_attestation(
                             + "; ".join(closing["reasons"]))
 
 
-def events_from_replay(path: Path, slug: str) -> list[Event]:
-    """Read the valid event lines of one Change from an expanded lifecycle replay."""
+def events_from_replay(replay: ChangeLog, slug: str) -> list[Event]:
+    """The valid events of one Change in an expanded lifecycle replay."""
     events: list[Event] = []
-    try:
-        lines = path.read_bytes().decode("utf-8").splitlines(keepends=True)
-    except OSError:
-        return events
-    for raw in effective_event_lines(lines):
+    for raw in replay.effective_lines:
         try:
             event = parse_event_line(raw)
         except EventSchemaError:

@@ -15,10 +15,9 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import change_events_path
 from keepsail.core.reducer import derive_state
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
+from keepsail.store import changes
 
 
 def _seed_intent(root: Path, slug: str) -> None:
@@ -28,11 +27,11 @@ def _seed_intent(root: Path, slug: str) -> None:
         actor=Actor(type="human", identifier="t"), framework="plain",
         timestamp="2026-07-16T00:00:00Z", payload={"description": "d"},
     )
-    EventWriter(change_events_path(root, slug)).emit(ev, skip_validation=True)
+    changes.emit(root, ev, skip_validation=True)
 
 
 def _plan_artifacts(root: Path, slug: str) -> list[str]:
-    return derive_state(change_events_path(root, slug))[slug].plan_artifacts
+    return derive_state(changes.read(root, slug))[slug].plan_artifacts
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlink perms differ on Windows")

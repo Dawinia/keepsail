@@ -24,6 +24,7 @@ import re
 from pathlib import Path
 from typing import ClassVar
 
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.events import Event
 from keepsail.engineering.gh import edit_pr_body, view_pr
 from keepsail.engineering.pr_metadata import (
@@ -91,10 +92,13 @@ def _merge_metadata_block(body: str, block: str) -> str:
     return body.rstrip() + "\n\n" + block + "\n"
 
 
-def decorate_pr(root: Path, pr_number: int, change_id: str) -> None:
-    """Write the Change metadata block to a PR without emitting events."""
+def decorate_pr(root: Path, pr_number: int, change_id: str, *,
+                log: ChangeLog | None = None) -> None:
+    """Write the Change metadata block to a PR without emitting events.
+
+    `log` is the caller's view of the Change; the metadata derives from it."""
     body = view_pr(pr_number, fields=["body"]).get("body") or ""
-    new_block = build_metadata(change_id, root)
+    new_block = build_metadata(change_id, root, log=log)
     edit_pr_body(pr_number, _merge_metadata_block(body, new_block))
 
 
@@ -137,7 +141,8 @@ class PRDecorator(Sensor):
                 "PR-decorator: cannot resolve change_id from trigger or context"
             )
 
-        decorate_pr(context.workspace_root, pr_number, change_id)
+        # The command's view of the Change (e.g. the value `pr emit-opened` appended).
+        decorate_pr(context.workspace_root, pr_number, change_id, log=context.change_log)
 
         return SensorResult(
             status="pass",

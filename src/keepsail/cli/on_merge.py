@@ -10,8 +10,8 @@ Flow:
    parse of the merge-commit subject (`Merge pull request #N from owner/branch`)
    → unresolved → exit 1 (actionable). NOT ``read_active_change_id`` (meaningless
    in CI; OI-1 branch-inference deferral is scoped to local commands only).
-3. Emit `merged{change_id, merge_commit_sha}` via the strict EventWriter +
-   `refresh_state_after_emit(root)`. ``merged`` transitions the change directly
+3. Emit `merged{change_id, merge_commit_sha}` via the strict append +
+   `changes.refresh`. ``merged`` transitions the change directly
    to ARCHIVED (the L1 write-back step has been retired — there is no post-merge
    sensor dispatch).
 4. Output the **frozen** `data` schema per cli-surface §on-merge data:
@@ -39,21 +39,21 @@ import click
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.core.clock import utc_now_iso
+from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    change_events_path,
     find_harness_root,
 )
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.slug import SlugError, validate_slug
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EmitPreconditionError, EventWriter
 from keepsail.exit_codes import (
     EXIT_GENERIC,
     EXIT_NO_CONFIG,
     EXIT_OK,
 )
+from keepsail.store import changes
+from keepsail.store.changes import ChangeLog
 
 # Subject pattern for the GitHub merge-commit message fallback. The capture is
 # greedy-everything-up-to-trailing-whitespace (NOT split on `/`) so an `/`-
@@ -103,7 +103,7 @@ def _resolve_change_id(root: Path, commit_sha: str, change: str | None) -> str |
     return _parse_merge_commit_branch(root, commit_sha)
 
 
-def _emit_merged(writer: EventWriter, change_id: str, commit_sha: str) -> None:
+def _emit_merged(root: Path, change_id: str, commit_sha: str) -> ChangeLog:
     """Strict-emit a ``merged`` event from the ``ci`` actor.
 
     Payload key is ``merge_commit_sha`` (reducer SSOT — see
@@ -120,7 +120,7 @@ def _emit_merged(writer: EventWriter, change_id: str, commit_sha: str) -> None:
         framework="plain",
         payload={"merge_commit_sha": commit_sha},
     )
-    writer.emit(ev)
+    return changes.emit(root, ev)
 
 
 @click.command("on-merge")
@@ -191,9 +191,8 @@ def on_merge_cli(ctx: click.Context, commit: str, change: str | None) -> None:
         )
         sys.exit(EXIT_GENERIC)
 
-    writer = EventWriter(change_events_path(root, change_id))
     try:
-        _emit_merged(writer, change_id, commit)
+        after = _emit_merged(root, change_id, commit)
     except EmitPreconditionError as e:
         # State, authority and knowledge failures share this exception.
         click.echo(
@@ -208,7 +207,7 @@ def on_merge_cli(ctx: click.Context, commit: str, change: str | None) -> None:
             err=True,
         )
         sys.exit(EXIT_GENERIC)
-    refresh_state_after_emit(root, change_id)
+    changes.refresh(root, change_id, after=after)
 
     # Frozen output `data` per cli-command-surface §on-merge data.
     # `events_emitted` is the on-merge-command's own emit (`merged`).

@@ -2,7 +2,7 @@
 
 Hand-rolled, dataclass-based parser — deliberately pydantic-free to avoid an
 extra runtime dependency (PyYAML is already vendored in). Mirrors the corrupt-
-yaml + error-type conventions of `core.state_yaml`, `adapters.registry`, and
+yaml + error-type conventions of `core.strict_yaml`, `adapters.registry`, and
 `core._registry`.
 
 Schema (the canonical empty shape lives in
@@ -83,6 +83,11 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from keepsail.core.paths import verification_yaml_path
+
+# Display location for error messages (owner input, workspace-relative).
+_DEFAULT_PATH = verification_yaml_path(Path())
 
 __all__ = [
     "INTERPOLATION_ALLOWLIST",
@@ -298,7 +303,7 @@ def load_verification_config(path: Path) -> VerificationConfig:
 
 
 def parse_verification_config(
-    text: str, *, path: Path = Path(".harness/verification.yaml"), strict: bool = False,
+    text: str, *, path: Path = _DEFAULT_PATH, strict: bool = False,
 ) -> VerificationConfig:
     """Parse committed config text without creating a temporary working-tree file.
 

@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from keepsail.core.context import entry_command, session_entry
+from keepsail.store.context import entry_command, session_entry
 from tests.unit.core import test_knowledge as fixtures
 
 

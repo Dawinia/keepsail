@@ -2,7 +2,9 @@
 import json
 from pathlib import Path
 
-from keepsail.core.paths import change_events_path
+from keepsail.store import changes
+from tests.change_logs import log as change_events_path
+from tests.change_logs import value as change_log
 
 
 def test_reviewed_continuation_requires_exact_frozen_bindings(tmp_path, context_workspace):
@@ -15,8 +17,7 @@ def test_reviewed_continuation_requires_exact_frozen_bindings(tmp_path, context_
     )
     from keepsail.core.reducer import derive_state
 
-    prior = derive_state(
-        change_events_path(tmp_path, "change-a"))["change-a"].effective_approval
+    prior = derive_state(change_log(tmp_path, "change-a"))["change-a"].effective_approval
     declaration = {
         "schema_version": "obligation-continuation/v1", "current_artifact": "revision.md",
         "scope": "all-current-obligations-with-explicit-historical-replacements",
@@ -39,6 +40,7 @@ def test_reviewed_continuation_requires_exact_frozen_bindings(tmp_path, context_
             tmp_path, change_id="change-a", artifacts=[("revision.md", "plan")],
             commitments=[{"id": "db", "text": "Use PostgreSQL", "artifact_path": "revision.md"}],
             prior_approval=prior["approval_id"],
+            knowledge_inputs=changes.knowledge_inputs(tmp_path, "change-a"),
         )
         approval = approval_record(subject=subject, evidence_id="new", evidence_digest="d" * 64)
         return continued_approval_lineage(approval, [prior])
@@ -61,7 +63,7 @@ def test_reviewed_continuation_requires_exact_frozen_bindings(tmp_path, context_
 
 def test_gate_replays_once_per_action(tmp_path, context_workspace, monkeypatch):
     from keepsail.core import knowledge
-    from keepsail.core.context import context_gate_inputs
+    from keepsail.store.context import context_gate_inputs
     from tests.unit.core import test_knowledge as fixtures
 
     replay = knowledge.load_ledger
@@ -86,7 +88,7 @@ def test_authority_identity_ignores_presentation_and_head_but_tracks_real_change
 ):
     from copy import deepcopy
 
-    from keepsail.core.context import context_authority_digest, project_context
+    from keepsail.store.context import context_authority_digest, project_context
     from tests.unit.core.test_knowledge import git
 
     before = project_context(tmp_path, "change-a")
@@ -118,7 +120,7 @@ def test_cleanup_keeps_legacy_raw_and_cleanup_failure_cannot_keep_old_epoch(
 ):
     import pytest
 
-    from keepsail.core import context
+    from keepsail.store import context
 
     w = context_workspace
     entry = context.new_entry(tmp_path, "change-a", "fixture-cleanup", "startup", "keepsail")
@@ -126,12 +128,12 @@ def test_cleanup_keeps_legacy_raw_and_cleanup_failure_cannot_keep_old_epoch(
     manifest = context.read_manifest(tmp_path, entry)
     legacy = {k: v for k, v in manifest.items() if k != "observation_schema"}
     legacy_parts = (entry["entry_id"], "receipts", packet["manifest_id"], "legacy.json")
-    context.save_context_record(tmp_path, legacy_parts, {"fixture": "legacy original"})
-    before = context.context_path(tmp_path, *legacy_parts).read_bytes()
+    context._save_record(tmp_path, legacy_parts, {"fixture": "legacy original"})
+    before = context._context_path(tmp_path, *legacy_parts).read_bytes()
     context.cleanup_context_returns(tmp_path, entry, legacy)
-    assert context.context_path(tmp_path, *legacy_parts).read_bytes() == before
-    v2_parts = (*context.receipt_parts(entry, manifest), "a" * 64 + ".json")
-    context.save_context_record(tmp_path, v2_parts, {"fixture": "incomplete temporary return"})
+    assert context._context_path(tmp_path, *legacy_parts).read_bytes() == before
+    v2_parts = (*context._receipt_parts(entry, manifest), "a" * 64 + ".json")
+    context._save_record(tmp_path, v2_parts, {"fixture": "incomplete temporary return"})
 
     def failed_cleanup(*args, **kwargs):
         raise PermissionError("fixture cleanup failure")
@@ -144,19 +146,19 @@ def test_cleanup_keeps_legacy_raw_and_cleanup_failure_cannot_keep_old_epoch(
     with pytest.raises(ValueError, match="new session epoch"):
         context.read_entry(tmp_path, entry["entry_id"])
     assert not context.entry_readiness(tmp_path, "change-a", "fixture-cleanup")["ready"]
-    assert context.context_path(tmp_path, *legacy_parts).read_bytes() == before
-    assert context.context_path(tmp_path, *v2_parts).exists()
+    assert context._context_path(tmp_path, *legacy_parts).read_bytes() == before
+    assert context._context_path(tmp_path, *v2_parts).exists()
     context.retire_context_returns(tmp_path, "claude-code")
-    assert not context.context_path(tmp_path, *v2_parts).exists()
-    assert context.context_path(tmp_path, *legacy_parts).read_bytes() == before
+    assert not context._context_path(tmp_path, *v2_parts).exists()
+    assert context._context_path(tmp_path, *legacy_parts).read_bytes() == before
 
 
 def test_same_entry_keeps_exact_acquisition_after_mechanical_coverage_update(
     tmp_path, context_workspace,
 ):
-    from keepsail.core.context import entry_command, entry_readiness, read_manifest
     from keepsail.core.knowledge import load_ledger, load_policy
     from keepsail.daemon.context_hook import observe_return, start_session
+    from keepsail.store.context import entry_command, entry_readiness, read_manifest
     from tests.unit.core import test_knowledge as fixtures
 
     w = context_workspace
@@ -173,7 +175,7 @@ def test_same_entry_keeps_exact_acquisition_after_mechanical_coverage_update(
         "tool_response": {"stdout": result.stdout, "stderr": "", "interrupted": False}})
     assert entry_readiness(tmp_path, "change-a", identity["session_id"])["ready"]
     original = read_manifest(tmp_path, entry)
-    ledger, _ = load_ledger(change_events_path(tmp_path, "change-a"), load_policy(tmp_path))
+    ledger, _ = load_ledger(change_log(tmp_path, "change-a"), load_policy(tmp_path))
     acquisitions = len(ledger["observations"])
     (tmp_path / "implementation.txt").write_text("PostgreSQL\n", encoding="utf-8")
     fixtures.git(tmp_path, "add", "implementation.txt")
@@ -189,7 +191,7 @@ def test_same_entry_keeps_exact_acquisition_after_mechanical_coverage_update(
     supplied = w.deliver()
     assert entry_readiness(tmp_path, "change-a", identity["session_id"])["ready"]
     assert read_manifest(tmp_path, entry)["manifest_id"] == original["manifest_id"]
-    ledger, _ = load_ledger(change_events_path(tmp_path, "change-a"), load_policy(tmp_path))
+    ledger, _ = load_ledger(change_log(tmp_path, "change-a"), load_policy(tmp_path))
     assert len(ledger["observations"]) == acquisitions
     assert not any(o["delivery_id"] == supplied["delivery_id"] for o in ledger["observations"])
     w.recognize(fixtures.version(body="Changed constraint", previous=supplied["constraints"][0][
@@ -232,7 +234,7 @@ def test_revision_restores_referenced_frozen_approval_and_unreplaced_restriction
     (tmp_path / "revision.md").write_text("Change entry; preserve prior restrictions.\n")
     workspace.cli("plan", "redeclare", "change-a", "--plan", "revision.md",
                    "--commitment", "db=Use PostgreSQL")
-    pending = derive_state(change_events_path(tmp_path, "change-a"))["change-a"].pending_revision
+    pending = derive_state(change_log(tmp_path, "change-a"))["change-a"].pending_revision
     subject = pending["subject"]
     evidence = {"version": "review-evidence/v1", "evidence_id": "revision-review-1",
                 "kind": "plan", "subject_id": subject["subject_id"], "decision": "approve",
@@ -253,8 +255,8 @@ def test_only_complete_actual_cli_returns_make_current_entry_ready(tmp_path, con
 
     workspace = context_workspace
     version = workspace.recognize(fixtures.version(body="知识原文 " * 2500))
-    from keepsail.core.context import entry_command, entry_readiness
     from keepsail.daemon.context_hook import observe_return, start_session
+    from keepsail.store.context import entry_command, entry_readiness
 
     payload = {"hook_event_name": "SessionStart", "session_id": "session-a",
                "cwd": str(tmp_path), "source": "startup"}
@@ -302,8 +304,8 @@ def test_only_complete_actual_cli_returns_make_current_entry_ready(tmp_path, con
 
 
 def test_action_path_exposes_constraints_beyond_estimated_scope(tmp_path, context_workspace):
-    from keepsail.core.context import entry_command, entry_readiness
     from keepsail.daemon.context_hook import observe_return, start_session
+    from keepsail.store.context import entry_command, entry_readiness
     from tests.unit.core import test_knowledge as fixtures
 
     workspace = context_workspace
@@ -330,8 +332,8 @@ def test_action_path_exposes_constraints_beyond_estimated_scope(tmp_path, contex
 def test_dependent_challenge_waits_while_independent_approved_work_continues(
     tmp_path, context_workspace,
 ):
-    from keepsail.core.context import entry_command, entry_readiness
     from keepsail.daemon.context_hook import observe_return, start_session
+    from keepsail.store.context import entry_command, entry_readiness
     from tests.unit.core import test_knowledge as fixtures
 
     workspace = context_workspace
@@ -406,9 +408,9 @@ def test_supply_command_uses_this_changes_revision_when_another_change_has_knowl
 ):
     """Code review 2: the generated deliver command must pass the per-Change revision."""
 
-    from keepsail.core.context import entry_command, entry_readiness
     from keepsail.core.knowledge import change_revision, load_ledger, load_policy, read_inputs
     from keepsail.daemon.context_hook import observe_return, start_session
+    from keepsail.store.context import entry_command, entry_readiness
     from tests.unit.core import test_knowledge as fixtures
 
     w = context_workspace
@@ -433,7 +435,7 @@ def test_supply_command_uses_this_changes_revision_when_another_change_has_knowl
     assert entry_readiness(tmp_path, "change-a", identity["session_id"])["ready"]
     # Make the retained delivery no longer current (as after a basis change) while the
     # entry's acquisition stays complete: readiness must offer a supply command.
-    replay = read_inputs(tmp_path, "change-a")
+    replay = read_inputs(change_log(tmp_path, "change-a"))
     for delivery in replay.ledger["deliveries"].values():
         if delivery["change_id"] == "change-a":
             delivery["basis_digest"] = "0" * 64
@@ -441,8 +443,8 @@ def test_supply_command_uses_this_changes_revision_when_another_change_has_knowl
     assert not readiness["ready"]
     command = readiness["next_command"] or ""
     policy = load_policy(tmp_path)
-    ledger, log_revision = load_ledger(change_events_path(tmp_path, "change-a"), policy)
-    other_ledger, other_revision = load_ledger(change_events_path(tmp_path, "change-b"), policy)
+    ledger, log_revision = load_ledger(change_log(tmp_path, "change-a"), policy)
+    other_ledger, other_revision = load_ledger(change_log(tmp_path, "change-b"), policy)
     own = change_revision(ledger, "change-a")
     # Each Change has its own log, so the revision is that Change's alone (C1).
     assert own == log_revision
@@ -453,3 +455,71 @@ def test_supply_command_uses_this_changes_revision_when_another_change_has_knowl
     # The revision it names is accepted by deliver (a new operation; the content is current).
     w.cli("knowledge", "deliver", "change-a", "--operation-id", "after-supply-hint",
           "--expected-revision", own)
+
+
+def test_gate_rereads_once_when_the_log_changed_while_deciding(tmp_path, context_workspace,
+                                                               monkeypatch):
+    """As before the store: a log that changed while the decision was computed is read
+    once more; a second change refuses with the retry reason."""
+    from keepsail.store import context as context_module
+    from keepsail.store.context import context_gate_inputs
+
+    outcomes = iter([False, True])
+    monkeypatch.setattr(context_module.changes, "unchanged_since",
+                        lambda root, log: next(outcomes))
+    reads = []
+    real_read = context_module.changes.read
+    monkeypatch.setattr(context_module.changes, "read",
+                        lambda root, change: reads.append(change) or real_read(root, change))
+    state, readiness = context_gate_inputs(tmp_path, "change-a", "unbound", "src/db/file.py")
+    assert reads == ["change-a", "change-a"]
+    assert state is not None
+    assert not any("changed during action" in r for r in readiness.blocking_reasons)
+
+    monkeypatch.setattr(context_module.changes, "unchanged_since", lambda root, log: False)
+    state, readiness = context_gate_inputs(tmp_path, "change-a", "unbound", "src/db/file.py")
+    assert state is None
+    assert any("changed during action" in r for r in readiness.blocking_reasons)
+
+
+def test_unchanged_since_sees_an_append_without_reading(tmp_path, context_workspace):
+    from keepsail.core.events import Actor, Event
+    from keepsail.core.ulid import new_event_id
+
+    held = changes.read(tmp_path, "change-a")
+    assert changes.unchanged_since(tmp_path, held)
+    changes.emit(tmp_path, Event(
+        event_id=new_event_id(), type="intent_declared", change_id="change-a",
+        timestamp="2026-12-10T00:00:00Z", actor=Actor(type="human", identifier="t"),
+        framework="plain", payload={}), skip_validation=True, historical_replay=True)
+    assert not changes.unchanged_since(tmp_path, held)
+
+
+def test_statement_over_several_versions_decides_on_one_view(tmp_path, context_workspace):
+    """Code review 9: each version's record continues from the value the previous
+    one left, and a repeated (idempotent) statement also reads the log once."""
+    from keepsail.daemon.context_hook import start_session
+    from tests.one_view import assert_one_view, one_view
+    from tests.unit.core import test_knowledge as fixtures
+
+    workspace = context_workspace
+    versions = [workspace.recognize(fixtures.version(knowledge_id=kid, body=body))
+                for kid, body in (("database-choice", "持久化统一 PostgreSQL"),
+                                  ("queue-choice", "消息统一 Kafka"))]
+    entry = start_session(tmp_path, {"hook_event_name": "SessionStart", "session_id": "session-v",
+                                     "cwd": str(tmp_path), "source": "startup"},
+                          cli_executable="/tools/keepsail", change="change-a")
+    packet = workspace.cli("change", "context", "change-a", "--entry", entry["entry_id"])["data"]
+    statement = str(workspace.write({
+        "schema_version": "entry-statement/v1", "entry_id": entry["entry_id"],
+        "manifest_id": packet["manifest_id"], "actor": "fixture-executor",
+        "decision": "adopt", "reason": "Use both returned records",
+        "knowledge_versions": versions}))
+    for _ in range(2):  # the second declaration replays the recorded operations
+        with one_view("change-a") as seen:
+            declared = workspace.cli("change", "context", "change-a", "--entry",
+                                     entry["entry_id"], "--statement", statement)["data"]
+        assert declared["recorded"]
+        assert_one_view(seen)
+    trace = workspace.cli("knowledge", "show", "--change", "change-a")["data"]["trace"]
+    assert len(trace["statements"]) == 2

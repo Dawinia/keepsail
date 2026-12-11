@@ -25,20 +25,17 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import change_events_path
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from keepsail.store import changes
 from tests.change_logs import all_lines, derive_all
 
 
 def _seed(ws: Path, slug: str, *types: str) -> None:
     (ws / ".harness").mkdir(parents=True, exist_ok=True)
-    w = EventWriter(change_events_path(ws, slug))
     for t in types:
-        w.emit(
+        changes.emit(ws,
             Event(
                 event_id=new_event_id(),
                 type=t,
@@ -49,11 +46,11 @@ def _seed(ws: Path, slug: str, *types: str) -> None:
                 payload={},
             )
         )
-    refresh_state_after_emit(ws)
+    changes.refresh(ws)
 
 
 def _state(ws: Path, slug: str) -> str | None:
-    cs = derive_state(change_events_path(ws, slug)).get(slug)
+    cs = derive_state(changes.read(ws, slug)).get(slug)
     return cs.current_state if cs else None
 
 

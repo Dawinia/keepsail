@@ -9,6 +9,8 @@ from typing import Any, Literal
 import yaml
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
+from keepsail.core import paths
+
 
 class ReviewGovernanceError(ValueError):
     """The tracked review governance file is missing or malformed."""
@@ -124,7 +126,7 @@ def review_governance_path(root: Path) -> Path:
     which must fail closed rather than be treated as ungoverned.
     """
 
-    return root / ".harness" / "review-governance.yaml"
+    return paths.review_governance_path(root)
 
 
 def load_review_governance(root: Path) -> ReviewGovernance:
@@ -132,7 +134,7 @@ def load_review_governance(root: Path) -> ReviewGovernance:
 
     path = review_governance_path(root)
     if not path.is_file():
-        legacy = root / ".harness" / "policy.yaml"
+        legacy = paths.legacy_policy_path(root)
         if legacy.is_file():
             raise ReviewGovernanceError(
                 "legacy .harness/policy.yaml does not define the review execution "

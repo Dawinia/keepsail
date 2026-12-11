@@ -3,7 +3,7 @@
 Drives the full openspec + claude-code lifecycle slice using real
 subprocesses for every shipped surface: ``keepsail`` /
 ``keepsail-hook`` binaries (the gate decides in-process), real local
-``git``, real ``EventWriter`` / reducer. The only mock is ``gh``
+``git``, real ``keepsail.store.changes`` / reducer. The only mock is ``gh``
 (PATH-shim, via the ``mock_gh`` fixture in ``tests/e2e/conftest.py``).
 
 See plan §16 for the full reconcile notes covering the 10 drift items
@@ -12,7 +12,7 @@ that shaped this test (most notably: no ``review skip``/
 exit codes 1 (positional) vs 2 (claude-code shim), absolute hook path
 in ``.claude/settings.local.json``, verification.yaml PyYAML round-trip + a
 disabled ``framework_adapter`` layer, and the three lifecycle gaps
-bridged via ``EventWriter.emit(skip_validation=True)``).
+bridged via ``changes.emit(skip_validation=True)``).
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def test_full_openspec_claude_lifecycle(demo_repo: Path, mock_gh: MockGh) -> Non
     subprocess invocations. ``gh`` is the only mock (PATH-shim).
 
     Three lifecycle gaps (``plan_approved`` / ``implementation_started`` /
-    ``code_review_passed``) are bridged via ``EventWriter.emit(skip_validation=True)``
+    ``code_review_passed``) are bridged via ``changes.emit(skip_validation=True)``
     — see plan §16 reconcile #7. These will become reviewer-subagent-
     emitted in v0.2.
     """

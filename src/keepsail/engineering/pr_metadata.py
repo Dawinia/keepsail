@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.events import effective_event_lines
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.slug import SlugError, validate_slug
 from keepsail.exit_codes import (
     EXIT_EXTERNAL_TOOL as _EXIT_EXTERNAL_TOOL,
@@ -157,16 +157,13 @@ def parse_metadata_block(body: str) -> MetadataBlock:
 # ---------------------------------------------------------------------------
 
 
-def _iter_events(events_file: Path) -> Iterator[dict[str, Any]]:
-    """Yield parsed JSON objects from events.jsonl line-by-line.
+def _iter_events(log: ChangeLog) -> Iterator[dict[str, Any]]:
+    """Yield parsed JSON objects from the Change's log value line-by-line.
 
-    Tolerant: missing file or unparseable lines are silently skipped so
+    Tolerant: an absent log or unparseable lines are silently skipped so
     ``build_metadata`` can always return a valid block.
     """
-    if not events_file.exists():
-        return
-    lines = events_file.read_bytes().decode("utf-8").splitlines(keepends=True)
-    for raw in effective_event_lines(lines):
+    for raw in log.effective_lines:
         raw = raw.strip()
         if not raw:
             continue
@@ -178,10 +175,10 @@ def _iter_events(events_file: Path) -> Iterator[dict[str, Any]]:
             yield obj
 
 
-def _derive_tier(events_file: Path, change_id: str) -> str:
+def _derive_tier(log: ChangeLog, change_id: str) -> str:
     """Derive Tier from the latest plan_ready event's tier_hint, or 'unknown'."""
     tier: str | None = None
-    for ev in _iter_events(events_file):
+    for ev in _iter_events(log):
         if ev.get("change_id") != change_id:
             continue
         if ev.get("type") == "plan_ready":
@@ -191,7 +188,7 @@ def _derive_tier(events_file: Path, change_id: str) -> str:
     return tier if tier is not None else "unknown"
 
 
-def _derive_verification(events_file: Path, change_id: str) -> str:
+def _derive_verification(log: ChangeLog, change_id: str) -> str:
     """Return the Verification token from the latest verification_* event.
 
     Token set: 'passed' / 'failed' / 'skipped' / 'pending' (no event).
@@ -199,7 +196,7 @@ def _derive_verification(events_file: Path, change_id: str) -> str:
     (written by the retired ``done --skip-verify``; historical events only).
     """
     token: str | None = None
-    for ev in _iter_events(events_file):
+    for ev in _iter_events(log):
         if ev.get("change_id") != change_id:
             continue
         etype = ev.get("type")
@@ -212,7 +209,7 @@ def _derive_verification(events_file: Path, change_id: str) -> str:
 
 
 def _derive_implementation_started(
-    events_file: Path, change_id: str
+    log: ChangeLog, change_id: str
 ) -> tuple[str | None, str | None]:
     """Return (first_commit, timestamp) from the latest implementation_started event.
 
@@ -220,7 +217,7 @@ def _derive_implementation_started(
     """
     first_commit: str | None = None
     impl_ts: str | None = None
-    for ev in _iter_events(events_file):
+    for ev in _iter_events(log):
         if ev.get("change_id") != change_id:
             continue
         if ev.get("type") == "implementation_started":
@@ -230,10 +227,10 @@ def _derive_implementation_started(
     return first_commit, impl_ts
 
 
-def _derive_risk_boundary(events_file: Path, change_id: str) -> list[str]:
+def _derive_risk_boundary(log: ChangeLog, change_id: str) -> list[str]:
     """Metadata lines for the latest recorded owner acceptance, if any."""
     latest: dict[str, Any] | None = None
-    for ev in _iter_events(events_file):
+    for ev in _iter_events(log):
         if ev.get("change_id") == change_id and ev.get("type") == "policy_change_accepted":
             latest = ev
     if latest is None:
@@ -250,10 +247,11 @@ def _derive_risk_boundary(events_file: Path, change_id: str) -> list[str]:
             f"Risk boundary changes: {rendered or 'none'}"]
 
 
-def build_metadata(change_id: str, root: Path) -> str:
+def build_metadata(change_id: str, root: Path, *, log: ChangeLog | None = None) -> str:
     """Build the §2.5 metadata block string for *change_id* in the workspace at *root*.
 
-    Reads ``.harness/events.jsonl`` to derive field values.  Missing file or
+    Derives the field values from `log`, the caller's view of the Change's log
+    (read here when absent or of another Change).  An absent log or
     unreadable events are treated as no events → Tier=unknown, Verification=pending.
 
     Field order matches §2.5 example:
@@ -268,10 +266,11 @@ def build_metadata(change_id: str, root: Path) -> str:
         A string starting with ``METADATA_BEGIN`` and ending with ``METADATA_END``
         that round-trips cleanly through ``parse_metadata_block``.
     """
-    from keepsail.core.paths import change_events_path
+    from keepsail.store import changes
     from keepsail.version import __version__
 
-    ep = change_events_path(root, change_id)
+    ep = (log if log is not None and log.change_id == change_id
+          else changes.read(root, change_id))
 
     tier = _derive_tier(ep, change_id)
     verification = _derive_verification(ep, change_id)

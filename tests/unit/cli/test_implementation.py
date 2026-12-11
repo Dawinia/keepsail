@@ -15,12 +15,10 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import change_events_path
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from keepsail.store import changes
 from tests.change_logs import all_bytes, all_lines
 
 
@@ -48,9 +46,8 @@ def test_automatic_coverage_rechecks_inputs_before_native_append(context_workspa
 
 def _seed(ws: Path, slug: str, *types: str) -> None:
     (ws / ".harness").mkdir(parents=True, exist_ok=True)
-    w = EventWriter(change_events_path(ws, slug))
     for t in types:
-        w.emit(
+        changes.emit(ws,
             Event(
                 event_id=new_event_id(),
                 type=t,
@@ -61,11 +58,11 @@ def _seed(ws: Path, slug: str, *types: str) -> None:
                 payload={},
             )
         )
-    refresh_state_after_emit(ws)
+    changes.refresh(ws)
 
 
 def _state(ws: Path, slug: str) -> str | None:
-    cs = derive_state(change_events_path(ws, slug)).get(slug)
+    cs = derive_state(changes.read(ws, slug)).get(slug)
     return cs.current_state if cs else None
 
 
@@ -165,11 +162,11 @@ def test_reopen_returns_awaiting_code_review_to_editing(tmp_path: Path) -> None:
 
 def test_reopen_returns_rejected_code_to_editing(tmp_path: Path) -> None:
     _seed(tmp_path, "c", *_FROZEN, "code_review_failed")
-    before = change_events_path(tmp_path, "c").read_bytes()
+    before = changes.read(tmp_path, "c").content
     result = _reopen(tmp_path, "c", reason="freeze corrected code after rejection")
     assert result.exit_code == EXIT_OK, result.output
     assert _state(tmp_path, "c") == "IMPLEMENTATION_IN_PROGRESS"
-    assert change_events_path(tmp_path, "c").read_bytes().startswith(before)
+    assert changes.read(tmp_path, "c").content.startswith(before)
     assert _events(tmp_path)[-1]["type"] == "implementation_invalidated"
 
 

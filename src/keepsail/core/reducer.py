@@ -23,13 +23,13 @@ Invariants enforced (§3.8.5):
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 from keepsail.core.approval import (
     validate_approval,
     validate_code_subject,
     validate_plan_subject,
 )
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.events import (
     KNOWN_EVENT_TYPES,
     EventSchemaError,
@@ -46,18 +46,16 @@ log = logging.getLogger("keepsail.reducer")
 CLOCK_DRIFT_WARN_THRESHOLD_S = 60
 
 
-def derive_state(events_file: Path) -> dict[str, ChangeState]:
-    if not events_file.exists():
-        return {}
-    lines = events_file.read_bytes().decode("utf-8").splitlines(keepends=True)
-    return derive_state_from_lines(lines)
+def derive_state(log: ChangeLog) -> dict[str, ChangeState]:
+    """The state map derived from one log value (empty for a Change with no log)."""
+    return derive_state_from_lines(list(log.effective_lines), _effective=True)
 
 
 def derive_state_from_lines(lines: list[str], *, _effective: bool = False
                             ) -> dict[str, ChangeState]:
     """Full-rebuild reducer: replay events.jsonl → per-change state map.
 
-    Returns an empty dict if `events_file` does not exist (first-run case).
+    Returns an empty dict for no lines (a Change with no log yet).
 
     Tolerance rules:
     - Malformed JSON / missing required fields → log.warning + skip line

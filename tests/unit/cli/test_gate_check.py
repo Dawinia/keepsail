@@ -28,13 +28,14 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.state import ChangeState
-from keepsail.core.state_yaml import write_state_yaml
 from keepsail.exit_codes import (
     EXIT_GENERIC,
     EXIT_NO_CONFIG,
     EXIT_OK,
     EXIT_VALIDATION,
 )
+from keepsail.store import _layout
+from keepsail.store._index import write_state_yaml
 
 
 def _write_state(ws: Path, changes: dict[str, ChangeState]) -> None:
@@ -46,7 +47,7 @@ def _write_state(ws: Path, changes: dict[str, ChangeState]) -> None:
     (ws / ".harness").mkdir(parents=True, exist_ok=True)
     last_id = next(iter(changes.values())).last_event_id if changes else "ev_0"
     write_state_yaml(
-        ws / ".harness" / "state.yaml", changes, last_reduced_event_id=last_id
+        _layout.state_index(ws), changes, last_reduced_event_id=last_id
     )
 
 

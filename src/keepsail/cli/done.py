@@ -14,8 +14,8 @@ sources) and `keepsail checks import` (CI sources), in any order relative to
 rejected code review freezes the corrected candidate CODE_REVIEW_REJECTED →
 AWAITING_CODE_REVIEW (the old review does not apply to the new candidate).
 
-Every CLI-issued `writer.emit(...)` here is followed by
-`refresh_state_after_emit(root)` (B-3 wiring) so state.yaml never lags.
+Every CLI-issued append here is followed by `changes.refresh` (B-3 wiring) with
+the log value the append returned, so state.yaml never lags.
 
 Slug resolution mirrors `verify`: explicit `<slug>` wins; else `--pr <num>`
 fetches the PR body and parses the §2.5 metadata block's ``Change`` field
@@ -73,7 +73,6 @@ import yaml
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.cli.verify_render import render_failure_summary
-from keepsail.core.active_change import read_active_change_id
 from keepsail.core.approval import (
     ApprovalError,
     has_unresolved_candidate,
@@ -82,21 +81,20 @@ from keepsail.core.approval import (
     recognition_contract_active,
     resolve_contract_base,
 )
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.clock import utc_now_iso
+from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
+from keepsail.core.knowledge import read_inputs
 from keepsail.core.knowledge import validate_event as validate_knowledge_event
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    change_events_path,
     find_harness_root,
-    verification_results_dir,
     verification_yaml_path,
 )
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.scope_match import GitScopeError, working_tree_dirty
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EmitPreconditionError, EventWriter
 from keepsail.engineering import gh
 from keepsail.engineering.pr_metadata import (
     PrSlugLookupError,
@@ -117,12 +115,9 @@ from keepsail.sensors.verification_runner import (
     verify_data_block,
     write_summary_json,
 )
-
-
-def _current_state(root: Path, slug: str) -> str | None:
-    """Current derived state for `slug`, or None if the change has no events."""
-    cs = derive_state(change_events_path(root, slug)).get(slug)
-    return cs.current_state if cs else None
+from keepsail.store import changes
+from keepsail.store.state_index import read_active_change_id
+from keepsail.store.verification_results import new_run
 
 
 @click.command("done")
@@ -213,7 +208,11 @@ def done_cmd(
 
     # `done` freezes a candidate of an in-progress change, or a corrected candidate
     # after a rejected code review. Gate this BEFORE emitting anything.
-    current = _current_state(root, resolved)
+    # One view of the Change for the whole command: the state gate, the approval,
+    # the knowledge check, the baseline checks and the completion's code subject.
+    log = changes.read(root, resolved)
+    current_change = derive_state(log).get(resolved)
+    current = current_change.current_state if current_change else None
     if current not in {"IMPLEMENTATION_IN_PROGRESS", "CODE_REVIEW_REJECTED"}:
         click.echo(
             format_error(
@@ -232,7 +231,6 @@ def done_cmd(
         )
         sys.exit(EXIT_VALIDATION)
 
-    current_change = derive_state(change_events_path(root, resolved)).get(resolved)
     try:
         active_recognition = recognition_contract_active(root)
     except ApprovalError as exc:
@@ -325,14 +323,14 @@ def done_cmd(
                 change_id=resolved,
                 approval_id=str(current_change.effective_approval["approval_id"]),
                 base=resolve_contract_base(root),
+                knowledge_inputs=read_inputs(log),
             )
             missing = missing_coverage(code_subject, current_change.coverage_manifest)
             from keepsail.core.review_basis import validate_effective_plan_basis
             from keepsail.core.transition_guard import validate_delivery_obligations
 
-            validate_effective_plan_basis(root, change_events_path(root, resolved), current_change)
-            validate_delivery_obligations(root, change_events_path(root, resolved), current_change,
-                                          code_subject)
+            validate_effective_plan_basis(root, current_change)
+            validate_delivery_obligations(root, log, current_change, code_subject)
         except (ApprovalError, KeyError, ValueError) as exc:
             click.echo(
                 format_error(
@@ -366,7 +364,6 @@ def done_cmd(
             )
             sys.exit(EXIT_VALIDATION)
 
-    writer = EventWriter(change_events_path(root, resolved))
     trusted = current_change is not None and isinstance(current_change.effective_approval, dict)
     builtin_version = "keepsail-baseline/v1"
     try:
@@ -405,7 +402,7 @@ def done_cmd(
     # The knowledge validator is the same one used by the strict writer.
     try:
         validate_knowledge_event(
-            change_events_path(root, resolved),
+            log,
             Event(event_id="", type="implementation_complete", change_id=resolved,
                   timestamp="", actor=Actor(type="human", identifier="cli"),
                   framework="plain", payload={}),
@@ -422,13 +419,13 @@ def done_cmd(
         sys.exit(EXIT_VALIDATION)
 
     # keepsail's own baseline checks (in-process, cheap); project checks are not run.
-    _cs = derive_state(change_events_path(root, resolved)).get(resolved)
     ctx_ws = WorkspaceContext(workspace_root=root, git_branch=None, active_change_id=resolved,
-                              framework=_cs.framework if _cs is not None else None)
-    archive = verification_results_dir(root, resolved, utc_now_iso().replace(":", "-"))
+                              framework=(current_change.framework
+                                         if current_change is not None else None))
+    archive = new_run(root, resolved)
     tasks = (baseline_check_tasks(cfg, context=ctx_ws, archive=archive,
                                   variables=build_variables(resolved, ctx_ws),
-                                  builtin_version=builtin_version)
+                                  builtin_version=builtin_version, log=log)
              if cfg.layers.baseline else [])
     results = run_checks(tasks, mode="sequential", max_workers=1, fail_fast=False)
     details = verify_data_block(resolved, results, archive, root)
@@ -452,7 +449,7 @@ def done_cmd(
                 click.echo(rich, err=True)
         sys.exit(EXIT_VALIDATION)
 
-    if not _emit_implementation_complete(ctx, root, writer, resolved, pr):
+    if not _emit_implementation_complete(ctx, root, resolved, pr, log):
         return  # error already reported + sys.exit()'d inside
     _report_done_success(ctx, root, resolved, details if results else None)
 
@@ -460,20 +457,21 @@ def done_cmd(
 def _emit_implementation_complete(
     ctx: click.Context,
     root: Path,
-    writer: EventWriter,
     slug: str,
     pr: str | None,
+    log: ChangeLog,
 ) -> bool:
     """Emit `implementation_complete` (strict) + refresh state.
 
-    Returns True on success. On EmitPreconditionError (e.g. the change is not in
-    a state that accepts completion) reports the error and
+    `log` is the command's one view of the Change; the append validates again
+    under the Change's lock. Returns True on success. On EmitPreconditionError
+    (e.g. the change is not in a state that accepts completion) reports the error and
     `sys.exit(EXIT_VALIDATION)` — so a False return is never actually observed
     by the caller (the sys.exit raises first); the bool keeps the call sites
     readable.
     """
     payload: dict[str, object] = {"pr_url": pr} if pr else {}
-    current = derive_state(change_events_path(root, slug)).get(slug)
+    current = derive_state(log).get(slug)
     if current is not None and isinstance(current.effective_approval, dict):
         try:
             payload["code_subject"] = make_code_subject(
@@ -481,6 +479,7 @@ def _emit_implementation_complete(
                 change_id=slug,
                 approval_id=str(current.effective_approval["approval_id"]),
                 base=resolve_contract_base(root),
+                knowledge_inputs=read_inputs(log),
             )
         except (ApprovalError, KeyError, ValueError) as exc:
             click.echo(
@@ -506,7 +505,7 @@ def _emit_implementation_complete(
         if current is not None and isinstance(current.effective_approval, dict):
             from keepsail.core.transition_guard import validate_delivery_obligations
 
-            basis = validate_delivery_obligations(root, change_events_path(root, slug), current,
+            basis = validate_delivery_obligations(root, log, current,
                                                   payload.get("code_subject"))
         if basis.get("code_review_required") is False:
             if basis.get("builtin_version") != "keepsail-baseline/v2":
@@ -520,9 +519,9 @@ def _emit_implementation_complete(
                     "trusted_base": basis["trusted_base"], "policy_digest": basis["policy_digest"],
                     "reason": basis["code_review_reason"]},
             )
-            writer.emit_many([ev, no_review])
+            after = changes.append(root, [ev, no_review])
         else:
-            writer.emit(ev)
+            after = changes.emit(root, ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(subcommand="done", message=str(e)),
@@ -534,7 +533,7 @@ def _emit_implementation_complete(
                                 hint=f"If an append was interrupted, run `keepsail change "
                                      f"recover-completion {slug}`."), err=True)
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root, slug)
+    changes.refresh(root, slug, after=after)
     return True
 
 

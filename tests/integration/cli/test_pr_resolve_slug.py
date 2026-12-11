@@ -12,12 +12,12 @@ import pytest
 from click.testing import CliRunner, Result
 
 from keepsail.cli import main
-from keepsail.core.paths import change_events_path
 from keepsail.engineering.pr_metadata import (
     METADATA_BEGIN,
     METADATA_END,
     resolve_slug_from_pr_body_strict,
 )
+from keepsail.store import changes
 
 SLUG = "2026-01-01-x"
 
@@ -105,7 +105,7 @@ def test_clean_ci_checkout_can_decorate_without_a_local_change_log(
     assert pr_number == 42
     assert "## Summary" in updated
     assert resolve_slug_from_pr_body_strict(updated, pr_number=42) == SLUG
-    assert not change_events_path(root, SLUG).exists()
+    assert not changes.has_log(root, SLUG)
 
 
 @pytest.mark.parametrize("body", [

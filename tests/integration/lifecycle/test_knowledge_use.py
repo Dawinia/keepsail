@@ -12,8 +12,8 @@ import pytest
 
 from keepsail.core.approval import make_code_subject
 from keepsail.core.knowledge import KnowledgeError, prepare
-from keepsail.core.paths import change_events_path
 from keepsail.core.reducer import derive_state
+from keepsail.store import changes
 from tests.integration.lifecycle.test_knowledge_gate import (
     CONFIG,
     on_main,
@@ -27,7 +27,7 @@ TIER2_BODY = ("Records live in one place.\n\n```review\n"
 
 
 def state(w: Workspace, change: str):
-    return derive_state(change_events_path(w.root, change))[change]
+    return derive_state(changes.read(w.root, change))[change]
 
 
 def deliver(w: Workspace, change: str, scope: str | None = None, *, code: int = 0) -> dict:
@@ -128,7 +128,8 @@ def test_a_revised_scope_replaces_the_old_one(use_workspace):
                                                   "basis_digest", "evaluated", "context",
                                                   "exemptions")}}
     with pytest.raises(KnowledgeError, match="does not equal the current applicable set"):
-        prepare(w.root, "knowledge_supplied", request)
+        prepare(w.root, "knowledge_supplied", request,
+                log=changes.read(w.root, "change-b"))
 
 
 def test_export_follows_the_real_transitions(use_workspace):
@@ -149,7 +150,8 @@ def test_export_follows_the_real_transitions(use_workspace):
     git(w.root, "add", "src/db/a.py")
     git(w.root, "commit", "-qm", "implement b")
     approval = state(w, "change-b").effective_approval["approval_id"]
-    subject = make_code_subject(w.root, change_id="change-b", approval_id=approval, base="main")
+    subject = make_code_subject(w.root, change_id="change-b", approval_id=approval, base="main",
+                                knowledge_inputs=changes.knowledge_inputs(w.root, "change-b"))
     assessment = {"assessment": {"approval_id": approval, "affected_commitments": ["db"],
                                  "conclusion": "within_approval", "reasons": ["Implement"],
                                  "references": ["src/db/a.py"]},
@@ -238,7 +240,8 @@ def implement_a(w: Workspace, path: str, text: str) -> None:
     git(w.root, "add", path)
     git(w.root, "commit", "-qm", f"edit {path}")
     approval = state(w, "change-a").effective_approval["approval_id"]
-    subject = make_code_subject(w.root, change_id="change-a", approval_id=approval, base="main")
+    subject = make_code_subject(w.root, change_id="change-a", approval_id=approval, base="main",
+                                knowledge_inputs=changes.knowledge_inputs(w.root, "change-a"))
     assessment = {"assessment": {"approval_id": approval, "affected_commitments": ["db"],
                                  "conclusion": "within_approval", "reasons": ["Edit"],
                                  "references": [path]},
@@ -308,8 +311,7 @@ def test_commit_problems_read_only_commits(anchored_workspace):
     w.deliver()
     w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "still one file each")
     notes = [r for r in json.loads(json.dumps(
-        __import__("keepsail.core.knowledge", fromlist=["read_inputs"])
-        .read_inputs(w.root, "change-a")
+        changes.knowledge_inputs(w.root, "change-a")
         .ledger["reconciles"]))]
     head = git(w.root, "rev-parse", "HEAD")
     records = records_at_commit(w.root, head).records.values()
@@ -342,7 +344,6 @@ def test_removing_an_anchor_needs_a_statement(anchored_workspace):
 
 
 def test_a_new_anchor_counts_locally_once_added_as_it_will_at_the_gate(anchored_workspace):
-    from keepsail.core.knowledge import read_inputs
     from keepsail.core.knowledge_records import records_at_commit
     from keepsail.core.reconcile import commit_problems
 
@@ -356,7 +357,7 @@ def test_a_new_anchor_counts_locally_once_added_as_it_will_at_the_gate(anchored_
     out = w.cli("knowledge", "check", "--change", "change-a", code=2)
     assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
     w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "a second home")
-    notes = list(read_inputs(w.root, "change-a").ledger["reconciles"])
+    notes = list(changes.knowledge_inputs(w.root, "change-a").ledger["reconciles"])
     assert set(notes[-1]["anchors"]) == {"src/store.py", "src/extra.py"}
     git(w.root, "commit", "-qm", "add extra")
     head = git(w.root, "rev-parse", "HEAD")
@@ -366,7 +367,6 @@ def test_a_new_anchor_counts_locally_once_added_as_it_will_at_the_gate(anchored_
 
 
 def test_a_non_ascii_path_counts_locally_as_at_the_gate(anchored_workspace):
-    from keepsail.core.knowledge import read_inputs
     from keepsail.core.knowledge_records import records_at_commit
     from keepsail.core.reconcile import commit_problems
 
@@ -379,7 +379,7 @@ def test_a_non_ascii_path_counts_locally_as_at_the_gate(anchored_workspace):
     out = w.cli("knowledge", "check", "--change", "change-a", code=2)
     assert "d-store has no reconcile statement" in out["data"]["obligation_error"]
     w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "a second home")
-    notes = list(read_inputs(w.root, "change-a").ledger["reconciles"])
+    notes = list(changes.knowledge_inputs(w.root, "change-a").ledger["reconciles"])
     assert set(notes[-1]["anchors"]) == {"src/store.py", name}
     git(w.root, "commit", "-qm", "add non-ascii")
     head = git(w.root, "rev-parse", "HEAD")
@@ -408,7 +408,6 @@ def test_a_non_utf8_file_carries_no_anchor_on_either_side(anchored_workspace):
 def test_an_anchor_in_a_file_with_a_nul_byte_counts_everywhere(anchored_workspace):
     """knowledge check recognizes it, so the reconcile obligation does too, locally and
     at the gate (git grep -a, not -I)."""
-    from keepsail.core.knowledge import read_inputs
     from keepsail.core.knowledge_records import records_at_commit
     from keepsail.core.reconcile import commit_problems
 
@@ -425,7 +424,7 @@ def test_an_anchor_in_a_file_with_a_nul_byte_counts_everywhere(anchored_workspac
     missing = commit_problems(w.root, base="main", head=head, head_records=records, notes=[])
     assert [(p.record_id, p.reason) for p in missing] == [("d-store", "missing")]
     w.cli("knowledge", "reconcile", "change-a", "d-store", "--reason", "binary-ish home")
-    notes = list(read_inputs(w.root, "change-a").ledger["reconciles"])
+    notes = list(changes.knowledge_inputs(w.root, "change-a").ledger["reconciles"])
     assert "src/zero_byte.py" in notes[-1]["anchors"]
     assert commit_problems(w.root, base="main", head=head, head_records=records,
                            notes=notes) == []

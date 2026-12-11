@@ -16,8 +16,7 @@ from typing import Any
 import yaml
 
 from keepsail.core.frontmatter import split_frontmatter
-from keepsail.core.paths import change_events_path
-from keepsail.core.reducer import derive_state
+from keepsail.core.paths import review_governance_path
 from keepsail.core.review_checklist import resolve_checklist
 from keepsail.core.scope_match import (
     GitScopeError,
@@ -28,6 +27,7 @@ from keepsail.core.scope_match import (
     tracked_files_at_commit,
     working_tree_dirty,
 )
+from keepsail.core.state import ChangeState
 
 _DEFAULT_BASE = "main"
 
@@ -42,7 +42,7 @@ def load_base_branch(root: Path) -> str:
     Tolerant: absent/corrupt yaml → default. This is the single config location
     for the base branch so the implementer never re-hardcodes `main`.
     """
-    f = root / ".harness" / "review-governance.yaml"
+    f = review_governance_path(root)
     if not f.is_file():
         return _DEFAULT_BASE
     try:
@@ -100,16 +100,20 @@ def assemble_bundle(
     root: Path,
     *,
     change_id: str,
+    state: ChangeState | None,
     reviewer: str,
     base: str | None = None,
     spec_plan_resolver: SpecPlanResolver | None = None,
 ) -> dict[str, Any]:
     """Build the review bundle dict for `change_id` / `reviewer`.
 
+    `state` is the Change's derived state (None: unknown Change), supplied by the
+    caller from the Change's log value.
+
     Raises `BundleError` on a dirty in-scope tree or any git failure (fail-closed).
     """
     resolved_base = base or load_base_branch(root)
-    cs = derive_state(change_events_path(root, change_id)).get(change_id)
+    cs = state
     declared = list(cs.scope.get("files", [])) if cs is not None else []
     framework = cs.framework if cs is not None else None
 

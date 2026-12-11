@@ -19,6 +19,8 @@ from pathlib import Path
 
 import yaml
 
+from keepsail.core.paths import language_path
+
 # Today's behavior, byte-for-byte. The doc-span matcher anchors this (``^{p}$``);
 # the source tokenizer wraps it (``(?<!\w){p}(?!\w)``) — both lookarounds reproduce
 # the old ``\b...\b`` exactly, including Unicode adjacency. See doc_refs + design §3.3.
@@ -26,7 +28,7 @@ IDENTIFIER_PATTERN_DEFAULT = r"[A-Za-z_][A-Za-z0-9_]*"
 
 
 def language_file(workspace_root: Path) -> Path:
-    return workspace_root / ".harness" / "language.yaml"
+    return language_path(workspace_root)
 
 
 def load_identifier_pattern(workspace_root: Path) -> str:

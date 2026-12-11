@@ -1,21 +1,24 @@
-"""EventWriter — append-only writer for .harness/events.jsonl.
+"""The append path of one Change's log: private to `keepsail.store`.
+
+`keepsail.store.changes.append` is the only caller. Callers outside the store
+name a Change by id; this module derives every location from `_layout`.
 
 Atomicity guarantees (per lifecycle-event-model §2 + §3.9 #1):
 - A single newline-terminated JSON line per event, except the strictly validated
   completion transaction, which stores its two events in one indivisible line
 - POSIX O_APPEND ensures kernel-atomic append across processes
-- A cross-platform exclusive lock on `.harness/.events.lock` serializes the WHOLE
+- A cross-platform exclusive lock on the Change's `.events.lock` serializes the WHOLE
   validate→append critical section across writers (F4 fix). O_APPEND alone keeps
   each write() atomic, but emit first READS the stream to validate the new event
   against derived state; without a lock spanning read+append, two writers both
   validate the stale stream, both pass, and both append — landing an event that
   is illegal on replay (which the must_pass `lifecycle-ordering` baseline flags
   as tamper on an append-only log with no repair path). The flock closes that
-  TOCTOU. Mirrors `post_emit.py`'s `.state.lock` idiom; lock order is
+  TOCTOU. Mirrors `_index.py`'s `.state.lock` idiom; lock order is
   events-before-state (emit releases `.events.lock` before the caller's
-  `refresh_state_after_emit` takes `.state.lock`; never nested).
+  `changes.refresh` takes `.state.lock`; never nested).
 - threading.Lock is a PER-INSTANCE thread guard (serializes threads sharing ONE
-  EventWriter). It is NOT process-wide: two EventWriter instances in one process
+  ChangeWriter). It is NOT process-wide: two ChangeWriter instances in one process
   are serialized by the flock, not this lock (kept as cheap defense-in-depth).
 - fsync after each write requests a data flush; crash durability also depends on
   the filesystem and platform, including persistence of directory entries.
@@ -40,16 +43,15 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 
 from keepsail.core.approval import authorizing_event, load_json_record
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.completion_transaction import decode_completion, encode_completion
 from keepsail.core.emit_validation import (
     EmitPreconditionError,
     is_new_contract_event,
-    snapshot_from_prefix,
     validate_preconditions,
 )
 from keepsail.core.events import (
@@ -57,9 +59,10 @@ from keepsail.core.events import (
     EventSchemaError,
     serialize_event,
 )
-from keepsail.core.file_lock import exclusive_file_lock
+from keepsail.store import _layout
+from keepsail.store._lock import exclusive_file_lock
 
-__all__ = ["EmitPreconditionError", "EventWriter"]
+__all__ = ["ChangeWriter", "EmitPreconditionError", "read_log_bytes"]
 _BINARY = getattr(os, "O_BINARY", 0)
 
 
@@ -86,26 +89,24 @@ def _sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-# @knowledge:d-events-per-change-append-only
-class EventWriter:
-    """Append-only writer to events.jsonl.
+# @knowledge:d-events-per-change-append-only-v2
+class ChangeWriter:
+    """Append-only writer of one Change's log.
 
     Thread-safe within a process (per-instance lock) AND across writer instances
     / processes (an OS file lock on a sentinel). NOT safe on network filesystems
     (see module docstring).
     """
 
-    def __init__(self, path: Path | str) -> None:
-        self.path = Path(path)
+    def __init__(self, root: Path, change_id: str) -> None:
+        self.root = root
+        self.change_id = change_id
+        self.path = _layout.change_log(root, change_id)
         self._lock = threading.Lock()
-        # Cross-process critical-section lock sentinel. Sibling of events.jsonl,
-        # equal to `paths.lock_path(root, "events")` (`.harness/.events.lock`);
-        # derived from self.path so EventWriter stays path-only.
-        self._lock_path = self.path.parent / ".events.lock"
-        self._completion_journal = (self.path.parent / "operation-logs" /
-                                    "completion-transaction-pending.json")
-        # Ensure parent directory exists — common case: `.harness/` is brand
-        # new on first emit. mkdir(parents=True, exist_ok=True) is idempotent.
+        # Cross-process critical-section lock sentinel, next to the log.
+        self._lock_path = _layout.change_lock(root, change_id)
+        self._completion_journal = _layout.completion_journal(root, change_id)
+        # The Change's directory is created on its first append.
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def emit(
@@ -114,8 +115,8 @@ class EventWriter:
         *,
         skip_validation: bool = False,
         historical_replay: bool = False,
-    ) -> None:
-        """Append one event to events.jsonl.
+    ) -> ChangeLog:
+        """Append one event to the log; returns the log value after the append.
 
         Args:
             event: the Event to write (already constructed by caller)
@@ -141,7 +142,7 @@ class EventWriter:
                 alive" handlers working). Type-only: `""` stays legal (the
                 dispatcher stamps blank timestamps before emit).
         """
-        self.emit_many(
+        return self.emit_many(
             [event],
             skip_validation=skip_validation,
             historical_replay=historical_replay,
@@ -153,22 +154,24 @@ class EventWriter:
         *,
         skip_validation: bool = False,
         historical_replay: bool = False,
-    ) -> None:
+    ) -> ChangeLog:
         """Validate and append a small event transaction under one lock.
 
         External evidence import needs an evidence record and its lifecycle
         conclusion to become visible together. Validation runs against a
         virtual append-only stream in memory, so a failed second event
         cannot leave a misleading orphan evidence record in the real log.
+
+        Returns the log value after the append: the in-lock read plus exactly
+        the appended bytes (no second read).
         """
         if not events:
-            return
-        if self.path.parent.parent.name == "changes":
-            owner = self.path.parent.name
-            stray = [e.change_id for e in events if e.change_id != owner]
-            if stray:
-                raise EmitPreconditionError(
-                    f"event for Change {stray[0]!r} cannot be written to the log of {owner!r}")
+            return ChangeLog(self.root, self.change_id, read_log_bytes(self.path))
+        stray = [e.change_id for e in events if e.change_id != self.change_id]
+        if stray:
+            raise EmitPreconditionError(
+                f"event for Change {stray[0]!r} cannot be written to the log of "
+                f"{self.change_id!r}")
         completion = any(event.type == "code_review_not_required" for event in events)
         if completion and (skip_validation or historical_replay):
             raise EmitPreconditionError("no-review completion requires strict validation")
@@ -189,23 +192,16 @@ class EventWriter:
             with exclusive_file_lock(self._lock_path):
                 if self._completion_journal.exists():
                     raise EmitPreconditionError("completion transaction pending; recover it first")
-                prefix = self.path.read_bytes() if self.path.exists() else b""
-                if prefix and not prefix.endswith(b"\n"):
+                prefix = ChangeLog(self.root, self.change_id, read_log_bytes(self.path))
+                if prefix.content and not prefix.content.endswith(b"\n"):
                     raise EmitPreconditionError("event log has an incomplete trailing line")
-                # This write's one prefix snapshot, expanded at most once and only
-                # if needed; a local value, not module or process state.
-                expanded: list[tuple[str, ...]] = []
-
-                def prefix_lines() -> tuple[str, ...]:
-                    if not expanded:
-                        expanded.append(snapshot_from_prefix(prefix)[1])
-                    return expanded[0]
-
+                # This write's one in-lock read; its lines are expanded at most once
+                # and only if needed (the value caches them).
                 guarded = [
                     event
                     for event in events
                     if authorizing_event(event.type)
-                    or is_new_contract_event(self.path, event, lines=prefix_lines)
+                    or is_new_contract_event(prefix, event)
                 ]
                 if skip_validation and guarded and not historical_replay:
                     event = guarded[0]
@@ -215,30 +211,30 @@ class EventWriter:
                         "historical_replay"
                     )
                 if not skip_validation:
-                    self._validate_batch(prefix, events, prefix_lines)
+                    self._validate_batch(prefix, events)
                 if completion:
-                    self._prepare_completion(prefix, data)
+                    self._prepare_completion(prefix.content, data)
                     self._finish_completion(data, b"")
-                    return
+                    return prefix.appended(data)
                 fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _BINARY, 0o644)
                 try:
-                    os.write(fd, data)
+                    # Every byte is written before the value after the append is
+                    # returned: a short write continues, no progress raises.
+                    _write_all(fd, memoryview(data), "append")
                     os.fsync(fd)
                 finally:
                     os.close(fd)
+                return prefix.appended(data)
 
-    def _validate_batch(self, prefix: bytes, events: list[Event],
-                        prefix_lines: Callable[[], tuple[str, ...]] | None = None) -> None:
+    @staticmethod
+    def _validate_batch(prefix: ChangeLog, events: list[Event]) -> None:
+        log = prefix
         for index, event in enumerate(events):
-            if index == 0 and prefix_lines is not None:
-                validate_preconditions(self.path, event, snapshot=(prefix, prefix_lines()))
-            else:
-                # Batch preconditions include accepted candidates. Git subject
-                # recomputation still uses the unappended ledger knowledge basis.
-                validate_preconditions(self.path, event, snapshot=snapshot_from_prefix(prefix),
-                                       use_live_ledger_for_git=True)
+            # Batch preconditions include accepted candidates. Git subject
+            # recomputation still uses the unappended ledger knowledge basis.
+            validate_preconditions(log, event, ledger_log=None if index == 0 else prefix)
             if index + 1 < len(events):
-                prefix += (serialize_event(event) + "\n").encode("utf-8")
+                log = log.appended((serialize_event(event) + "\n").encode("utf-8"))
 
     def _prepare_completion(self, prefix: bytes, data: bytes) -> None:
         folder = self._completion_journal.parent
@@ -271,12 +267,7 @@ class EventWriter:
             raise EmitPreconditionError("pending completion suffix was modified")
         fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _BINARY, 0o644)
         try:
-            remaining = memoryview(data)[len(suffix):]
-            while remaining:
-                written = os.write(fd, remaining)
-                if written <= 0 or written > len(remaining):
-                    raise OSError("completion append made no progress")
-                remaining = remaining[written:]
+            _write_all(fd, memoryview(data)[len(suffix):], "completion append")
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -285,9 +276,14 @@ class EventWriter:
 
     def recover_completion(self, *, change: str | None = None) -> bool:
         """Resume an interrupted completion by appending only its validated missing suffix."""
+        return self.recover_completion_view(change=change) is not None
+
+    def recover_completion_view(self, *, change: str | None = None) -> ChangeLog | None:
+        """`recover_completion`, returning the log value after the recovery (None when
+        nothing was pending)."""
         with self._lock, exclusive_file_lock(self._lock_path):
             if not self._completion_journal.exists():
-                return False  # A repeated recovery after success is a no-op.
+                return None  # A repeated recovery after success is a no-op.
             try:
                 journal = load_json_record(self._completion_journal)
                 if (set(journal) != {"schema_version", "prefix_length", "prefix_sha256",
@@ -300,7 +296,7 @@ class EventWriter:
                 events = decode_completion(data)
                 if change is not None and events[0].change_id != change:
                     raise ValueError("pending completion belongs to another Change")
-                current = self.path.read_bytes() if self.path.exists() else b""
+                current = read_log_bytes(self.path)
                 size = journal["prefix_length"]
                 prefix, suffix = current[:size], current[size:]
                 if (len(prefix) != size or sha256(prefix).hexdigest() != journal["prefix_sha256"]
@@ -311,8 +307,31 @@ class EventWriter:
                 raise EmitPreconditionError(
                     f"pending completion cannot be recovered: {exc}"
                 ) from exc
-            # The first event recomputes its Git subject from the journal's
-            # original ledger view even if the live file has a torn suffix.
-            self._validate_batch(prefix, events, lambda: snapshot_from_prefix(prefix)[1])
+            # The events recompute their Git subject from the journal's original
+            # ledger view even if the live file has a torn suffix.
+            self._validate_batch(ChangeLog(self.root, self.change_id, prefix), events)
             self._finish_completion(data, suffix)
-            return True
+            return ChangeLog(self.root, self.change_id, prefix + data)
+
+
+def _write_all(fd: int, data: memoryview, what: str) -> None:
+    """Write every byte of DATA to FD, continuing after a short write."""
+    while data:
+        written = os.write(fd, data)
+        if written <= 0 or written > len(data):
+            raise OSError(f"{what} made no progress")
+        data = data[written:]
+
+
+def read_log_value(path: Path) -> bytes | None:
+    """The one place a Change log's content is read (None when it has no log yet)."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def read_log_bytes(path: Path) -> bytes:
+    """`read_log_value`, with b"" when the Change has no log yet."""
+    content = read_log_value(path)
+    return b"" if content is None else content

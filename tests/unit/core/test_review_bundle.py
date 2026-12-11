@@ -21,10 +21,8 @@ def _git(ws: Path, *a: str) -> None:
 def _change(ws: Path, declared: list[str], framework: str = "plain") -> str:
     """Seed a change in AWAITING_CODE_REVIEW with declared scope.files."""
     from keepsail.core.events import Actor, Event
-    from keepsail.core.paths import change_events_path
-    from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
-    from keepsail.core.writer import EventWriter
+    from keepsail.store import changes
 
     (ws / ".harness").mkdir(parents=True, exist_ok=True)
     seq = [
@@ -36,16 +34,25 @@ def _change(ws: Path, declared: list[str], framework: str = "plain") -> str:
         ("implementation_complete", {}),
     ]
     for t, payload in seq:
-        EventWriter(change_events_path(ws, "c")).emit(
+        changes.emit(
+            ws,
             Event(
                 event_id=new_event_id(), type=t, change_id="c",
                 timestamp="2026-06-23T00:00:00Z",
                 actor=Actor(type="human", identifier="cli"),
                 framework=framework, payload=payload,  # type: ignore[arg-type]
-            )
+            ),
         )
-    refresh_state_after_emit(ws)
+    changes.refresh(ws, "c")
     return "c"
+
+
+def _state(ws: Path, change_id: str = "c") -> object:
+    """The Change's derived state, from one read of its log (as callers supply it)."""
+    from keepsail.core.reducer import derive_state
+    from keepsail.store import changes
+
+    return derive_state(changes.read(ws, change_id)).get(change_id)
 
 
 def _repo_with_change(tmp_path: Path) -> Path:
@@ -67,7 +74,7 @@ def _repo_with_change(tmp_path: Path) -> Path:
 def test_assemble_bundle_happy(tmp_path: Path) -> None:
     ws = _repo_with_change(tmp_path)
     _change(ws, ["src/"])
-    b = assemble_bundle(ws, change_id="c", reviewer="code-reviewer", base="main")
+    b = assemble_bundle(ws, change_id="c", state=_state(ws), reviewer="code-reviewer", base="main")
     assert b["diff_in_scope"] == ["src/a.py"]
     assert b["out_of_scope"] == ["other.py"]
     assert b["checklist"] == [
@@ -82,13 +89,13 @@ def test_assemble_bundle_rejects_dirty_in_scope_tree(tmp_path: Path) -> None:
     _change(ws, ["src/"])
     (ws / "src" / "a.py").write_text("uncommitted\n")  # dirty in-scope file
     with pytest.raises(BundleError, match="commit"):
-        assemble_bundle(ws, change_id="c", reviewer="code-reviewer", base="main")
+        assemble_bundle(ws, change_id="c", state=_state(ws), reviewer="code-reviewer", base="main")
 
 
 def test_assemble_bundle_empty_scope_inert_digest(tmp_path: Path) -> None:
     ws = _repo_with_change(tmp_path)
     _change(ws, [])  # no declared scope
-    b = assemble_bundle(ws, change_id="c", reviewer="code-reviewer", base="main")
+    b = assemble_bundle(ws, change_id="c", state=_state(ws), reviewer="code-reviewer", base="main")
     assert b["diff_in_scope"] == []
     # empty-scope digest is the constant empty-diff digest (freshness inert; documented)
     assert b["bundle_digest"]
@@ -115,7 +122,7 @@ def test_assemble_bundle_uses_injected_resolver(tmp_path: Path) -> None:
         return "specs/proposal.md", "specs/tasks.md"
 
     b = assemble_bundle(
-        ws, change_id="c", reviewer="code-reviewer", base="main",
+        ws, change_id="c", state=_state(ws), reviewer="code-reviewer", base="main",
         spec_plan_resolver=fake_resolver,
     )
     assert b["spec_path"] == "specs/proposal.md"
@@ -126,7 +133,7 @@ def test_assemble_bundle_uses_injected_resolver(tmp_path: Path) -> None:
 def test_assemble_bundle_no_resolver_yields_empty_spec_plan(tmp_path: Path) -> None:
     ws = _repo_with_change(tmp_path)
     _change(ws, ["src/"])
-    b = assemble_bundle(ws, change_id="c", reviewer="code-reviewer", base="main")
+    b = assemble_bundle(ws, change_id="c", state=_state(ws), reviewer="code-reviewer", base="main")
     assert b["spec_path"] == ""
     assert b["plan_path"] == ""
 
@@ -140,7 +147,9 @@ def test_assemble_bundle_finds_declared_plain_plan_frontmatter(tmp_path: Path) -
     _git(ws, "commit", "-qm", "plan")
     _change(ws, ["src/", "docs/plan.md"])
 
-    bundle = assemble_bundle(ws, change_id="c", reviewer="code-reviewer", base="main")
+    bundle = assemble_bundle(
+        ws, change_id="c", state=_state(ws), reviewer="code-reviewer", base="main"
+    )
 
     assert bundle["plan_path"] == "docs/plan.md"
 
@@ -171,9 +180,7 @@ def test_superpowers_change_gets_a_real_inspection_target(tmp_path: Path) -> Non
     ws = _repo_with_change(tmp_path)
     plans = ws / "docs" / "plans"
     plans.mkdir(parents=True)
-    (plans / "c-implementation.md").write_text(
-        "---\nchange: c\nstage: plan\n---\n# Plan\n"
-    )
+    (plans / "c-implementation.md").write_text("---\nchange: c\nstage: plan\n---\n# Plan\n")
     _git(ws, "add", "docs/plans/c-implementation.md")
     _git(ws, "commit", "-qm", "plan on the feature branch")
     _change(ws, ["src/", "docs/"], framework="superpowers")
@@ -181,6 +188,7 @@ def test_superpowers_change_gets_a_real_inspection_target(tmp_path: Path) -> Non
     bundle = assemble_bundle(
         ws,
         change_id="c",
+        state=_state(ws),
         reviewer="plan-reviewer",
         base="main",
         spec_plan_resolver=resolve_spec_plan_paths,
@@ -207,8 +215,11 @@ def test_superpowers_change_gets_a_real_inspection_target(tmp_path: Path) -> Non
         governance=governance,
         profiles={
             "external": ReviewProducerProfile(
-                source="external", protocol="codex-cli", model="m",
-                cost_class="standard", agent_options={},
+                source="external",
+                protocol="codex-cli",
+                model="m",
+                cost_class="standard",
+                agent_options={},
             )
         },
         events=[],
@@ -232,7 +243,7 @@ def test_bundle_checklist_is_a_list_of_plain_strings(tmp_path: Path) -> None:
     ws = _repo_with_change(tmp_path)
     _change(ws, ["src/"])
     for reviewer in ("code-reviewer", "plan-reviewer"):
-        b = assemble_bundle(ws, change_id="c", reviewer=reviewer, base="main")
+        b = assemble_bundle(ws, change_id="c", state=_state(ws), reviewer=reviewer, base="main")
         assert isinstance(b["checklist"], list)
         assert b["checklist"], reviewer
         assert all(type(i) is str for i in b["checklist"]), reviewer

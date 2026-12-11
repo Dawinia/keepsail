@@ -1,7 +1,7 @@
 """Lifecycle for the OPTIONAL framework-observer host (design 2026-07-03).
 
 Post-demotion the resident process is no longer on the gate hot path (the
-PreToolUse gate decides in-process via core.state_snapshot + gates.pre_tool_use).
+PreToolUse gate decides in-process via store.state_index + gates.pre_tool_use).
 This module manages only the observer host:
 
 - spawn by ABSOLUTE path resolved from the running interpreter's scripts dir
@@ -26,23 +26,14 @@ No socket, no protocol, no client, no fail-open, no fallback audit.
 """
 from __future__ import annotations
 
-import fcntl
 import os
 import signal
 import subprocess
 import sysconfig
 import time
 from pathlib import Path
-from typing import Any
 
-# The observer is POSIX-only; mypy's Windows stdlib stubs expose the module but
-# not its POSIX locking members. Keep the runtime import and behavior unchanged
-# while making this platform boundary explicit to the type checker.
-_posix_fcntl: Any = fcntl
-
-
-def _pid_path(workspace_root: Path) -> Path:
-    return workspace_root / ".harness" / "daemon.pid"
+from keepsail.store import daemon_files
 
 
 def _observer_binary() -> str:
@@ -67,43 +58,9 @@ def _observer_binary() -> str:
 
 
 def is_running(workspace_root: Path) -> bool:
-    """True iff a live observer host holds the pidfile flock. No ping, no socket.
-
-    Opens the pidfile O_RDONLY (flock is mode-independent — it works on a
-    read-only fd — so O_RDONLY avoids the EROFS/EACCES failure modes O_RDWR would
-    add on a read-only mount/pidfile) and probes with a SHARED lock. LOCK_SH is
-    load-bearing, NOT LOCK_EX: the host holds LOCK_EX for its lifetime, so a
-    LOCK_SH probe still conflicts with a live host (→ BlockingIOError → running).
-    But two concurrent probe PROCESSES (the real case: parallel `observe
-    start`/`status`) using LOCK_EX would conflict with EACH OTHER on a stale/unheld
-    pidfile — one acquires, the other gets BlockingIOError and falsely reports
-    "running" when nobody holds the lock (→ `observe start` no-ops, host never
-    comes up). Shared-lock requests are mutually compatible across processes, so
-    concurrent probes on an unheld file all correctly report not-running. Any
-    OSError other than BlockingIOError → 'cannot determine → not running' so
-    `status`/`start` never raise on a quirk."""
-    pid_path = _pid_path(workspace_root)
-    if not pid_path.exists():
-        return False
-    try:
-        fd = os.open(str(pid_path), os.O_RDONLY)
-    except OSError:
-        return False
-    try:
-        try:
-            _posix_fcntl.flock(fd, _posix_fcntl.LOCK_SH | _posix_fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True  # held by a live host's LOCK_EX
-        except OSError:
-            return False  # can't probe → treat as not-running
-        # Acquired the shared lock → no host holds LOCK_EX; release and report dead.
-        try:
-            _posix_fcntl.flock(fd, _posix_fcntl.LOCK_UN)
-        except OSError:
-            pass
-        return False
-    finally:
-        os.close(fd)
+    """True iff a live observer host holds the pidfile flock (see
+    `store.daemon_files.is_running` for the shared-lock probe). No ping, no socket."""
+    return daemon_files.is_running(workspace_root)
 
 
 def ensure_running(workspace_root: Path, *, wait_seconds: float = 5.0) -> int:
@@ -169,7 +126,4 @@ def stop(workspace_root: Path, *, wait_seconds: float = 2.0) -> bool:
 
 
 def _read_pid(workspace_root: Path, *, default: int = 0) -> int:
-    try:
-        return int(_pid_path(workspace_root).read_text(encoding="utf-8").strip())
-    except (ValueError, OSError):  # FileNotFoundError ⊂ OSError
-        return default
+    return daemon_files.read_pid(workspace_root, default=default)

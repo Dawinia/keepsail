@@ -12,11 +12,24 @@ from pathlib import Path
 
 import pytest
 
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.events import Actor, Event, serialize_event
 from keepsail.core.reducer import derive_state, derive_state_from_lines
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
-from tests.unit.core.test_writer import _make_event
+from keepsail.store import changes
+from tests.change_logs import as_log, log
+
+
+def _make_event(change_id: str, event_type: str = "intent_declared") -> Event:
+    return Event(
+        event_id=new_event_id(),
+        type=event_type,
+        change_id=change_id,
+        timestamp="2026-05-27T10:00:00Z",
+        actor=Actor(type="adapter", identifier="test"),
+        framework="plain",
+        payload={"description": "x"},
+    )
 
 
 @pytest.mark.parametrize("kind,payload,cleared", [
@@ -36,12 +49,21 @@ def test_later_review_rejection_clears_no_review_decision(kind, payload, cleared
     assert (state["c1"].no_review_decision is None) is cleared
 
 
-def _seed(tmp: Path, types: list[str], change_id: str = "c1") -> Path:
-    f = tmp / "events.jsonl"
-    w = EventWriter(f)
+def _seed(tmp: Path, types: list[str], change_id: str = "c1") -> ChangeLog:
     for t in types:
-        w.emit(_make_event(change_id, t), skip_validation=(t in ("implementation_complete",)))
-    return f
+        changes.emit(tmp, _make_event(change_id, t),
+                     skip_validation=(t in ("implementation_complete",)))
+    return changes.read(tmp, change_id)
+
+
+def _write_events(f: Path, *events: Event) -> ChangeLog:
+    """A raw log file holding `events` in order (no store, no validation) — for
+    reducer tests whose stream the per-Change store would never hold (several
+    Changes interleaved in one log)."""
+    with f.open("a", encoding="utf-8", newline="") as fp:
+        for ev in events:
+            fp.write(serialize_event(ev) + "\n")
+    return as_log(f)
 
 
 def test_reducer_idempotent(tmp_path: Path):
@@ -56,44 +78,43 @@ def test_reducer_prefix_consistency(tmp_path: Path):
     full = derive_state(f)
     assert full["c1"].current_state == "PLAN_APPROVED"
     # rewriting with only first 2 events should produce AWAITING_PLAN_REVIEW
-    prefix = Path(str(f) + ".prefix")
-    prefix.write_text("\n".join(f.read_text().splitlines()[:2]) + "\n")
-    assert derive_state(prefix)["c1"].current_state == "AWAITING_PLAN_REVIEW"
+    prefix = tmp_path / "events.jsonl.prefix"
+    prefix.write_text("\n".join(f.content.decode("utf-8").splitlines()[:2]) + "\n")
+    assert derive_state(as_log(prefix))["c1"].current_state == "AWAITING_PLAN_REVIEW"
 
 
 def test_reducer_skips_unknown_event_types(tmp_path: Path):
-    f = tmp_path / "events.jsonl"
-    w = EventWriter(f)
-    w.emit(_make_event("c1", "intent_declared"))
+    changes.emit(tmp_path, _make_event("c1", "intent_declared"))
+    f = log(tmp_path, "c1")
     # inject an unknown event by direct append (bypassing writer)
     with open(f, "a") as fp:
         fp.write('{"event_id":"ev_x","type":"banana","change_id":"c1",'
                  '"timestamp":"2026-05-27T10:00:00Z","actor":{"type":"adapter","identifier":"x"},'
                  '"framework":"plain"}\n')
-    state = derive_state(f)
+    state = derive_state(changes.read(tmp_path, "c1"))
     assert "banana" not in state["c1"].event_counts
 
 
 def test_reducer_tolerant_to_partial_last_line(tmp_path: Path):
-    f = tmp_path / "events.jsonl"
-    w = EventWriter(f)
-    w.emit(_make_event("c1", "intent_declared"))
+    changes.emit(tmp_path, _make_event("c1", "intent_declared"))
+    f = log(tmp_path, "c1")
     with open(f, "a") as fp:
         fp.write('{"event_id":"ev_y","type":"plan_re')  # truncated line, no newline
-    state = derive_state(f)
+    state = derive_state(as_log(f, "c1", root=tmp_path))
     assert state["c1"].current_state == "INTENT_DECLARED"
 
 
 def test_reducer_isolates_changes_by_id(tmp_path: Path):
     """Multi-change_id interleaved replay: per-change state must not bleed across changes."""
-    f = tmp_path / "events.jsonl"
-    w = EventWriter(f)
-    # interleave two changes
-    w.emit(_make_event("c1", "intent_declared"))
-    w.emit(_make_event("c2", "intent_declared"))
-    w.emit(_make_event("c1", "plan_ready"))
-    w.emit(_make_event("c2", "plan_ready"))
-    w.emit(_make_event("c1", "plan_approved"))
+    # interleave two changes in one log value
+    f = _write_events(
+        tmp_path / "events.jsonl",
+        _make_event("c1", "intent_declared"),
+        _make_event("c2", "intent_declared"),
+        _make_event("c1", "plan_ready"),
+        _make_event("c2", "plan_ready"),
+        _make_event("c1", "plan_approved"),
+    )
     # c2 still in AWAITING_PLAN_REVIEW; c1 has advanced
     state = derive_state(f)
     assert state["c1"].current_state == "PLAN_APPROVED"
@@ -104,14 +125,13 @@ def test_reducer_isolates_changes_by_id(tmp_path: Path):
 
 def test_reducer_illegal_transition_preserves_state(tmp_path: Path, caplog):
     """INVALID transition: current_state preserved, last_event_* updated, log.warning emitted."""
-    f = tmp_path / "events.jsonl"
-    w = EventWriter(f)
-    w.emit(_make_event("c1", "intent_declared"))
+    changes.emit(tmp_path, _make_event("c1", "intent_declared"))
     # `merged` from INTENT_DECLARED is illegal (per transition table)
     # bypass emit-time validation to put it on disk
-    w.emit(_make_event("c1", "merged"), skip_validation=True, historical_replay=True)
+    changes.emit(tmp_path, _make_event("c1", "merged"), skip_validation=True,
+                 historical_replay=True)
     with caplog.at_level(logging.WARNING, logger="keepsail.reducer"):
-        state = derive_state(f)
+        state = derive_state(changes.read(tmp_path, "c1"))
     # state preserved at INTENT_DECLARED
     assert state["c1"].current_state == "INTENT_DECLARED"
     # last_event_* updated to the rejected event (audit trail)
@@ -122,9 +142,7 @@ def test_reducer_illegal_transition_preserves_state(tmp_path: Path, caplog):
 
 def test_reducer_clock_drift_warning_fires(tmp_path: Path, caplog):
     """Clock drift > threshold emits warning but does not reorder."""
-    f = tmp_path / "events.jsonl"
     # craft two events with timestamps out of order by 10 minutes
-    w = EventWriter(f)
     ev1 = Event(
         event_id=new_event_id(), type="intent_declared", change_id="c1",
         timestamp="2026-05-27T10:10:00Z",
@@ -137,10 +155,10 @@ def test_reducer_clock_drift_warning_fires(tmp_path: Path, caplog):
         actor=Actor(type="adapter", identifier="test"),
         framework="plain", payload={},
     )
-    w.emit(ev1)
-    w.emit(ev2)
+    changes.emit(tmp_path, ev1)
+    changes.emit(tmp_path, ev2)
     with caplog.at_level(logging.WARNING, logger="keepsail.reducer"):
-        state = derive_state(f)
+        state = derive_state(changes.read(tmp_path, "c1"))
     # append order respected — plan_ready still moves state forward
     assert state["c1"].current_state == "AWAITING_PLAN_REVIEW"
     assert any("timestamp drift" in r.message for r in caplog.records)
@@ -165,12 +183,10 @@ def test_reducer_preserves_framework_across_non_declaration_events(tmp_path: Pat
     cs.framework = ev.framework unconditionally, erasing the original framework choice
     from state.yaml even though events.jsonl preserved it.
     """
-    f = tmp_path / "events.jsonl"
-    w = EventWriter(f)
-    w.emit(_ev("c1", "intent_declared", "openspec"))
-    w.emit(_ev("c1", "plan_ready", "plain"))       # sensor-emitted default
-    w.emit(_ev("c1", "intent_abandoned", "plain"))  # CLI-emitted default
-    state = derive_state(f)
+    changes.emit(tmp_path, _ev("c1", "intent_declared", "openspec"))
+    changes.emit(tmp_path, _ev("c1", "plan_ready", "plain"))       # sensor-emitted default
+    changes.emit(tmp_path, _ev("c1", "intent_abandoned", "plain"))  # CLI-emitted default
+    state = derive_state(changes.read(tmp_path, "c1"))
     assert state["c1"].framework == "openspec"
 
 
@@ -180,11 +196,9 @@ def test_reducer_intent_redeclared_can_change_framework(tmp_path: Path):
     Distinguishes the fix from a blanket 'never update framework after first event' —
     redeclaration is the canonical channel for switching frameworks mid-change.
     """
-    f = tmp_path / "events.jsonl"
-    w = EventWriter(f)
-    w.emit(_ev("c1", "intent_declared", "openspec"))
-    w.emit(_ev("c1", "intent_redeclared", "spec-kit"))
-    state = derive_state(f)
+    changes.emit(tmp_path, _ev("c1", "intent_declared", "openspec"))
+    changes.emit(tmp_path, _ev("c1", "intent_redeclared", "spec-kit"))
+    state = derive_state(changes.read(tmp_path, "c1"))
     assert state["c1"].framework == "spec-kit"
 
 
@@ -208,7 +222,7 @@ def test_reducer_skips_int_timestamp_line(tmp_path: Path):
     f = tmp_path / "events.jsonl"
     f.write_text(_raw_line("intent_declared", "2026-05-27T10:00:00Z") + "\n"
                  + _raw_line("plan_ready", 123) + "\n")
-    state = derive_state(f)  # must not raise
+    state = derive_state(as_log(f))  # must not raise
     assert state["c1"].current_state == "INTENT_DECLARED"
     assert "plan_ready" not in state["c1"].event_counts
 
@@ -220,7 +234,7 @@ def test_reducer_survives_int_timestamp_then_valid_event(tmp_path: Path):
     f.write_text(_raw_line("intent_declared", 123) + "\n"
                  + _raw_line("intent_declared", "2026-05-27T10:00:00Z") + "\n"
                  + _raw_line("plan_ready", "2026-05-27T10:01:00Z") + "\n")
-    state = derive_state(f)  # must not raise
+    state = derive_state(as_log(f))  # must not raise
     assert state["c1"].current_state == "AWAITING_PLAN_REVIEW"
 
 
@@ -235,6 +249,6 @@ def test_reducer_tolerates_mixed_naive_aware_timestamps(tmp_path: Path):
         + _raw_line("plan_ready", "2026-07-03T10:00:00+00:00") + "\n",    # aware, earlier
         encoding="utf-8",
     )
-    state = derive_state(f)  # must not raise
+    state = derive_state(as_log(f))  # must not raise
     assert "c1" in state
     assert state["c1"].current_state == "AWAITING_PLAN_REVIEW"

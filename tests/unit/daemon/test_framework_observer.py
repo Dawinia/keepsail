@@ -59,7 +59,7 @@ class _LonePlanReadyAdapter(FrameworkAdapter):
 
     A ``plan_ready`` with no preceding ``intent_declared`` violates the emit
     precondition (transition table rejects plan_ready as a first event), so
-    ``EventWriter.emit`` raises ``EmitPreconditionError`` — exactly the malformed
+    ``keepsail.store.changes.emit`` raises ``EmitPreconditionError`` — exactly the malformed
     case the daemon must LOG + swallow rather than crash on.
     """
 
@@ -107,7 +107,7 @@ def test_observe_and_emit_writes_intent_and_refreshes_state(tmp_path: Path) -> N
     assert len(intents) == 1, events
     assert intents[0]["framework"] == "openspec"
 
-    # state.yaml was refreshed after the emit (refresh_state_after_emit ran).
+    # state.yaml was refreshed after the emit (changes.refresh ran).
     state_path = tmp_path / ".harness" / "state.yaml"
     assert state_path.exists()
     state = yaml.safe_load(state_path.read_text())

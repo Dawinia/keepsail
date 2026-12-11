@@ -36,8 +36,8 @@ def test_selected_hook_blocks_missing_context_but_legacy_hook_keeps_contract(
 
 
 def test_invalid_tool_returns_do_not_fill_empty_context_observations(tmp_path, context_workspace):
-    from keepsail.core.context import entry_command, entry_readiness
     from keepsail.daemon.context_hook import observe_return, start_session
+    from keepsail.store.context import entry_command, entry_readiness
     from tests.unit.core import test_knowledge as fixtures
 
     workspace = context_workspace

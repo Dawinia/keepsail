@@ -34,7 +34,7 @@ import subprocess
 from pathlib import Path
 
 from keepsail.core.state import ChangeState
-from keepsail.core.state_yaml import write_state_yaml
+from keepsail.store._index import write_state_yaml
 from tests.conftest import fake_claude_cli_env
 from tests.e2e.conftest import _wait_for_returncode
 

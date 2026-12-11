@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -52,18 +52,30 @@ from keepsail.cli.policy_choice import (
     confirm_required_checks,
 )
 from keepsail.core.clock import utc_now_iso
+from keepsail.core.paths import (
+    conventions_path,
+    derived_docs_path,
+    gates_yaml_path,
+    harness_dir,
+    plan_paths_path,
+    review_recognition_path,
+    sensors_yaml_path,
+    source_paths_path,
+    verification_yaml_path,
+)
 from keepsail.engineering.agents_md import AgentsMdInjectionError
 from keepsail.engineering.gitignore_injector import (
     GitignoreInjectionError,
     inject_gitignore_block,
 )
-from keepsail.engineering.operation_log import write_operation_log
 from keepsail.exit_codes import (
     EXIT_EXTERNAL_TOOL,
     EXIT_GENERIC,
     EXIT_NO_CONFIG,
     EXIT_OK,
 )
+from keepsail.store import runtime_area
+from keepsail.store.operation_log import write_operation_log
 from keepsail.version import __version__
 
 if TYPE_CHECKING:
@@ -221,6 +233,19 @@ def _skeleton_files() -> dict[str, str]:
     }
 
 
+# Where each skeleton file lives (owner input: located only through `keepsail.core.paths`).
+_SKELETON_LOCATIONS: dict[str, Callable[[Path], Path]] = {
+    "review-recognition.yaml": review_recognition_path,
+    "sensors.yaml": sensors_yaml_path,
+    "gates.yaml": gates_yaml_path,
+    "source-paths.yaml": source_paths_path,
+    "derived-docs.yaml": derived_docs_path,
+    "verification.yaml": verification_yaml_path,
+    "conventions.md": conventions_path,
+    "plan-paths.yaml": plan_paths_path,
+}
+
+
 def build_init_operations(
     *,
     ctx: click.Context,
@@ -230,25 +255,17 @@ def build_init_operations(
     """Adapt the established init helpers into prompt-free executor operations."""
 
     root = request.workspace
-    harness = root / ".harness"
+    harness = harness_dir(root)
 
     def scaffold(_plan: InitPlan) -> InitOperationResult:
-        harness.mkdir(parents=True, exist_ok=True)
-        (harness / "events.jsonl").touch()
-        for subdir in (
-            "sensor-results",
-            "verification-results",
-            "operation-logs",
-            "pending-reviews",
-        ):
-            (harness / subdir).mkdir(exist_ok=True)
+        runtime_area.init_runtime_area(root)
         return InitOperationResult("Scaffolded .harness and runtime directories.")
 
     def skeleton_config(_plan: InitPlan) -> InitOperationResult:
         try:
             skeletons = _skeleton_files()
             for name, content in skeletons.items():
-                path = harness / name
+                path = _SKELETON_LOCATIONS[name](root)
                 if name == "review-recognition.yaml" and path.exists():
                     continue
                 if path.exists() and not request.force:
@@ -446,7 +463,7 @@ def init_cmd(
     machine-parseable state).
     """
     root = Path(ctx.obj.get("workspace") or ".").resolve()
-    policy_existed = (root / ".harness" / "review-recognition.yaml").exists()
+    policy_existed = review_recognition_path(root).exists()
     quiet = bool(ctx.obj.get("quiet"))
     json_output = bool(ctx.obj.get("json"))
     capabilities = detect_runtime_terminal_capabilities(sys.stdin, sys.stdout, os.environ)
@@ -488,7 +505,7 @@ def init_cmd(
     ui.open_session()
     ctx.call_on_close(ui.close_session)
     preflight = inspect_workspace(request)
-    harness = root / ".harness"
+    harness = harness_dir(root)
     if preflight.harness_state is not HarnessState.ABSENT and not force:
         if capabilities.mode is InteractionMode.GUIDED:
             ui.render_already_initialized(harness)
@@ -739,7 +756,7 @@ def _setup_github(
     try:
         enable_repo_merge_settings()
     except _gh_error_type() as e:
-        _log_setup_github_failure(harness, e)
+        _log_setup_github_failure(root, e)
         if compact_output:
             return (
                 "GitHub repository settings need manual confirmation. "
@@ -805,13 +822,13 @@ def _write_workflow_file(
     return apply_github_file(plan)
 
 
-def _log_setup_github_failure(harness: Path, error: GhError) -> None:
+def _log_setup_github_failure(root: Path, error: GhError) -> None:
     """Write a plain-text operation-log for a failed repo-settings attempt (AC-7).
 
     Body is a human-read audit trail (NOT JSON): the attempted commands +
     captured detail + a one-line outcome. The on-disk mechanism (path
     composition, ``:``-sanitization, OSError swallow) is shared via
-    ``engineering.operation_log.write_operation_log``.
+    ``store.operation_log.write_operation_log``.
     """
     body = (
         "operation: setup-github (enable repo merge settings)\n"
@@ -822,4 +839,4 @@ def _log_setup_github_failure(harness: Path, error: GhError) -> None:
         "outcome: FAILED — repo merge settings not auto-enabled (non-fatal; "
         "configure manually in Settings -> General -> Pull Requests).\n"
     )
-    write_operation_log(harness, "setup-github", body)
+    write_operation_log(root, "setup-github", body)

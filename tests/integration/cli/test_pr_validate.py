@@ -43,9 +43,8 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import change_events_path
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
+from keepsail.store import changes
 
 # A change_id used across the seeding helpers / mocked metadata bodies.
 CHANGE_ID = "2026-05-30-add-foo"
@@ -82,9 +81,8 @@ def _seed(root: Path, change_id: str, types: list[str], *, skip: bool = False) -
     `skip=True` bypasses emit-time validation so an illegal sequence can land
     on disk (used to exercise the lifecycle-violation blocker).
     """
-    w = EventWriter(change_events_path(root, change_id))
     for t in types:
-        w.emit(_evt(change_id, t), skip_validation=skip, historical_replay=skip)
+        changes.emit(root, _evt(change_id, t), skip_validation=skip, historical_replay=skip)
 
 
 # The happy-path event sequence that reaches READY_TO_MERGE (transitions.py):

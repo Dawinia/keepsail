@@ -68,8 +68,8 @@ def test_root_lazy_init_rejects_posix_and_unrelated_eager_imports(tmp_path: Path
         sys.modules.pop("fcntl", None)
         forbidden = {
             "fcntl",
-            "keepsail.core.writer",
-            "keepsail.core.post_emit",
+            "keepsail.store._writer",
+            "keepsail.store._index",
             "keepsail.daemon.server",
             "keepsail.daemon.supervisor",
             "keepsail.cli.adapter",

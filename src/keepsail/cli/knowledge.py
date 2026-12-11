@@ -25,7 +25,7 @@ from keepsail.core.knowledge import (
     PROTOCOL,
     SUPPLY_EVENT,
     KnowledgeError,
-    _inputs_from_content,
+    _inputs_from_log,
     change_revision,
     check,
     close_out_inputs,
@@ -41,12 +41,12 @@ from keepsail.core.knowledge import (
     report,
     trace_facts,
 )
-from keepsail.core.paths import HarnessNotInitialized, change_events_path, find_harness_root
-from keepsail.core.post_emit import refresh_state_after_emit
+from keepsail.core.paths import HarnessNotInitialized, find_harness_root
 from keepsail.core.source_scope import load_source_scope
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from keepsail.store import changes
+from keepsail.store.changes import ChangeLog
 
 
 @click.group("knowledge")
@@ -115,8 +115,22 @@ def _run(ctx: click.Context, command: str, action: Any) -> None:
     _output(ctx, command, data)
 
 
-def _submit(root: Path, event_type: str, request: dict[str, Any]) -> dict[str, Any]:
-    payload, replay = prepare(root, event_type, request)
+def _submit(root: Path, event_type: str, request: dict[str, Any], *,
+            log: ChangeLog | None = None) -> dict[str, Any]:
+    return _submit_logged(root, event_type, request, log=log)[0]
+
+
+def _submit_logged(root: Path, event_type: str, request: dict[str, Any], *,
+                   log: ChangeLog | None = None) -> tuple[dict[str, Any], ChangeLog]:
+    """`_submit`, plus the governing Change's log value after the operation.
+
+    `log` is the caller's view of the Change (its command's one read); without it
+    the Change is read here. The append validates again under the Change's lock.
+    """
+    change = str(request.get("change_id"))  # prepare diagnoses a malformed request
+    if log is None or log.change_id != change:
+        log = changes.read(root, change)
+    payload, replay = prepare(root, event_type, request, log=log)
     if not replay:
         event = Event(
             event_id=new_event_id(),
@@ -128,25 +142,22 @@ def _submit(root: Path, event_type: str, request: dict[str, Any]) -> dict[str, A
             payload=payload,
         )
         try:
-            EventWriter(change_events_path(root, event.change_id)).emit(event)
+            log = changes.emit(root, event)
         except EmitPreconditionError as exc:
             # The writer rechecks under the lock. Classify a concurrent CAS loss
             # without treating its validation failure as success.
-            ledger, _ = load_ledger(change_events_path(root, request["change_id"]),
-                                    load_policy(root))
+            ledger, _ = load_ledger(changes.read(root, request["change_id"]), load_policy(root))
             if change_revision(ledger, request["change_id"]) != request["expected_revision"]:
                 raise KnowledgeError(
                     "knowledge revision conflict", code="knowledge_conflict", exit_code=5
                 ) from exc
             raise
-        refresh_state_after_emit(root, event.change_id)
+        changes.refresh(root, event.change_id, after=log)
     return {
         **payload["result"],
         "idempotent_replay": replay,
-        "revision": change_revision(load_ledger(change_events_path(root, request["change_id"]),
-                                                load_policy(root))[0],
-                                    request["change_id"]),
-    }
+        "revision": change_revision(load_ledger(log, load_policy(root))[0], request["change_id"]),
+    }, log
 
 
 @knowledge_group.command("import")
@@ -206,10 +217,20 @@ def deliver_knowledge(root: Path, change: str, operation_id: str,
                       expected_revision: str, *,
                       scope: list[str] | None = None) -> dict[str, Any]:
     """Shared supply operation; preserves CAS and replay semantics."""
+    return deliver_knowledge_logged(root, change, operation_id, expected_revision,
+                                    scope=scope)[0]
+
+
+def deliver_knowledge_logged(root: Path, change: str, operation_id: str,
+                             expected_revision: str, *, scope: list[str] | None = None,
+                             log: ChangeLog | None = None,
+                             ) -> tuple[dict[str, Any], ChangeLog]:
+    """`deliver_knowledge` decided on `log` (the caller's view of the Change, read
+    here when absent), plus the Change's log value after the operation."""
     policy = load_policy(root)
-    path = change_events_path(root, change)
-    content = path.read_bytes() if path.exists() else b""
-    ledger, revision = load_ledger(path, policy, _content=content)
+    if log is None or log.change_id != change:
+        log = changes.read(root, change)
+    ledger, revision = load_ledger(log, policy)
     prior = ledger["operations"].get(operation_id)
     request: dict[str, Any]
     if prior:
@@ -222,7 +243,7 @@ def deliver_knowledge(root: Path, change: str, operation_id: str,
         ):
             raise KnowledgeError("operation ID reused for a different delivery", exit_code=5)
     else:
-        inputs = _inputs_from_content(policy, None, ledger, revision, content)
+        inputs = _inputs_from_log(policy, None, ledger, revision, log)
         view = report(root, change, inputs=inputs, scope=scope)
         if view["coverage"] == "not_recorded":
             raise KnowledgeError("no owner-activated knowledge policy", exit_code=3)
@@ -239,12 +260,12 @@ def deliver_knowledge(root: Path, change: str, operation_id: str,
         }
         if scope is not None:
             request["scope"] = scope
-    result = _submit(root, SUPPLY_EVENT, request)
-    current = report(root, change, scope=scope)
+    result, after = _submit_logged(root, SUPPLY_EVENT, request, log=log)
+    current = report(root, change, scope=scope, inputs=read_inputs(after))
     result["stale"] = not delivery_is_current(result, current)
     result["missing_observations"] = ["recipient-acquisition", "understanding", "compliance"]
     result["limits"] = ["explicit-rules-only", "single-repository"]
-    return result
+    return result, after
 
 
 @knowledge_group.command("show")
@@ -258,8 +279,8 @@ def show(ctx: click.Context, record_id: str | None, change: str | None) -> None:
 
     def action(root: Path) -> dict[str, Any]:
         policy, candidate = policy_configuration(root)
-        ledger, _ = (load_ledger(change_events_path(root, change), policy) if change
-                     else load_ledger(Path(), policy, _content=b""))
+        log = changes.read(root, change) if change else ChangeLog(root, "")
+        ledger, _ = load_ledger(log, policy)
         found = records_in_workspace(root)
         if record_id is not None and record_id not in found.records:
             raise KnowledgeError(f"unknown knowledge record {record_id!r}")
@@ -281,7 +302,7 @@ def show(ctx: click.Context, record_id: str | None, change: str | None) -> None:
             data["policy_candidate"] = {"status": "candidate",
                                         "policy_digest": candidate["policy_digest"]}
         if change is not None:
-            data["trace"] = report(root, change)
+            data["trace"] = report(root, change, inputs=read_inputs(log))
         return data
 
     _run(ctx, "knowledge show", action)
@@ -298,7 +319,8 @@ def export(ctx: click.Context, change: str, kind: str) -> None:
     The output goes verbatim into the reviewer's packet. Valid only while that exact
     subject awaits its conclusion and the latest delivery is current.
     """
-    _run(ctx, "knowledge export", lambda root: export_for_review(root, change, kind))
+    _run(ctx, "knowledge export", lambda root: export_for_review(
+        root, change, kind, inputs=changes.knowledge_inputs(root, change)))
 
 
 @knowledge_group.command("reconcile")
@@ -325,7 +347,8 @@ def reconcile(ctx: click.Context, change: str, record_id: str, reason: str,
             note = reconcile_note(root, record_id, reason)
         except ValueError as exc:
             raise KnowledgeError(str(exc)) from exc
-        ledger, _ = load_ledger(change_events_path(root, change), load_policy(root))
+        log = changes.read(root, change)
+        ledger, _ = load_ledger(log, load_policy(root))
         request = {
             "schema_version": PROTOCOL,
             "operation_id": operation_id or f"reconcile-{record_id}-{new_event_id()}",
@@ -333,23 +356,27 @@ def reconcile(ctx: click.Context, change: str, record_id: str, reason: str,
             "change_id": change,
             "record": note,
         }
-        return _submit(root, NOTE_EVENT, request)
+        return _submit(root, NOTE_EVENT, request, log=log)
 
     _run(ctx, "knowledge reconcile", action)
 
 
 def _note(root: Path, change: str, record: dict[str, Any], *, prefix: str,
-          operation_id: str | None = None, expected_revision: str | None = None
-          ) -> dict[str, Any]:
-    """Append one note to CHANGE's knowledge trace (revision read now unless given)."""
-    ledger, _ = load_ledger(change_events_path(root, change), load_policy(root))
+          operation_id: str | None = None, expected_revision: str | None = None,
+          log: ChangeLog | None = None) -> dict[str, Any]:
+    """Append one note to CHANGE's knowledge trace (revision read now unless given).
+
+    `log` is the command's view of the Change, when it already read one."""
+    if log is None:
+        log = changes.read(root, change)
+    ledger, _ = load_ledger(log, load_policy(root))
     return _submit(root, NOTE_EVENT, {
         "schema_version": PROTOCOL,
         "operation_id": operation_id or f"{prefix}-{new_event_id()}",
         "expected_revision": expected_revision or change_revision(ledger, change),
         "change_id": change,
         "record": record,
-    })
+    }, log=log)
 
 
 CAPTURE_PROMPT = (
@@ -430,7 +457,8 @@ def close_out(ctx: click.Context, change: str, none_reason: str | None,
         if load_policy(root) is None:
             raise KnowledgeError("no enabled knowledge policy at the trusted base: no close-out "
                                  "obligation", exit_code=3)
-        replay = read_inputs(root, change)
+        log = changes.read(root, change)  # the command's one view of the Change
+        replay = read_inputs(log)
         view = report(root, change, inputs=replay)
         status = close_out_status(replay.ledger, change, view,
                                   **close_out_inputs(root, change))
@@ -461,7 +489,8 @@ def close_out(ctx: click.Context, change: str, none_reason: str | None,
         result = _note(root, change, {
             "kind": "close-out", "candidates": candidates, "facts": sorted(by_id),
             "signals": signals, "none_reason": None if candidates else none_reason,
-        }, prefix="close-out", operation_id=operation_id, expected_revision=expected_revision)
+        }, prefix="close-out", operation_id=operation_id, expected_revision=expected_revision,
+            log=log)
         from keepsail.core.knowledge import _supplied_version
 
         rejects = [{"knowledge_id": (_supplied_version(replay.ledger, s["version_digest"],
@@ -519,7 +548,6 @@ def new_record(ctx: click.Context, record_id: str, text: str, authority: str, is
     With a Change and an enabled knowledge policy the candidate is noted in that
     Change's trace first; it leaves only through `knowledge recognize`.
     """
-    from keepsail.core.active_change import read_active_change_id
     from keepsail.core.decisions import (
         Decision,
         compute_body_hash,
@@ -529,6 +557,7 @@ def new_record(ctx: click.Context, record_id: str, text: str, authority: str, is
         validate_revisit,
         write_decision,
     )
+    from keepsail.store.state_index import read_active_change_id
 
     def action(root: Path) -> dict[str, Any]:
         if not is_valid_id(record_id):
@@ -741,24 +770,27 @@ def recognize(ctx: click.Context, record_ids: tuple[str, ...], decision: str, is
                                         **({"when": revisit_when} if revisit_when else {})})
             for record in changed:
                 record.revisit = revisit
-        closing = _closing_signals(root, change_id, {r.id for r in changed})
+        closing, view = _closing_signals(root, change_id, {r.id for r in changed})
         for record in changed:
             write_decision(record)
-        closed = _close_signals(root, change_id, closing)
+        closed = _close_signals(root, change_id, closing, log=view)
         return {"recognized": summary, "human_authorization_required": needed,
                 "by": issuer, "process": process_id, **closed}
 
     _run(ctx, "knowledge recognize", action)
 
 
-def _closing_signals(root: Path, change: str, decided: set[str]) -> dict[str, Any]:
+def _closing_signals(root: Path, change: str, decided: set[str],
+                     ) -> tuple[dict[str, Any], ChangeLog]:
     """The signal files and trace facts a recognition of DECIDED closes (computed first,
-    so an unknown Change refuses before any record is written)."""
+    so an unknown Change refuses before any record is written), and the view of the
+    Change they were computed on (the close-signals note is appended against it)."""
     from keepsail.core.knowledge_signals import signals_in_workspace
 
     paths = sorted(p for p, s in signals_in_workspace(root).signals.items()
                    if s.record in decided)
-    replay = read_inputs(root, change)
+    log = changes.read(root, change)
+    replay = read_inputs(log)
     facts: list[str] = []
     if change in replay.states:
         view = report(root, change, inputs=replay)
@@ -768,17 +800,18 @@ def _closing_signals(root: Path, change: str, decided: set[str]) -> dict[str, An
         raise KnowledgeError(f"Change {change} is not in this checkout's log, so the closing of "
                              f"{len(paths)} signal(s) cannot be recorded; recognize from the "
                              "checkout that runs that Change")
-    return {"decided": sorted(decided), "paths": paths, "facts": facts}
+    return {"decided": sorted(decided), "paths": paths, "facts": facts}, log
 
 
-def _close_signals(root: Path, change: str, closing: dict[str, Any]) -> dict[str, Any]:
+def _close_signals(root: Path, change: str, closing: dict[str, Any], *,
+                   log: ChangeLog | None = None) -> dict[str, Any]:
     from keepsail.core.knowledge_signals import delete_signals
 
     if not (closing["paths"] or closing["facts"]):
         return {"closed_signals": [], "closed_facts": []}
     note = _note(root, change, {"kind": "close-signals", "record_ids": closing["decided"],
                                 "facts": closing["facts"], "signals": closing["paths"]},
-                 prefix="close-signals")
+                 prefix="close-signals", log=log)
     return {"closed_signals": delete_signals(root, closing["paths"]),
             "closed_facts": closing["facts"], "close_signals_note": note["record_id"]}
 
@@ -828,7 +861,8 @@ def check_records(ctx: click.Context, change: str | None, paths: tuple[str, ...]
     obligation_error: str | None = None
     if change is not None:
         try:
-            obligations = check(root, change, paths=list(paths) or None)
+            obligations = check(root, change, paths=list(paths) or None,
+                                inputs=changes.knowledge_inputs(root, change))
         except (KnowledgeError, ApprovalError, ValueError) as exc:
             obligation_error = str(exc)
             obligations = getattr(exc, "data", None) or {}

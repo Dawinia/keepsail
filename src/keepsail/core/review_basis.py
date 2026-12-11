@@ -24,7 +24,7 @@ APPROVAL_PROCESS_RETIRED = (
 )
 
 
-def validate_effective_plan_basis(root: Path, events_file: Path, state: Any) -> dict[str, str]:
+def validate_effective_plan_basis(root: Path, state: Any) -> dict[str, str]:
     """Re-evaluate the active plan approval when the trusted target may have moved."""
     if state is None:
         raise ApprovalError("an effective plan approval is required")
@@ -36,19 +36,18 @@ def validate_effective_plan_basis(root: Path, events_file: Path, state: Any) -> 
             or evidence.get("subject_id") != approval["subject_id"]
             or evidence_digest(evidence) != approval["evidence_digest"]):
         raise ApprovalError("effective plan approval lacks its exact review evidence")
-    return resolve_local_review_basis(root, events_file, state, evidence)
+    return resolve_local_review_basis(root, state, evidence)
 
 
 def resolve_local_review_basis(
-    root: Path, events_file: Path, state: Any, evidence: dict[str, Any], *,
+    root: Path, state: Any, evidence: dict[str, Any], *,
     expected_base: str | None = None,
 ) -> dict[str, str]:
     """Verify an exact review conclusion; never trust a candidate policy file.
 
-    ``events_file`` is kept for callers; review recognition no longer reads the
-    ledger (there is no recovery or continued-plan basis).
+    Review recognition does not read the Change's log (there is no recovery or
+    continued-plan basis).
     """
-    del events_file
     if state is None:
         raise ApprovalError("review evidence requires an existing Change")
     evidence = validate_evidence(evidence, change_id=state.change_id)

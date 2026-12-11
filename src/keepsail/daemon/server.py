@@ -1,7 +1,7 @@
 """Framework-observer host process — `keepsail-daemon` entry-point.
 
 Demoted from a UDS gate server to a pure observation host (design 2026-07-03):
-the PreToolUse gate now decides in-process (core.state_snapshot +
+the PreToolUse gate now decides in-process (store.state_index +
 gates.pre_tool_use). This process's ONLY job is to host watchdog Observers that
 watch framework artifacts and emit lifecycle events (daemon.framework_observer,
 #67 flock on the write path). Liveness is the pidfile flock that `daemonize()`
@@ -12,7 +12,6 @@ they meet only through events.jsonl / state.yaml.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import logging
 import os
@@ -24,16 +23,17 @@ from pathlib import Path
 from typing import Any
 
 from keepsail.daemon.framework_observer import build_manager_failsafe
+from keepsail.store import daemon_files
 
 __all__ = ["daemonize", "main", "run_observer_host"]
 
 _log = logging.getLogger(__name__)
 
 
-# The observer host is POSIX-only. Keep its fork/flock behavior unchanged while
-# making platform-specific stdlib members opaque to mypy on native Windows.
+# The observer host is POSIX-only. Keep its fork behavior unchanged while making
+# platform-specific stdlib members opaque to mypy on native Windows (the pid-file
+# lock is `keepsail.store.daemon_files`'s).
 _posix_os: Any = os
-_posix_fcntl: Any = fcntl
 
 
 # -- JSON-lines logging (unchanged) ---------------------------------------
@@ -69,9 +69,9 @@ class _JsonLineFormatter(logging.Formatter):
         return json.dumps(payload, ensure_ascii=False)
 
 
-def _configure_logging(log_path: Path) -> None:
+def _configure_logging(workspace_root: Path) -> None:
     """Wire the `keepsail.daemon` logger to a JSON-lines file handler."""
-    handler = logging.FileHandler(log_path, mode="a", encoding="utf-8")
+    handler = daemon_files.log_handler(workspace_root)
     handler.setFormatter(_JsonLineFormatter())
     root = logging.getLogger("keepsail.daemon")
     root.setLevel(logging.INFO)
@@ -121,7 +121,7 @@ def run_observer_host(workspace_root: Path, stop: threading.Event) -> None:
 
 # -- POSIX double-fork daemonize (unchanged: the flock-liveness core) ------
 
-def daemonize(pid_path: Path, log_path: Path) -> None:
+def daemonize(workspace_root: Path) -> None:
     """Self-daemonize via POSIX double-fork; hold an exclusive pidfile flock for
     the process lifetime (single-instance + the liveness signal supervisor
     probes). Unchanged from the pre-demotion server — see git history for the
@@ -141,22 +141,16 @@ def daemonize(pid_path: Path, log_path: Path) -> None:
     sys.stdout.flush()
     sys.stderr.flush()
     devnull = os.open(os.devnull, os.O_RDWR)
-    logfd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    logfd = daemon_files.open_log_descriptor(workspace_root)
     os.dup2(devnull, 0)
     os.dup2(logfd, 1)
     os.dup2(logfd, 2)
     os.close(devnull)
     os.close(logfd)
-    pid_fd = os.open(str(pid_path), os.O_WRONLY | os.O_CREAT, 0o600)
-    try:
-        _posix_fcntl.flock(
-            pid_fd, _posix_fcntl.LOCK_EX | _posix_fcntl.LOCK_NB
-        )
-    except BlockingIOError:
+    if not daemon_files.hold_pid_lock(workspace_root):
         sys.exit(1)  # another host won the race — single-instance
-    os.ftruncate(pid_fd, 0)
-    os.write(pid_fd, f"{os.getpid()}\n".encode())
-    # KEEP pid_fd open for life of process: the flock auto-releases on death.
+    # The pid-file descriptor stays open for the life of the process: the flock
+    # auto-releases on death.
 
 
 def main() -> int:
@@ -169,20 +163,16 @@ def main() -> int:
     args = parser.parse_args()
 
     workspace = args.workspace.resolve()
-    harness_dir = workspace / ".harness"
-    if not harness_dir.exists():
+    if not daemon_files.can_host(workspace):
         print(
             f"keepsail-daemon: no .harness/ directory at {workspace}",
             file=sys.stderr,
         )
         return 3
 
-    pid_path = harness_dir / "daemon.pid"
-    log_path = harness_dir / "daemon.log"
+    daemonize(workspace)  # does not return in parent/first-child
 
-    daemonize(pid_path, log_path)  # does not return in parent/first-child
-
-    _configure_logging(log_path)
+    _configure_logging(workspace)
     log = logging.getLogger("keepsail.daemon")
     log.info(
         "keepsail observer host starting",

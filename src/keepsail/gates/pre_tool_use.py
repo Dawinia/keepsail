@@ -15,7 +15,7 @@ from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, ClassVar
 
 if TYPE_CHECKING:
-    from keepsail.core.context import EntryReadiness
+    from keepsail.store.context import EntryReadiness
 from keepsail.core.events import Event
 from keepsail.core.plan_paths import SLUG_PLACEHOLDER
 from keepsail.core.state import ChangeState

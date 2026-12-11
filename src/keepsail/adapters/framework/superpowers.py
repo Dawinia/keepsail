@@ -19,11 +19,9 @@ from keepsail.core.events import (
     Event,
     EventSchemaError,
     Framework,
-    effective_event_lines,
     parse_event_line,
 )
 from keepsail.core.frontmatter import split_frontmatter
-from keepsail.core.paths import change_events_path
 from keepsail.core.ulid import new_event_id
 
 _ACTOR = Actor(type="adapter", identifier="superpowers-adapter")
@@ -97,13 +95,15 @@ class _SeenInChangeLogs:
         change_id, event_type = item
         if change_id not in self._types:
             types: set[str] = set()
+            # Function-local: resolving the CLI's adapter registry must not load the writer.
+            from keepsail.store import changes
+
             try:
-                path = change_events_path(self._workspace, str(change_id))
+                log = changes.read(self._workspace, str(change_id))
             except ValueError:
-                path = None
-            if path is not None and path.exists():
-                for line in effective_event_lines(
-                        path.read_bytes().decode("utf-8").splitlines(keepends=True)):
+                log = None
+            if log is not None:
+                for line in log.effective_lines:
                     if not line.strip():
                         continue
                     try:
@@ -214,7 +214,7 @@ class SuperpowersAdapter(FrameworkAdapter):
     def observe(self, workspace: Path) -> Iterator[Event]:
         """One-shot scan: yield unseen lifecycle events for `workspace`.
 
-        Read-only — only YIELDS events; the EventWriter.emit + state refresh
+        Read-only — only YIELDS events; the append + state refresh
         happens at callers (mirrors OpenSpecAdapter / PlainAdapter).
         """
         yield from scan_artifacts(workspace, _seen_from_events(workspace))

@@ -3,17 +3,30 @@ from pathlib import Path
 import pytest
 
 from keepsail.core.emit_validation import (
+    EmitPreconditionError,
     OrderingViolation,
     find_ordering_violations,
 )
-from keepsail.core.writer import EmitPreconditionError, EventWriter
-from tests.unit.core.test_writer import _make_event
+from keepsail.core.events import Actor, Event, serialize_event
+from keepsail.core.ulid import new_event_id
+from keepsail.store import changes
+from tests.change_logs import as_log, log
+
+
+def _make_event(change_id: str, event_type: str = "intent_declared") -> Event:
+    return Event(
+        event_id=new_event_id(),
+        type=event_type,
+        change_id=change_id,
+        timestamp="2026-05-27T10:00:00Z",
+        actor=Actor(type="adapter", identifier="test"),
+        framework="plain",
+        payload={"description": "x"},
+    )
 
 
 def test_local_rejection_is_not_detectable_if_candidate_omits_it(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from keepsail.core import emit_validation, no_review, reducer
+    from keepsail.core import emit_validation, no_review
     from keepsail.core.attestation_format import _validate_historical_review_failures
     from keepsail.core.events import serialize_event
 
@@ -24,47 +37,40 @@ def test_local_rejection_is_not_detectable_if_candidate_omits_it(tmp_path, monke
     events.write_text(serialize_event(failed) + "\n", encoding="utf-8")
     no_review_event = _make_event("c1", "code_review_not_required")
     no_review_event.payload.update(subject_id="code:subject", trusted_base="base")
-    state = SimpleNamespace(effective_approval=None, current_code_subject={})
-    monkeypatch.setattr(reducer, "derive_state", lambda _: {"c1": state})
     monkeypatch.setattr(emit_validation, "validate_authority_context", lambda *a, **kw: None)
     monkeypatch.setattr(emit_validation, "recognition_contract_active", lambda _: False)
     monkeypatch.setattr(emit_validation, "resolve_contract_base", lambda _, **__: "base")
     monkeypatch.setattr(no_review, "verify_no_review_binding", lambda *a: None)
     with pytest.raises(EmitPreconditionError, match="local history contains"):
-        emit_validation._validate_authority(events, no_review_event)
+        emit_validation._validate_authority(as_log(events, "c1", root=tmp_path),
+                                            no_review_event, ledger_inputs=lambda: None)
     # The offline index cannot distinguish an omitted failure from no failure.
     _validate_historical_review_failures([], "c1", "code:subject")
 
 
 def test_emit_plan_ready_without_intent_declared_rejected(tmp_path: Path):
-    w = EventWriter(tmp_path / "events.jsonl")
     with pytest.raises(EmitPreconditionError) as exc:
-        w.emit(_make_event("c1", "plan_ready"))
+        changes.emit(tmp_path, _make_event("c1", "plan_ready"))
     assert "plan_ready" in str(exc.value)
     assert "INTENT_DECLARED" in str(exc.value) or "intent_declared" in str(exc.value)
 
 
 def test_emit_implementation_complete_needs_no_prior_verification(tmp_path: Path):
     # plan C3.2: completion no longer requires a recorded verification.
-    w = EventWriter(tmp_path / "events.jsonl")
-    w.emit(_make_event("c1", "intent_declared"))
-    w.emit(_make_event("c1", "plan_ready"))
-    w.emit(_make_event("c1", "plan_approved"))
-    w.emit(_make_event("c1", "implementation_started"))
-    w.emit(_make_event("c1", "implementation_complete"))
-    assert (tmp_path / "events.jsonl").read_text().count("\n") == 5
+    for t in ("intent_declared", "plan_ready", "plan_approved", "implementation_started",
+              "implementation_complete"):
+        changes.emit(tmp_path, _make_event("c1", t))
+    assert log(tmp_path, "c1").read_text().count("\n") == 5
 
 
 def test_emit_code_review_not_required_still_needs_completion(tmp_path: Path):
-    w = EventWriter(tmp_path / "events.jsonl")
     for t in ("intent_declared", "plan_ready", "plan_approved", "implementation_started"):
-        w.emit(_make_event("c1", t))
+        changes.emit(tmp_path, _make_event("c1", t))
     with pytest.raises(EmitPreconditionError):
-        w.emit(_make_event("c1", "code_review_not_required"))
+        changes.emit(tmp_path, _make_event("c1", "code_review_not_required"))
 
 
 def test_emit_valid_path_succeeds(tmp_path: Path):
-    w = EventWriter(tmp_path / "events.jsonl")
     for t in [
         "intent_declared",
         "plan_ready",
@@ -73,8 +79,8 @@ def test_emit_valid_path_succeeds(tmp_path: Path):
         "verification_passed",
         "implementation_complete",
     ]:
-        w.emit(_make_event("c1", t))
-    assert (tmp_path / "events.jsonl").read_text().count("\n") == 6
+        changes.emit(tmp_path, _make_event("c1", t))
+    assert log(tmp_path, "c1").read_text().count("\n") == 6
 
 
 # --------------------------------------------------------------------------- #
@@ -82,13 +88,13 @@ def test_emit_valid_path_succeeds(tmp_path: Path):
 # --------------------------------------------------------------------------- #
 
 
-def _seed_raw(tmp_path: Path, change_id: str, types: list[str]) -> Path:
-    """Append a stream bypassing emit-time validation (so illegal seqs land on disk)."""
-    f = tmp_path / "events.jsonl"
-    w = EventWriter(f)
+def _seed_raw(tmp_path: Path, change_id: str, types: list[str]):
+    """Append a stream bypassing emit-time validation (so illegal seqs land on disk);
+    returns the Change's log value."""
     for t in types:
-        w.emit(_make_event(change_id, t), skip_validation=True, historical_replay=True)
-    return f
+        changes.emit(tmp_path, _make_event(change_id, t), skip_validation=True,
+                     historical_replay=True)
+    return changes.read(tmp_path, change_id)
 
 
 def test_find_ordering_violations_clean_stream_is_empty(tmp_path: Path):
@@ -108,7 +114,7 @@ def test_find_ordering_violations_clean_stream_is_empty(tmp_path: Path):
 
 
 def test_find_ordering_violations_missing_file_is_empty(tmp_path: Path):
-    assert find_ordering_violations(tmp_path / "nope.jsonl", "c1") == []
+    assert find_ordering_violations(as_log(tmp_path / "nope.jsonl"), "c1") == []
 
 
 def test_find_ordering_violations_plan_ready_without_intent(tmp_path: Path):
@@ -157,19 +163,21 @@ def test_find_ordering_violations_preserves_state_after_bad_event(tmp_path: Path
 
 
 def test_find_ordering_violations_tolerates_malformed_line(tmp_path: Path):
-    f = _seed_raw(tmp_path, "c1", ["intent_declared", "plan_ready"])
+    _seed_raw(tmp_path, "c1", ["intent_declared", "plan_ready"])
     # Inject a truncated/garbage line — must be skipped, not crash.
-    with open(f, "a") as fp:
+    with open(log(tmp_path, "c1"), "a") as fp:
         fp.write('{"event_id":"ev_bad","type":"plan_re')  # no newline, truncated
-    assert find_ordering_violations(f, "c1") == []
+    assert find_ordering_violations(changes.read(tmp_path, "c1"), "c1") == []
 
 
 def test_find_ordering_violations_filters_by_change_id(tmp_path: Path):
-    f = tmp_path / "events.jsonl"
-    w = EventWriter(f)
+    # One stream holding two Changes (the per-Change store never writes this; the
+    # validator must still filter by change_id).
+    raw = tmp_path / "events.jsonl"
     # c1 is clean; c2 has an illegal first event. Only c2 should report.
-    w.emit(_make_event("c1", "intent_declared"), skip_validation=True, historical_replay=True)
-    w.emit(_make_event("c2", "plan_ready"), skip_validation=True, historical_replay=True)
+    raw.write_text(serialize_event(_make_event("c1", "intent_declared")) + "\n"
+                   + serialize_event(_make_event("c2", "plan_ready")) + "\n", encoding="utf-8")
+    f = as_log(raw)
     assert find_ordering_violations(f, "c1") == []
     c2 = find_ordering_violations(f, "c2")
     assert [v.event_type for v in c2] == ["plan_ready"]

@@ -11,10 +11,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import change_events_path
 from keepsail.core.reducer import derive_state
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
+from keepsail.store import changes
 
 
 def _emit(root: Path, **kw: object) -> None:
@@ -25,7 +24,8 @@ def _emit(root: Path, **kw: object) -> None:
         timestamp="2026-07-16T00:00:00Z",
         **kw,  # type: ignore[arg-type]
     )
-    EventWriter(change_events_path(root, ev.change_id)).emit(
+    changes.emit(
+        root,
         ev,
         skip_validation=True,
         historical_replay=True,
@@ -33,7 +33,7 @@ def _emit(root: Path, **kw: object) -> None:
 
 
 def _artifacts(root: Path) -> list[str]:
-    return derive_state(change_events_path(root, "c"))["c"].plan_artifacts
+    return derive_state(changes.read(root, "c"))["c"].plan_artifacts
 
 
 def _seed(root: Path, slug: str = "c") -> None:
