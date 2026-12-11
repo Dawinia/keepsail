@@ -509,3 +509,48 @@ def test_decorator_derives_metadata_from_the_appended_value(tmp_path: Path) -> N
     m_edit.assert_called_once()
     assert "lock" in seen and "read" not in seen, seen
     assert_one_view(seen)
+
+
+def test_bootstrap_metadata_decides_and_decorates_on_one_view(tmp_path: Path) -> None:
+    """The metadata-only bootstrap (merged from main, #181) decides that the Change has
+    no log on one read and builds the block from that same view; when the Change has a
+    log, the command appends as before and the decorator uses the appended value."""
+    from keepsail.sensors import pr_decorator
+    from tests.one_view import assert_one_view, one_view
+
+    _seed_intent_declared(tmp_path, "2026-05-30-other")
+    real_build = pr_decorator.build_metadata
+    logs: list[Any] = []
+
+    def build(change_id: str, root: Path, *, log: Any = None) -> str:
+        logs.append(log)
+        return real_build(change_id, root, log=log)
+
+    args = ["--workspace", str(tmp_path), "pr", "emit-opened", "--pr", str(PR_NUMBER),
+            "--change", CHANGE_ID, "--bootstrap-metadata"]
+    with (
+        mock.patch(VIEW_PR, return_value={"body": "original body text"}),
+        mock.patch(EDIT_PR_BODY) as m_edit,
+        mock.patch.object(pr_decorator, "build_metadata", build),
+        one_view(CHANGE_ID) as seen,
+    ):
+        r = CliRunner().invoke(main, args)
+    assert r.exit_code == EXIT_OK, r.output
+    m_edit.assert_called_once()
+    assert seen == ["read"], seen
+    assert len(logs) == 1 and logs[0] is not None and not logs[0].present
+    assert not changes.has_log(tmp_path, CHANGE_ID)
+
+    _seed_intent_declared(tmp_path, CHANGE_ID)
+    logs.clear()
+    with (
+        mock.patch(VIEW_PR, return_value={"body": "original body text"}),
+        mock.patch(EDIT_PR_BODY),
+        mock.patch.object(pr_decorator, "build_metadata", build),
+        one_view(CHANGE_ID) as seen,
+    ):
+        r = CliRunner().invoke(main, args)
+    assert r.exit_code == EXIT_OK, r.output
+    assert seen == ["read", "lock"], seen
+    assert_one_view(seen)
+    assert len(logs) == 1 and logs[0] is not None and "pr_opened" in logs[0].content.decode()

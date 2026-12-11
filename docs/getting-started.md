@@ -593,8 +593,8 @@ longer verifies signatures:
 ## 7. Open a PR
 
 Create the PR with your normal git workflow (`gh pr create`, `git push`,
-etc.). The pull request template (installed in step 2) already contains the
-keepsail metadata block:
+etc.). You can use any branch naming convention. The pull request template
+(installed in step 2) has a Keepsail metadata placeholder.
 
 > **If your GitHub repo is brand-new (no commits on `main` yet)**: push an
 > initial commit to `main` before opening a feature-branch PR — `gh repo
@@ -602,24 +602,33 @@ keepsail metadata block:
 > the base branch the PR will target. Otherwise `gh pr create` fails with
 > "remote has no branches".
 
-```markdown
-<!-- keepsail:metadata
-Change: 2026-06-01-add-greeting
--->
+If the PR opens with an empty placeholder, include a new or updated plan
+in the PR, such as `docs/plans/2026-06-01-add-greeting.md`, with:
+
+```yaml
+---
+change: 2026-06-01-add-greeting
+stage: plan
+---
 ```
 
-Make sure the `Change:` line names your slug. The bundled CI workflow uses
-this to link the PR to the change.
+The plan must match a configured plan path. On opening, Keepsail fills the
+placeholder using the unique slug from eligible changed plans. An existing
+valid `Change:` field takes precedence. Missing identity, conflicting plan
+slugs, and invalid metadata fail the job.
 
 When the PR opens, the CI workflow runs eight jobs:
 
-1. **`pr-decorate`** — calls `keepsail pr emit-opened` to emit a
-   `pr_opened` event and inject the metadata block if missing.
+1. **`pr-decorate`** — on opening, resolves the slug and fills the metadata
+   block. With a local Change log, `keepsail pr emit-opened` also records
+   `pr_opened`. A fresh checkout uses the metadata-only bootstrap. The next
+   two jobs wait for decoration on opening.
 2. **`pr-validate`** — calls `keepsail pr validate <PR>` to check the
    metadata block + lifecycle position.
-3. **`verification`** — runs `keepsail verify <slug>` (the local-source
-   checks, as in step 6; CI-sourced checks are your own CI jobs, whose
-   conclusions `keepsail checks import` records).
+3. **`verification`** — runs `keepsail verify --pr <PR>` with the slug from
+   the PR metadata. This runs the local-source checks from step 6. Your own
+   CI jobs run CI-sourced checks, and `keepsail checks import` records their
+   conclusions.
 4. **`attest-verify`** — runs `keepsail attest verify --base ... --head ...`;
    from a verifier installed from the trusted `BASE_SHA`, and blocks unless
    every changed file is covered by a verified attestation/v4 delivery record
@@ -631,8 +640,8 @@ When the PR opens, the CI workflow runs eight jobs:
    integrity + text-lock + executable checks; see §10).
 7. **`doc-check`** — runs `keepsail doc check`; blocks if a derivable doc
    drifted from its generator.
-8. **`on-merge`** — gated on the merge event; runs `keepsail on-merge`
-   after the PR lands.
+8. **`on-merge`** — on a push to `main`, finds the PR merged at the pushed
+   commit and runs `keepsail on-merge` with its metadata slug.
 
 If any non-`on-merge` job fails, the PR cannot be merged (assuming you've
 enabled branch protection). All jobs are visible as required checks on the PR.
@@ -645,7 +654,7 @@ After the applicable external code evidence is imported and all required checks
 pass, you (or auto-merge) squash-merge to `main`. The `on-merge` job fires:
 
 ```bash
-keepsail on-merge --commit ${{ github.sha }}
+keepsail on-merge --commit "$COMMIT_SHA" --change "$SLUG"
 ```
 
 What `on-merge` does:
@@ -654,9 +663,9 @@ What `on-merge` does:
 2. State advances directly to `ARCHIVED` — the merge is the terminal beat;
    there is no post-merge follow-up step.
 
-`on-merge` runs after the merge, so it never blocks the merged PR. It can still
-fail its own workflow run: `1` when it cannot resolve the change id (no
-`--change` and no parseable merge subject) and `3` when `.harness/` is missing.
+`on-merge` runs after the merge. A push with no matching merged PR is skipped.
+The workflow fails if GitHub lookup fails, more than one merged PR matches the
+commit, or the matching PR has unusable Keepsail metadata.
 
 ---
 

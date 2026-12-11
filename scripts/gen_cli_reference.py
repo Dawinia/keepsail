@@ -150,6 +150,12 @@ _EXIT_CODES: dict[str, list[str]] = {
         "`2` deny (gate decision is `deny`)",
         "`3` no `.harness/`",
     ],
+    "pr resolve-slug": [
+        "`0` slug resolved",
+        "`2` invalid metadata, arguments, or PR plan lookup",
+        "`3` no `.harness/` for PR plan lookup",
+        "`4` missing PR metadata or `gh` CLI failure",
+    ],
     "pr validate": [
         "`0` valid",
         "`1` generic error",
