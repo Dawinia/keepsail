@@ -317,8 +317,9 @@ def pr_emit_opened(ctx: click.Context, pr_number: int, change: str) -> None:
         sys.exit(EXIT_GENERIC)
     changes.refresh(root, change, after=after)
 
+    # The decorator derives the metadata from the value this command appended.
     ctx_ws = WorkspaceContext(
-        workspace_root=root, git_branch=None, active_change_id=change
+        workspace_root=root, git_branch=None, active_change_id=change, change_log=after
     )
     dispatcher = SensorDispatcher(
         [PRDecorator()],

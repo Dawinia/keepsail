@@ -130,7 +130,8 @@ class PRDecorator(Sensor):
             )
 
         body = view_pr(pr_number, fields=["body"]).get("body") or ""
-        new_block = build_metadata(change_id, context.workspace_root)
+        # The command's view of the Change (e.g. the value `pr emit-opened` appended).
+        new_block = build_metadata(change_id, context.workspace_root, log=context.change_log)
         merged = _merge_metadata_block(body, new_block)
         edit_pr_body(pr_number, merged)
 

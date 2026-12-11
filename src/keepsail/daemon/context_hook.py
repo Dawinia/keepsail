@@ -8,7 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from keepsail.cli.knowledge import _submit, _submit_logged, deliver_knowledge_logged
+from keepsail.cli.knowledge import _submit_logged, deliver_knowledge_logged
 from keepsail.core.approval import digest_record
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.knowledge import (
@@ -397,10 +397,14 @@ def record_statement(root: Path, change: str, entry_id: str, path: str) -> dict[
             or (not selected and statement.get("project_context") is not True)):
         raise KnowledgeError("statement must identify supplied versions or project context")
     statement_id = digest_record(statement)
+    # One view decides every version's record: each submission continues from the
+    # value the previous one left; only a revision conflict reads again.
+    log: ChangeLog | None = None
     for version in sorted(set(selected)):
         operation = "statement-" + digest_record([entry_id, statement_id, version])
         for _ in range(3):
-            log = changes.read(root, change)
+            if log is None:
+                log = changes.read(root, change)
             ledger, _ = load_ledger(log, load_policy(root))
             prior = ledger["operations"].get(operation)
             request = prior["request"] if prior else {
@@ -416,11 +420,12 @@ def record_statement(root: Path, change: str, entry_id: str, path: str) -> dict[
                 },
             }
             try:
-                _submit(root, NOTE_EVENT, request, log=log)
+                log = _submit_logged(root, NOTE_EVENT, request, log=log)[1]
                 break
             except KnowledgeError as exc:
                 if exc.exit_code != 5:
                     raise
+                log = None
         else:
             raise KnowledgeError("statement revision conflict", exit_code=5)
     save_statement(root, entry_id, statement_id, statement)

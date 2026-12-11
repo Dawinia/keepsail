@@ -493,3 +493,33 @@ def test_unchanged_since_sees_an_append_without_reading(tmp_path, context_worksp
         timestamp="2026-12-10T00:00:00Z", actor=Actor(type="human", identifier="t"),
         framework="plain", payload={}), skip_validation=True, historical_replay=True)
     assert not changes.unchanged_since(tmp_path, held)
+
+
+def test_statement_over_several_versions_decides_on_one_view(tmp_path, context_workspace):
+    """Code review 9: each version's record continues from the value the previous
+    one left, and a repeated (idempotent) statement also reads the log once."""
+    from keepsail.daemon.context_hook import start_session
+    from tests.one_view import assert_one_view, one_view
+    from tests.unit.core import test_knowledge as fixtures
+
+    workspace = context_workspace
+    versions = [workspace.recognize(fixtures.version(knowledge_id=kid, body=body))
+                for kid, body in (("database-choice", "持久化统一 PostgreSQL"),
+                                  ("queue-choice", "消息统一 Kafka"))]
+    entry = start_session(tmp_path, {"hook_event_name": "SessionStart", "session_id": "session-v",
+                                     "cwd": str(tmp_path), "source": "startup"},
+                          cli_executable="/tools/keepsail", change="change-a")
+    packet = workspace.cli("change", "context", "change-a", "--entry", entry["entry_id"])["data"]
+    statement = str(workspace.write({
+        "schema_version": "entry-statement/v1", "entry_id": entry["entry_id"],
+        "manifest_id": packet["manifest_id"], "actor": "fixture-executor",
+        "decision": "adopt", "reason": "Use both returned records",
+        "knowledge_versions": versions}))
+    for _ in range(2):  # the second declaration replays the recorded operations
+        with one_view("change-a") as seen:
+            declared = workspace.cli("change", "context", "change-a", "--entry",
+                                     entry["entry_id"], "--statement", statement)["data"]
+        assert declared["recorded"]
+        assert_one_view(seen)
+    trace = workspace.cli("knowledge", "show", "--change", "change-a")["data"]["trace"]
+    assert len(trace["statements"]) == 2

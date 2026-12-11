@@ -247,10 +247,11 @@ def _derive_risk_boundary(log: ChangeLog, change_id: str) -> list[str]:
             f"Risk boundary changes: {rendered or 'none'}"]
 
 
-def build_metadata(change_id: str, root: Path) -> str:
+def build_metadata(change_id: str, root: Path, *, log: ChangeLog | None = None) -> str:
     """Build the §2.5 metadata block string for *change_id* in the workspace at *root*.
 
-    Reads the Change's log to derive field values.  An absent log or
+    Derives the field values from `log`, the caller's view of the Change's log
+    (read here when absent or of another Change).  An absent log or
     unreadable events are treated as no events → Tier=unknown, Verification=pending.
 
     Field order matches §2.5 example:
@@ -268,7 +269,8 @@ def build_metadata(change_id: str, root: Path) -> str:
     from keepsail.store import changes
     from keepsail.version import __version__
 
-    ep = changes.read(root, change_id)
+    ep = (log if log is not None and log.change_id == change_id
+          else changes.read(root, change_id))
 
     tier = _derive_tier(ep, change_id)
     verification = _derive_verification(ep, change_id)

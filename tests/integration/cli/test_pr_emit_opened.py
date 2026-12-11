@@ -490,3 +490,22 @@ def test_invalid_slug_exits_1_before_emit(tmp_path: Path) -> None:
     assert "feature/foo" in err
     # No event file should have been touched (gate fires before the store append).
     assert all(not log.content.strip() for log in changes.read_all(tmp_path))
+
+
+def test_decorator_derives_metadata_from_the_appended_value(tmp_path: Path) -> None:
+    """Code review 9: the decorator builds the metadata from the value this command
+    appended; nothing reads the Change's log outside the append."""
+    from tests.one_view import assert_one_view, one_view
+
+    _seed_intent_declared(tmp_path, CHANGE_ID)
+    with (
+        mock.patch(VIEW_PR, return_value={"body": "original body text"}),
+        mock.patch(EDIT_PR_BODY) as m_edit,
+        one_view(CHANGE_ID) as seen,
+    ):
+        r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "pr", "emit-opened",
+                                      "--pr", str(PR_NUMBER), "--change", CHANGE_ID])
+    assert r.exit_code == EXIT_OK, r.output
+    m_edit.assert_called_once()
+    assert "lock" in seen and "read" not in seen, seen
+    assert_one_view(seen)
