@@ -26,9 +26,7 @@ def _make_event(change_id: str, event_type: str = "intent_declared") -> Event:
 
 
 def test_local_rejection_is_not_detectable_if_candidate_omits_it(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from keepsail.core import emit_validation, no_review, reducer
+    from keepsail.core import emit_validation, no_review
     from keepsail.core.attestation_format import _validate_historical_review_failures
     from keepsail.core.events import serialize_event
 
@@ -39,8 +37,6 @@ def test_local_rejection_is_not_detectable_if_candidate_omits_it(tmp_path, monke
     events.write_text(serialize_event(failed) + "\n", encoding="utf-8")
     no_review_event = _make_event("c1", "code_review_not_required")
     no_review_event.payload.update(subject_id="code:subject", trusted_base="base")
-    state = SimpleNamespace(effective_approval=None, current_code_subject={})
-    monkeypatch.setattr(reducer, "derive_state_from_lines", lambda *_a, **_kw: {"c1": state})
     monkeypatch.setattr(emit_validation, "validate_authority_context", lambda *a, **kw: None)
     monkeypatch.setattr(emit_validation, "recognition_contract_active", lambda _: False)
     monkeypatch.setattr(emit_validation, "resolve_contract_base", lambda _, **__: "base")

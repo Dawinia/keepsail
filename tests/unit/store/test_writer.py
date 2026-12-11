@@ -100,7 +100,10 @@ def test_journal_staging_retries_windows_sharing_lock(tmp_path, monkeypatch, rel
 def test_writer_validates_batch_without_staging(tmp_path, monkeypatch, second_type):
     writer = ChangeWriter(tmp_path, "new")
     events = writer.path
-    writer.emit(_make_event("new"))  # existing prefix: INTENT_DECLARED
+    # The Change's own log is empty: the batch starts from no state, so the second
+    # event is legal only through the first (still unwritten) candidate.
+    events.parent.mkdir(parents=True, exist_ok=True)
+    events.write_bytes(b"")
     prefix = events.read_bytes()
     batch = [_make_event("new"), _make_event("new", second_type)]
 

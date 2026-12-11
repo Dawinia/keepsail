@@ -55,7 +55,7 @@ def derive_state_from_lines(lines: list[str], *, _effective: bool = False
                             ) -> dict[str, ChangeState]:
     """Full-rebuild reducer: replay events.jsonl → per-change state map.
 
-    Returns an empty dict if `events_file` does not exist (first-run case).
+    Returns an empty dict for no lines (a Change with no log yet).
 
     Tolerance rules:
     - Malformed JSON / missing required fields → log.warning + skip line

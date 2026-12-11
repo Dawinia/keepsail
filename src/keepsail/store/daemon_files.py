@@ -6,7 +6,7 @@ pid file and opens the log (POSIX-only, like the observer host).
 """
 from __future__ import annotations
 
-import fcntl
+import importlib
 import logging
 import os
 from pathlib import Path
@@ -14,8 +14,14 @@ from typing import Any
 
 from keepsail.store import _layout
 
-# POSIX-only locking members; opaque to mypy's Windows stubs (behavior unchanged).
-_posix_fcntl: Any = fcntl
+
+def _posix_fcntl() -> Any:
+    """The POSIX locking module, imported where a lock is taken or probed.
+
+    Imported on use so this module itself imports on every platform (the observer
+    host that locks is POSIX-only); opaque to mypy's Windows stubs."""
+    return importlib.import_module("fcntl")
+
 
 # The pid-file descriptor of this process while it holds the lock (kept open for
 # the process lifetime: the kernel releases the flock on death).
@@ -41,9 +47,10 @@ def hold_pid_lock(root: Path) -> bool:
     """Take the exclusive pid-file lock for this process and record its pid.
 
     False when another live host holds it (single instance)."""
+    fcntl = _posix_fcntl()
     fd = os.open(str(_layout.daemon_pid(root)), os.O_WRONLY | os.O_CREAT, 0o600)
     try:
-        _posix_fcntl.flock(fd, _posix_fcntl.LOCK_EX | _posix_fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)
         return False
@@ -64,19 +71,20 @@ def is_running(root: Path) -> bool:
     pid_path = _layout.daemon_pid(root)
     if not pid_path.exists():
         return False
+    fcntl = _posix_fcntl()
     try:
         fd = os.open(str(pid_path), os.O_RDONLY)
     except OSError:
         return False
     try:
         try:
-            _posix_fcntl.flock(fd, _posix_fcntl.LOCK_SH | _posix_fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             return True  # held by a live host's LOCK_EX
         except OSError:
             return False  # can't probe -> treat as not-running
         try:
-            _posix_fcntl.flock(fd, _posix_fcntl.LOCK_UN)
+            fcntl.flock(fd, fcntl.LOCK_UN)
         except OSError:
             pass
         return False
