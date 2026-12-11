@@ -9,6 +9,13 @@ stage: plan
 
 ## 修订历史
 
+修订 5：PR #182 开出后，main 合入了 #181（`a01b22c`，从 PR 解析 Change slug），与本分支在 `cli/pr.py`、`sensors/pr_decorator.py` 冲突。
+本分支合并 main：#181 新增的代码按本计划接入（`pr emit-opened --bootstrap-metadata` 在一次读取的视图上判断该 Change 有无日志，并用同一视图
+生成元数据；`decorate_pr` 接收调用方的视图），基线随之由 `4c9ac32` 改为合并基点 `a01b22c`，#181 测试中一条针对被删除路径接口的断言列入
+附录第 51 项。同时按 owner 决定（2026-12-11）处理代码评审第 11 轮（`codex-code-2f35257a6daa-9a7975e-20261211`）的三条 non-blocking 意见：
+(a) 守卫候选记录如实写出扫描实际识别的调用名（代码，不改计划）；(b) 附录第 3、27 项的说明改准确；(c) 空索引比较原记为继承项，owner 决定
+在本 Change 内修复，为此"继承项不在本 Change 内修复"与"不改变用户可见的行为"各加一处例外（见主线与判定标准、限制）。其余承诺、限制与验收不变。
+
 修订 4：代码评审第 10 轮（`codex-code-432f6b77a0ad-76541e3-20261211`）拒绝：限制"测试的断言不变"与实现中改写的断言冲突
 （`tests/unit/store/test_writer.py` 的批次校验、`tests/unit/core/test_ledger_expansion.py` 中传与不传 lines 的对照）。计划同时禁止为旧接口
 保留兼容层，针对被删除接口的断言只能改写，这是计划本身的缺口。owner 随后要求先逐条自查再修；自查对照了全部条款与相对 main 改了断言的
@@ -62,8 +69,8 @@ owner 与作者复盘后认定，评审不收敛的原因在计划本身：附�
    拿到值。
 2. core 中的派生与校验函数只接收值；一条命令据以作决定的同一 Change 的事实来自同一个视图（写入时锁内的校验读取、并发冲突后的重试除外）。
 
-以下各项承诺、限制与验收按各自写明的条件判定。行为与基线（main `4c9ac32`）相同之处不因本 Change 成为缺陷；评审发现基线本身的问题时，
-记为继承项，不在本 Change 内修复。
+以下各项承诺、限制与验收按各自写明的条件判定。行为与基线（main `4c9ac32`；合并 #181 后为合并基点 `a01b22c`）相同之处不因本 Change 成为缺陷；评审发现基线本身的问题时，
+记为继承项，不在本 Change 内修复。唯一例外是代码评审第 11 轮指出的空索引比较，owner 决定（2026-12-11）在本 Change 内修复（见限制）。
 
 ## 依据
 
@@ -193,7 +200,8 @@ owner 与作者复盘后认定，评审不收敛的原因在计划本身：附�
 
 - 不改变用户可见的行为：事件格式、日志位置、`state.yaml` 与 `summary.json` 的内容、门的决定、CLI 输出与退出码不变；唯一例外是上面
   列出的两项遗留数据的删除（有旧的 `pending-reviews` packet 时，`status` 不再显示它，评审进度计数随之改变，JSON 中的 `packet` 恒为 null，
-  见 INVENTORY）。不实施归档，不改门的判定。
+  见 INVENTORY）。另一例外是空索引比较的修复（owner 2026-12-11 决定）：已存在但读不出条目的 `state.yaml` 即使应有的条目为空，
+  也重写为可读的索引（main 在这种情况下保留原文件不重写）。不实施归档，不改门的判定。
 - `d-events-per-change-append-only` 的义务除上述两处例外（索引修复；`init` 为显示读取旧单一日志）外不变；锚点随代码移动。合并前后继记录须经
   owner 认可，锚点改指后继记录，复核后 reconcile。
 - core 中读取 Git 对象与 owner 配置的现状不在本 Change 内（属于更大的纯逻辑/I/O 分离问题，未出现本类缺陷）。
@@ -228,19 +236,20 @@ owner 与作者复盘后认定，评审不收敛的原因在计划本身：附�
   （`framework/openspec.py`、`framework/superpowers.py`）、`src/keepsail/gates/` 中使用上述接口的文件
 - 相应的单元、集成与端到端测试，及 `tests/` 中的测试辅助函数
 
-## 附录：相对 main 改了断言的测试（修订 4）
+## 附录：相对 main 改了断言的测试（修订 5）
 
-对照方法：逐个测试函数比较 main `4c9ac32` 与 `76541e3` 中的断言语句（测试路径相对 `tests/`）。类别：
+对照方法：逐个测试函数比较 main 与本分支中的断言语句（测试路径相对 `tests/`）：修订 4 为 `4c9ac32` 对 `76541e3`（第 1–50 项）；
+修订 5 合并 #181 后为 `a01b22c` 对合并后的分支，多出第 51 项，其余 50 项不变。类别：
 M 为被删除的路径接口改为替代接口（例如 `change_events_path` → `changes.read`/`log()`、`derive_state(<路径>)` → `derive_state(<视图>)`、
 `gate_blocks_path` → `read_blocks`），检查的事实不变；+ 为只增加断言；D 为删除 `pending-reviews` 读取的后果；
 I 为接口改为值或"一个日志只记一个 Change"之后，旧断言比较的对象不复存在，改为在替代接口上检查对应的事实（各行写明）。
-合计 50 项：M 36、+ 2、D 6、I 6。
+合计 51 项：M 37、+ 2、D 6、I 6。
 
 | # | 测试 | 删/增 | 类别 | 说明 |
 |---|---|---|---|---|
 | 1 | `integration/cli/test_init.py::test_init_creates_all_subdirs` | -0/+1 | + | 只增加断言 |
 | 2 | `integration/cli/test_pr_emit_opened.py::test_invalid_slug_exits_1_before_emit` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
-| 3 | `integration/cli/test_status.py::test_status_current_imported_source_is_not_also_stale_and_exhaustion_is_actionable` | 删除 | D | 删除 `pending-reviews` 读取的后果（见 INVENTORY） |
+| 3 | `integration/cli/test_status.py::test_status_current_imported_source_is_not_also_stale_and_exhaustion_is_actionable` | 改名为 `test_status_ignores_retired_packet_and_exhaustion_is_actionable`，断言改写 | D | 删除 `pending-reviews` 读取的后果（见 INVENTORY）：旧 packet 不再参与，原先计为已导入的来源改为过期/剩余；测试未删除 |
 | 4 | `integration/cli/test_status.py::test_status_invalidates_retained_receipts_when_packet_target_is_not_current_head` | -4/+2 | D | 删除 `pending-reviews` 读取的后果（见 INVENTORY） |
 | 5 | `integration/cli/test_status.py::test_status_json_carries_independent_review_progress` | -1/+3 | D | 删除 `pending-reviews` 读取的后果（见 INVENTORY） |
 | 6 | `integration/cli/test_status.py::test_status_shows_independent_review_progress` | -3/+5 | D | 删除 `pending-reviews` 读取的后果（见 INVENTORY） |
@@ -264,7 +273,7 @@ I 为接口改为值或"一个日志只记一个 Change"之后，旧断言比较
 | 24 | `unit/core/test_emit_validation.py::test_find_ordering_violations_tolerates_malformed_line` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
 | 25 | `unit/core/test_ledger_expansion.py::delivered` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
 | 26 | `unit/core/test_ledger_expansion.py::test_ledger_prefix_hash_revision_and_snapshot_isolation` | -1/+3 | I | 接口改为值以后增加了断言（快照隔离） |
-| 27 | `unit/core/test_ledger_expansion.py::test_passing_lines_or_not_gives_identical_states_and_events` | -7/+8 | I | 删除了 lines= 参数，"传与不传结果相同"的对照无从比较；改为检查同一视图上的派生 |
+| 27 | `unit/core/test_ledger_expansion.py::test_passing_lines_or_not_gives_identical_states_and_events` | -7/+8 | I | `ledger_snapshot`、`derive_state`、`_current_state`、`_change_event_types`、`_tail_events_for_change` 的旧签名接收路径（后三者另收 lines=），改为只收视图或行之后，"传路径与传 lines 结果相同"的对照对象不复存在，改为检查同一视图上的派生结果一致；`read_change_events` 仍收 lines=，保留"默认与显式 lines 结果相同"的对照 |
 | 28 | `unit/core/test_paths.py::test_gate_blocks_path_is_under_harness` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
 | 29 | `unit/core/test_paths.py::test_path_helpers` | -4/+4 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
 | 30 | `unit/core/test_paths.py::test_pending_reviews_dir` | 删除 | D | 删除 `pending-reviews` 读取的后果（见 INVENTORY） |
@@ -288,3 +297,4 @@ I 为接口改为值或"一个日志只记一个 Change"之后，旧断言比较
 | 48 | `unit/store/test_writer.py::test_writer_lock_path_is_events_lock_sibling` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
 | 49 | `unit/store/test_writer.py::test_writer_multi_process_append_no_loss` | -1/+1 | I | 一个 writer 只对应一个 Change，区分事件的方式由 change_id 改为 event_id |
 | 50 | `unit/store/test_writer.py::test_writer_threaded_concurrent_append_no_loss` | -1/+1 | I | 一个 writer 只对应一个 Change，区分事件的方式由 change_id 改为 event_id |
+| 51 | `integration/cli/test_pr_resolve_slug.py::test_clean_ci_checkout_can_decorate_without_a_local_change_log` | -1/+1 | M | 来自 main #181（修订 5）：`change_events_path(root, SLUG).exists()` 改为 `changes.has_log(root, SLUG)`，检查的事实（元数据引导不创建该 Change 的日志）不变 |
