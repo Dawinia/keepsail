@@ -10,13 +10,16 @@ recognizes has a minimal counterexample below.
 The scan is a coarse denylist of literal forms; it recognizes exactly these and
 nothing else:
 
-1. a string literal, or a module-level string constant of the same module, used where
-   a path is built (an operand of `/`, an argument of `Path`, `joinpath`,
-   `os.path.join` or `open`, positional or keyword) whose `/`- or `\\`-separated
-   segments include `.harness`, a name in RUNTIME_SEGMENTS or a `*.lock` file name;
+1. a string literal, or a module-level string constant of the same module, that is
+   itself an operand of `/` or an argument (positional or keyword) of a call named in
+   _PATH_CALLS -- `Path`, `PurePath`, `PurePosixPath`, `PureWindowsPath`,
+   `joinpath`, `join` or `open`, by the called name or the last name of its
+   attribute (so `os.path.join`, `posixpath.join`, `str.join` and `io.open` count
+   alike) -- whose `/`- or `\\`-separated segments include `.harness`, a name in
+   RUNTIME_SEGMENTS or a `*.lock` file name;
 2. importing the store's private parts (`keepsail.store._*`);
-3. a lock: importing `fcntl`/`msvcrt`, or calling `exclusive_file_lock`, `flock`,
-   `lockf` or `locking`.
+3. a lock: importing `fcntl`/`msvcrt`, or calling (by the same naming rule)
+   `exclusive_file_lock`, `flock`, `lockf` or `locking`.
 
 An exception names a same-named segment that is not keepsail runtime data and how
 many uses it allows, so a new use still fails.
@@ -27,7 +30,9 @@ variables other than module-level string constants, external input), a value suc
 `harness_dir(...)` bound or passed before a path is built from it, file names not in
 RUNTIME_SEGMENTS, the agent hosts' own configuration (`.claude/`, `.codex/`, owned by
 `keepsail.adapters.agent`), display path text (e.g. `summary_path`) used to open a
-file, and a lock primitive reached under another name. Code review covers those
+file, a literal nested inside another argument (e.g. in a list or tuple passed to
+`join`), and a path call or lock primitive reached under another name (e.g.
+`from pathlib import Path as P`). Code review covers those
 against the record's review clause.
 """
 from __future__ import annotations
@@ -194,6 +199,9 @@ def test_an_excepted_segment_used_once_more_is_caught() -> None:
     'from pathlib import Path\np = Path(".harness/gate-blocks.jsonl")',  # Path(...)
     'p = base.joinpath("daemon.pid")',                        # joinpath
     'f = open(".harness/events.jsonl")',                      # open(...)
+    'import io\nf = io.open(".harness/events.jsonl")',          # attribute call: io.open
+    'import posixpath\np = posixpath.join(root, "changes")',   # attribute call: any .join
+    'from pathlib import PurePosixPath\np = PurePosixPath(".harness/state.yaml")',  # PurePath*
     'p = d / ".events.lock"',                                 # lock file name
     'from keepsail.store._layout import change_log',          # private store import
     'from keepsail.store import _lock',                       # private part via package

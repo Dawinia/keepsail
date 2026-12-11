@@ -42,6 +42,22 @@ def test_refresh_with_no_events_file(tmp_path: Path):
     assert data["last_reduced_event_id"] == ""
 
 
+
+def test_an_unreadable_index_is_rewritten_even_when_no_change_is_unfinished(
+    tmp_path: Path,
+) -> None:
+    """Code review 11 (inherited from main; fixed by owner decision 2026-12-11): an
+    existing state.yaml whose entries cannot be read is rewritten as a readable index
+    even when no entries are due, instead of being compared as empty and kept."""
+    harness = tmp_path / ".harness"
+    harness.mkdir()
+    state = harness / "state.yaml"
+    changes.refresh(tmp_path)  # the one-time switch is behind us
+    state.write_text("changes: [not a mapping\n", encoding="utf-8")
+    changes.refresh(tmp_path)
+    assert read_state_yaml(state)["changes"] == {}
+
+
 def test_refresh_serializes_multiple_calls(tmp_path: Path):
     """Multiple consecutive refresh calls must produce a stable result.
 

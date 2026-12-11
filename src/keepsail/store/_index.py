@@ -230,7 +230,9 @@ def _refresh_all(root: Path, *, full: bool,
     # entries a former state.yaml carried for the single log are dropped.
     entries = {cid: s["state"] for cid, s in summaries.items() if _unfinished(s["state"])}
     path = _layout.state_index(root)
-    if full or not path.exists() or read_entries(path) != entries:
+    # An index whose entries cannot be read is rewritten even when no entries are
+    # due (owner decision 2026-12-11; main compared the unreadable file as empty).
+    if full or not _index_readable(path) or read_entries(path) != entries:
         write_entries(path, entries)
     return summaries, refolded
 
