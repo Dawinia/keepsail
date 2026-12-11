@@ -285,14 +285,17 @@ def read_entry(root: Path, entry_id: str) -> dict[str, Any]:
 
 
 def new_entry(root: Path, change: str, session: str, source: str, cli: str, *,
-              entry_id: str | None = None, harness: str = "claude-code") -> dict[str, Any]:
+              entry_id: str | None = None, harness: str = "claude-code",
+              inputs: KnowledgeInputs | None = None) -> dict[str, Any]:
+    """Bind a new session entry; `inputs` is the caller's view of the Change (read
+    here when absent), so the caller's next decision can use the same view."""
     validate_slug(change)
     if not _ID.fullmatch(session) or source not in {
         "startup", "resume", "clear", "compact", "fork",
     }:
         raise KnowledgeError("invalid session-start identity", code="entry_unbound")
     # Validate the selected Change and current authority before binding a session.
-    project_context(root, change)
+    project_context(root, change, inputs=inputs)
     entry = {"entry_id": entry_id or new_event_id(), "change_id": change, "session_id": session,
              "source": source, "root": root.resolve().as_posix(), "cli": cli.replace("\\", "/")}
     warning = invalidate_for_new_epoch(root, session)
@@ -348,7 +351,8 @@ def capture_codex_startup(root: Path, payload: dict[str, Any], cli: str) -> dict
     return startup
 
 
-def bind_startup(root: Path, change: str, startup_id: str) -> dict[str, Any]:
+def bind_startup(root: Path, change: str, startup_id: str, *,
+                 inputs: KnowledgeInputs | None = None) -> dict[str, Any]:
     if not _ID.fullmatch(startup_id):
         raise KnowledgeError("invalid startup identity", code="entry_unbound")
     startup = load_json_record(_context_path(root, "startups", startup_id + ".json"))
@@ -370,7 +374,7 @@ def bind_startup(root: Path, change: str, startup_id: str) -> dict[str, Any]:
         if pointer != {"startup_id": startup_id}:
             raise KnowledgeError("startup was replaced", code="context_stale")
         return new_entry(root, change, session, startup["source"], startup["cli"],
-                         entry_id=startup_id, harness="codex")
+                         entry_id=startup_id, harness="codex", inputs=inputs)
 
 
 def session_entry(root: Path, session: str) -> dict[str, Any]:

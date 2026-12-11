@@ -241,6 +241,19 @@ def test_signal_needs_a_ratified_record(w):
 # 8a, 8c: recognition closes earlier facts only ----------------------------------------
 
 
+def test_recognition_computes_and_records_the_closing_on_one_view(w):
+    from tests.one_view import assert_one_view, one_view
+
+    base_record(w, version())
+    w.deliver()
+    w.cli("knowledge", "signal", "database-choice", "--change", "change-a", "--reason", "old")
+    close_out(w, *NONE)
+    with one_view("change-a") as seen:
+        closed = recognize(w, "database-choice")
+    assert closed["closed_facts"] and "lock" in seen
+    assert_one_view(seen)
+
+
 def test_recognition_closes_the_facts_before_it_and_not_later_ones(w):
     base_record(w, version())
     w.deliver()

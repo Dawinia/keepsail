@@ -627,6 +627,7 @@ def context_command(ctx: click.Context, slug: str, preview: bool,
 
     def action(root: Path) -> dict[str, Any]:
         selected_entry = entry_id
+        view = None  # the command's view of the Change, when binding read one
         if preview and (entry_id or statement or bind_startup or finalize_acquisition):
             raise KnowledgeError("--preview cannot be combined with --entry, --statement, "
                                  "--bind-startup or --finalize-acquisition")
@@ -637,7 +638,13 @@ def context_command(ctx: click.Context, slug: str, preview: bool,
             if entry_id or statement or page != 1 or finalize_acquisition:
                 raise KnowledgeError("--bind-startup requires page 1 without --entry, --statement "
                                      "or --finalize-acquisition")
-            selected_entry = bind(root, slug, bind_startup)["entry_id"]
+            from keepsail.core.knowledge import read_inputs
+            from keepsail.store import changes
+
+            # One view: the binding's validation and the supply that follows.
+            view = changes.read(root, slug)
+            selected_entry = bind(root, slug, bind_startup,
+                                  inputs=read_inputs(view))["entry_id"]
         if selected_entry is None:
             raise KnowledgeError("explicit --entry or --preview required", code="entry_unbound")
         if finalize_acquisition:
@@ -646,7 +653,7 @@ def context_command(ctx: click.Context, slug: str, preview: bool,
             return finalize(root, slug, selected_entry)
         if statement:
             return record_statement(root, slug, selected_entry, statement)
-        data = retrieve_context(root, slug, selected_entry, page)
+        data = retrieve_context(root, slug, selected_entry, page, log=view)
         encoded = json_envelope(command="change context", status="pass", exit_code=0,
                                 data=data, ensure_ascii=False)
         if len(encoded.encode("utf-8")) + 1 > PAGE_BYTES:

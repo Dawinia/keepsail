@@ -770,24 +770,27 @@ def recognize(ctx: click.Context, record_ids: tuple[str, ...], decision: str, is
                                         **({"when": revisit_when} if revisit_when else {})})
             for record in changed:
                 record.revisit = revisit
-        closing = _closing_signals(root, change_id, {r.id for r in changed})
+        closing, view = _closing_signals(root, change_id, {r.id for r in changed})
         for record in changed:
             write_decision(record)
-        closed = _close_signals(root, change_id, closing)
+        closed = _close_signals(root, change_id, closing, log=view)
         return {"recognized": summary, "human_authorization_required": needed,
                 "by": issuer, "process": process_id, **closed}
 
     _run(ctx, "knowledge recognize", action)
 
 
-def _closing_signals(root: Path, change: str, decided: set[str]) -> dict[str, Any]:
+def _closing_signals(root: Path, change: str, decided: set[str],
+                     ) -> tuple[dict[str, Any], ChangeLog]:
     """The signal files and trace facts a recognition of DECIDED closes (computed first,
-    so an unknown Change refuses before any record is written)."""
+    so an unknown Change refuses before any record is written), and the view of the
+    Change they were computed on (the close-signals note is appended against it)."""
     from keepsail.core.knowledge_signals import signals_in_workspace
 
     paths = sorted(p for p, s in signals_in_workspace(root).signals.items()
                    if s.record in decided)
-    replay = changes.knowledge_inputs(root, change)
+    log = changes.read(root, change)
+    replay = read_inputs(log)
     facts: list[str] = []
     if change in replay.states:
         view = report(root, change, inputs=replay)
@@ -797,17 +800,18 @@ def _closing_signals(root: Path, change: str, decided: set[str]) -> dict[str, An
         raise KnowledgeError(f"Change {change} is not in this checkout's log, so the closing of "
                              f"{len(paths)} signal(s) cannot be recorded; recognize from the "
                              "checkout that runs that Change")
-    return {"decided": sorted(decided), "paths": paths, "facts": facts}
+    return {"decided": sorted(decided), "paths": paths, "facts": facts}, log
 
 
-def _close_signals(root: Path, change: str, closing: dict[str, Any]) -> dict[str, Any]:
+def _close_signals(root: Path, change: str, closing: dict[str, Any], *,
+                   log: ChangeLog | None = None) -> dict[str, Any]:
     from keepsail.core.knowledge_signals import delete_signals
 
     if not (closing["paths"] or closing["facts"]):
         return {"closed_signals": [], "closed_facts": []}
     note = _note(root, change, {"kind": "close-signals", "record_ids": closing["decided"],
                                 "facts": closing["facts"], "signals": closing["paths"]},
-                 prefix="close-signals")
+                 prefix="close-signals", log=log)
     return {"closed_signals": delete_signals(root, closing["paths"]),
             "closed_facts": closing["facts"], "close_signals_note": note["record_id"]}
 

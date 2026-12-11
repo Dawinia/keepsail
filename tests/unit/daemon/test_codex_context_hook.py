@@ -124,7 +124,7 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
     from keepsail.store.context import _context_path as context_path
     from keepsail.store.context import _receipt_parts, entry_readiness
 
-    submit = context_hook._submit
+    submit = context_hook._submit_logged
 
     def fail_relation(root, event_type, request, **kwargs):
         if request.get("record", {}).get("kind") == "acquisition":
@@ -132,7 +132,7 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
         return submit(root, event_type, request, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(context_hook, "_submit", fail_relation)
+        patch.setattr(context_hook, "_submit_logged", fail_relation)
         workspace.cli("change", "context", "change-a", "--entry", packet["entry_id"],
                       "--finalize-acquisition", code=1)
     from keepsail.store.context import read_manifest
@@ -380,3 +380,40 @@ def test_patch_gate_checks_entire_move_and_preserves_independent_work(
             assert '"permissionDecision": "deny"' in hook(tool, tool_input)
         assert '"permissionDecision": "deny"' in hook(
             tool, {"file_path": "docs/independent.md"}, turn="wrong-root")
+
+
+def test_bound_supply_and_finalization_each_decide_on_one_view(tmp_path, context_workspace):
+    import json
+
+    from keepsail.daemon.codex_context_hook import observe_return, record_prompt, start_session
+    from keepsail.store.context import entry_command, read_entry
+    from tests.one_view import assert_one_view, one_view
+    from tests.unit.core import test_knowledge as fixtures
+
+    workspace = context_workspace
+    workspace.recognize(fixtures.version())
+    identity = {"session_id": "codex-one-view", "cwd": str(tmp_path)}
+    startup = start_session(tmp_path, {**identity, "hook_event_name": "SessionStart",
+                                      "source": "startup"}, cli_executable="/tools/keepsail")
+    record_prompt(tmp_path, {**identity, "hook_event_name": "UserPromptSubmit", "turn_id": "root"})
+    with one_view("change-a") as seen:
+        response = workspace.runner.invoke(fixtures.main, [
+            "--workspace", str(tmp_path), "--json", "change", "context", "change-a",
+            "--bind-startup", startup["startup_id"],
+        ])
+    assert response.exit_code == 0, response.output
+    assert_one_view(seen)
+    packet = json.loads(response.stdout)["data"]
+    entry = read_entry(tmp_path, packet["entry_id"])
+    observed = observe_return(tmp_path, {
+        **identity, "hook_event_name": "PostToolUse", "turn_id": "root", "tool_name": "Bash",
+        "tool_use_id": "fixture-bind", "tool_input": {"command": entry_command(entry, bind=True)},
+        "tool_response": {"output": _completed_output(response.stdout, entry), "exit_code": 0},
+    })
+    assert observed["native_acquisition"] == "pending"
+    with one_view("change-a") as seen:
+        finalized = workspace.cli("change", "context", "change-a", "--entry",
+                                  packet["entry_id"], "--finalize-acquisition")
+    assert finalized["data"]["native_acquisition"] == "recorded"
+    assert "lock" in seen
+    assert_one_view(seen)

@@ -113,6 +113,7 @@ def attest_write(ctx: click.Context, slug: str, disclose_reason: str | None) -> 
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
+    view = None  # the value the disclosure appended, when there is one
     if disclose_reason:
         from keepsail.core.clock import utc_now_iso
         from keepsail.core.events import Actor, Event
@@ -130,9 +131,9 @@ def attest_write(ctx: click.Context, slug: str, disclose_reason: str | None) -> 
             framework="plain",
             payload={"reason": disclose_reason},
         )
-        changes.emit(root, ev)
+        view = changes.emit(root, ev)
     try:
-        out = write_attestation(root, slug)
+        out = write_attestation(root, slug, log=view)
     except (ValueError, GitScopeError, OSError) as e:
         click.echo(
             format_error(

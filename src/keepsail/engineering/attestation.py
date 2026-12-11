@@ -39,6 +39,7 @@ from keepsail.core.attestation_v4 import (
     serialize_v4,
     verify_v4_delivery,
 )
+from keepsail.core.change_log import ChangeLog
 from keepsail.core.git_diff import DiffEntry, parse_name_status_z
 from keepsail.core.git_diff import canonical_path as canonical_path
 from keepsail.core.scope_match import GitScopeError
@@ -78,7 +79,8 @@ def parse_name_status(raw: str) -> list[DiffEntry]:
 # --------------------------------------------------------------------------- #
 # Write
 # --------------------------------------------------------------------------- #
-def build_attestation(root: Path, change: str) -> dict[str, Any]:
+def build_attestation(root: Path, change: str, *,
+                      log: ChangeLog | None = None) -> dict[str, Any]:
     """Freeze a completed Change's retained evidence into one ``attestation/v4`` record.
 
     Refuses (``ApprovalError``) whatever the merge gate would refuse that can
@@ -110,7 +112,8 @@ def build_attestation(root: Path, change: str) -> dict[str, Any]:
     from keepsail.store import changes
     from keepsail.store.context import _approval_lineage
 
-    log = changes.read(root, change)
+    if log is None or log.change_id != change:
+        log = changes.read(root, change)
     if not log.exists:
         raise ApprovalError(f"no events for change {change!r}")
     inputs = read_inputs(log)
@@ -198,9 +201,10 @@ def build_attestation(root: Path, change: str) -> dict[str, Any]:
                    check_conclusions=conclusions, lifecycle=snapshot)
 
 
-def write_attestation(root: Path, change: str) -> Path:
-    """Write ``.harness/attestations/v4/<change>.jsonl`` (idempotent)."""
-    record = build_attestation(root, change)
+def write_attestation(root: Path, change: str, *, log: ChangeLog | None = None) -> Path:
+    """Write ``.harness/attestations/v4/<change>.jsonl`` (idempotent); `log` is the
+    command's view of the Change (read when absent)."""
+    record = build_attestation(root, change, log=log)
     out_path = root / attestation_path(change)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     content = serialize_v4(record)

@@ -397,3 +397,27 @@ def test_situation_a_required_check_change_needs_the_owner_acceptance(tmp_path):
     retain_tampered(repo, lambda r: r.update(authorization=None))
     code, envelope = verdict(repo, removed)
     assert code == 2 and "policy acceptance" in messages(envelope), envelope
+
+
+def test_disclosing_attest_write_decides_on_the_value_it_appended(tmp_path):
+    from tests.one_view import one_view
+
+    policy = v1_policy()
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "delivery", OLD_PROCESS)
+    changes.emit(repo.root, Event(
+        event_id=new_event_id(), type="gate_bypassed", change_id="delivery",
+        timestamp=utc_now_iso(), actor=Actor(type="sensor", identifier="gate"),
+        framework="plain", payload={"tool": "Edit", "file": "product.txt"}))
+    (repo.root / "product.txt").write_text("delivery\n", encoding="utf-8")
+    repo.commit("implement delivery")
+    repo.record("delivery", ["product.txt"])
+    repo.ok("done", "delivery")
+    repo.code_review("delivery", OLD_PROCESS, policy)
+    repo.attest("delivery")  # records the check conclusions, as in the test above
+    git(repo.root, "rm", "-q", ".harness/attestations/v4/delivery.jsonl")
+    repo.commit("withdraw the record")
+    with one_view("delivery") as seen:
+        disclosed = repo.cli("attest", "write", "delivery", "--disclose-gate-bypass",
+                             "daemon was wedged")
+    assert disclosed.exit_code == 0, (disclosed.output, repr(disclosed.exception))
+    assert seen and seen[0] == "lock" and "read" not in seen, seen  # append, then its value
