@@ -9,6 +9,16 @@ stage: plan
 
 ## 修订历史
 
+修订 4：代码评审第 10 轮（`codex-code-432f6b77a0ad-76541e3-20261211`）拒绝：限制"测试的断言不变"与实现中改写的断言冲突
+（`tests/unit/store/test_writer.py` 的批次校验、`tests/unit/core/test_ledger_expansion.py` 中传与不传 lines 的对照）。计划同时禁止为旧接口
+保留兼容层，针对被删除接口的断言只能改写，这是计划本身的缺口。owner 随后要求先逐条自查再修；自查对照了全部条款与相对 main 改了断言的
+全部测试，另发现三处计划条文与事实不符。本修订只改四处：(a) "测试的断言不变"增加例外——断言针对被删除的路径接口或"一个日志记多个
+Change"的写法时，改用替代接口检查同一事实，逐项列在附录中；(b) 写明删除 `pending-reviews` 读取的完整后果（有旧 packet 时 `status`
+的评审进度计数会变，JSON 中的 `packet` 恒为 null），而不只是"不再显示"；(c) 删除对 `d-state-pure-fold` 的引用，该记录已于 2026-12-04
+退役（Change `2026-12-04-first-knowledge-recognition`）；(d) owner 选定：不可变值上的惰性计算不算"新缓存"，代码不改。验收中与 (a)(c)
+对应的两句随之改写。其余承诺、限制与验收不变。自查发现的测试场景变化（批次校验测试的前缀、一个不生效的 patch、导入扫描多出的跳过项）
+是代码问题，按现有限制修代码，不改计划。
+
 修订 3：代码评审第 1 轮（`codex-code-257b598fe769-85b0124-20261210`）拒绝；其后第 2–4 轮评审未完成、未给决定；第 5 轮（不在认可合同内的模型，未导入）拒绝。
 owner 与作者复盘后认定，评审不收敛的原因在计划本身：附带约束与主线写成了同等的无条件承诺，其中几条彼此冲突（无条件的读取上限、
 门在并发时沿用基线的重读、owner 2026-12-10 对索引修复的决定、记录中"读写一个 Change 只读它自己的日志"一句），完整的评审只能拒绝；
@@ -62,7 +72,6 @@ owner 与作者复盘后认定，评审不收敛的原因在计划本身：附�
   `d-events-per-change-append-only-v2`，由 owner 认可。它只改两处，都与 main 的行为相同：为该句加上索引修复的例外；旧单一日志
   除用于切换决定外，还由 `init` 读取以显示既有工作区的文件（main 的 `init` 预检即读取其内容）。其余义务逐字不变。本 Change 不改变其他义务，
   只改变实现它的代码位置。
-- **d-state-pure-fold**：状态是对事件日志的纯左折叠。
 - **d-keepsail-core-is-base**：core 是基础层，不导入 cli/gates/sensors/engineering。
 - **p-reuse-settled-results-v2**：命令成本不随过去的 Change 数增长；已确立的结果不重算。
 - **p-delete-axiom-violations**（guidance）与 owner 决定：同一原则一次覆盖全部适用范围，不保留旁路。
@@ -110,8 +119,10 @@ owner 与作者复盘后认定，评审不收敛的原因在计划本身：附�
 
 - `init` 创建运行时区域（目录与空的旧单一日志）改为调用各负责模块完成，结果不变。
 - 删除两项遗留数据（用户可见的例外，见"限制"）：`.harness/sensor-results/` 只有 `init` 创建、src 中无人读写，`init` 不再创建；
-  `.harness/pending-reviews/` 在 src 中已无写入者，只有 `status` 读取其中旧的 `draft.packet.json` 显示评审进度——移除这一遗留读取
-  （已存在的本地旧 packet 不再显示），`core.paths.pending_reviews_dir` 删除。gitignore 块的内容不变。
+  `.harness/pending-reviews/` 在 src 中已无写入者，只有 `status` 读取其中旧的 `draft.packet.json` 显示评审进度——移除这一遗留读取，
+  `core.paths.pending_reviews_dir` 删除。完整后果：已存在的本地旧 packet 不再参与评审进度的计算——其内容不再显示；原先与该 packet
+  的目标相符而计为已导入的来源改列为 stale 并计入 remaining，`status` 的评审进度计数随之改变（例如 "1/2 imported" 变为 "0/2"）；
+  `status --json` 中评审进度的 `packet` 恒为 null。gitignore 块的内容不变。
 - 不属于运行时数据（各自的写入方式不变）：系统临时目录中的临时文件（bite-test 沙箱、`gh` 正文、同步检查副本）；Git 中的产品与记录
   （知识记录与信号、决定记录、派生文档、`.harness/attestations/`、AGENTS.md、.gitignore、CI 工作流）；owner 配置的写入（`init`、
   `policy`、`adapter` 写的 `.harness/*.yaml`）。另外：`.harness/scratch/`（agent 自己的工作笔记，keepsail 只在门中按路径规则判断）、`.harness/gate-disabled`
@@ -181,24 +192,29 @@ owner 与作者复盘后认定，评审不收敛的原因在计划本身：附�
 ## 限制
 
 - 不改变用户可见的行为：事件格式、日志位置、`state.yaml` 与 `summary.json` 的内容、门的决定、CLI 输出与退出码不变；唯一例外是上面
-  列出的两项遗留数据的删除（`status` 不再显示旧的 `pending-reviews` packet）。不实施归档，不改门的判定。
-- `d-events-per-change-append-only` 的义务除上述两处例外（索引修复；`init` 为显示读取旧单一日志）外不变，`d-state-pure-fold` 的义务不变；锚点随代码移动。合并前后继记录须经
+  列出的两项遗留数据的删除（有旧的 `pending-reviews` packet 时，`status` 不再显示它，评审进度计数随之改变，JSON 中的 `packet` 恒为 null，
+  见 INVENTORY）。不实施归档，不改门的判定。
+- `d-events-per-change-append-only` 的义务除上述两处例外（索引修复；`init` 为显示读取旧单一日志）外不变；锚点随代码移动。合并前后继记录须经
   owner 认可，锚点改指后继记录，复核后 reconcile。
 - core 中读取 Git 对象与 owner 配置的现状不在本 Change 内（属于更大的纯逻辑/I/O 分离问题，未出现本类缺陷）。
 - 运行时数据按 checkout 存放的现状不变（worktree 问题另行记录）。
-- 测试的断言不变；测试中直接构造日志位置的准备代码改为使用测试辅助函数或公开接口（tests 不受上述合同约束）。
+- 测试的断言不变；测试中直接构造日志位置的准备代码改为使用测试辅助函数或公开接口（tests 不受上述合同约束）。例外：断言针对的是
+  被删除的路径接口（包括接收路径或 lines 的旧签名），或是一个日志记多个 Change 的写法时，改用替代接口检查同一个事实；旧断言比较的对象
+  随接口删除而不复存在时，改为在替代接口上检查对应的事实。这些断言与两项删除对应的断言逐项列在附录中，附录以外的断言不变。
 - 门的放行规则（`gates.decisions` 中硬编码的路径白名单）不变（`d-gate-governs-git-product`）。
-- 不引入新的锁、缓存或后台进程；不为旧接口保留兼容层（`p-design-for-open-source-users`：目前没有其他用户）。
+- 不引入新的锁、缓存或后台进程；不为旧接口保留兼容层（`p-design-for-open-source-users`：目前没有其他用户）。不可变值上的惰性计算
+  （例如视图 `ChangeLog` 以 `functools.cached_property` 按需计算并保留的 `lines`、`effective_lines`）不算新缓存：结果随这个值存在，
+  由同一份内容算出，不会落后于事实源（owner 2026-12-11 选定）。
 - hook 直接加载工作区源码：每一步的中间状态都必须可运行；hook 导入的文件整体写入并先做导入与 `load_state_snapshot` 冒烟检查。
 
 ## 验收
 
 - `lint-imports`（全部合同）、守卫测试（含反例失败）、`ruff`、`mypy` 通过。
-- 全量测试通过，且除测试准备代码与两项删除对应的测试外，断言不变。
+- 全量测试通过，且除测试准备代码与附录中列出的断言外，断言不变。
 - 读取计数测试（COST）通过。
 - 守卫（合同、位置构造扫描、接口形态）通过，且每个反例都使其失败；清单中每个位置只出现在表中所列的负责模块。
 - 知识约束候选已提出并 bite-test 为"bites"；`keepsail knowledge check --changed`、`keepsail doc check` 与 `keepsail verify` 通过；
-  后继记录 `d-events-per-change-append-only-v2` 经 owner 认可，锚点改指它并复核后 reconcile；`d-state-pure-fold` 复核。
+  后继记录 `d-events-per-change-append-only-v2` 经 owner 认可，锚点改指它并复核后 reconcile。
 - `docs/implementation-architecture.md` 按 PRINCIPLE 更新。
 
 ## 范围（估计）
@@ -211,3 +227,64 @@ owner 与作者复盘后认定，评审不收敛的原因在计划本身：附�
   （`attestation.py`、`delivery_policy.py`、`pr_metadata.py`、`operation_log.py`、`value_report.py`）、`src/keepsail/adapters/`
   （`framework/openspec.py`、`framework/superpowers.py`）、`src/keepsail/gates/` 中使用上述接口的文件
 - 相应的单元、集成与端到端测试，及 `tests/` 中的测试辅助函数
+
+## 附录：相对 main 改了断言的测试（修订 4）
+
+对照方法：逐个测试函数比较 main `4c9ac32` 与 `76541e3` 中的断言语句（测试路径相对 `tests/`）。类别：
+M 为被删除的路径接口改为替代接口（例如 `change_events_path` → `changes.read`/`log()`、`derive_state(<路径>)` → `derive_state(<视图>)`、
+`gate_blocks_path` → `read_blocks`），检查的事实不变；+ 为只增加断言；D 为删除 `pending-reviews` 读取的后果；
+I 为接口改为值或"一个日志只记一个 Change"之后，旧断言比较的对象不复存在，改为在替代接口上检查对应的事实（各行写明）。
+合计 50 项：M 36、+ 2、D 6、I 6。
+
+| # | 测试 | 删/增 | 类别 | 说明 |
+|---|---|---|---|---|
+| 1 | `integration/cli/test_init.py::test_init_creates_all_subdirs` | -0/+1 | + | 只增加断言 |
+| 2 | `integration/cli/test_pr_emit_opened.py::test_invalid_slug_exits_1_before_emit` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 3 | `integration/cli/test_status.py::test_status_current_imported_source_is_not_also_stale_and_exhaustion_is_actionable` | 删除 | D | 删除 `pending-reviews` 读取的后果（见 INVENTORY） |
+| 4 | `integration/cli/test_status.py::test_status_invalidates_retained_receipts_when_packet_target_is_not_current_head` | -4/+2 | D | 删除 `pending-reviews` 读取的后果（见 INVENTORY） |
+| 5 | `integration/cli/test_status.py::test_status_json_carries_independent_review_progress` | -1/+3 | D | 删除 `pending-reviews` 读取的后果（见 INVENTORY） |
+| 6 | `integration/cli/test_status.py::test_status_shows_independent_review_progress` | -3/+5 | D | 删除 `pending-reviews` 读取的后果（见 INVENTORY） |
+| 7 | `integration/cli/test_status.py::test_status_shows_profile_even_without_source_instructions` | -1/+1 | D | 删除 `pending-reviews` 读取的后果（见 INVENTORY） |
+| 8 | `integration/daemon/test_hook_entry.py::test_allow_records_nothing` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 9 | `integration/lifecycle/test_knowledge_capture.py::test_a_doubt_is_traced_then_filed_and_is_never_a_record` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 10 | `integration/lifecycle/test_knowledge_capture.py::test_close_out_states_none_with_a_reason_or_lists_the_candidates` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 11 | `integration/lifecycle/test_knowledge_policy_bootstrap.py::test_first_candidate_completes_normal_delivery_without_authority` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 12 | `integration/lifecycle/test_plan_authority.py::test_added_fixture_completes_real_verification_under_same_approval` | -2/+2 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 13 | `integration/lifecycle/test_plan_authority.py::test_external_failure_and_empty_output_emit_no_core_review_events` | -2/+2 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 14 | `integration/lifecycle/test_trusted_check_execution.py::test_candidate_check_removal_runs_old_check_and_blocks_done` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 15 | `integration/store/test_writer_concurrency.py::test_process_race_single_slot_stays_ordered` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 16 | `integration/store/test_writer_concurrency.py::test_thread_race_single_slot_stays_ordered` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 17 | `unit/adapters/framework/test_openspec.py::test_observe_does_not_write_events` | -2/+2 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 18 | `unit/cli/test_implementation.py::test_reopen_returns_rejected_code_to_editing` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 19 | `unit/core/test_completion_transaction.py::test_process_exit_recovers_only_the_missing_suffix` | -2/+2 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 20 | `unit/core/test_completion_transaction.py::test_short_writes_and_interrupted_recovery_are_resumable` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 21 | `unit/core/test_emit_validation.py::test_emit_implementation_complete_needs_no_prior_verification` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 22 | `unit/core/test_emit_validation.py::test_emit_valid_path_succeeds` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 23 | `unit/core/test_emit_validation.py::test_find_ordering_violations_missing_file_is_empty` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 24 | `unit/core/test_emit_validation.py::test_find_ordering_violations_tolerates_malformed_line` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 25 | `unit/core/test_ledger_expansion.py::delivered` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 26 | `unit/core/test_ledger_expansion.py::test_ledger_prefix_hash_revision_and_snapshot_isolation` | -1/+3 | I | 接口改为值以后增加了断言（快照隔离） |
+| 27 | `unit/core/test_ledger_expansion.py::test_passing_lines_or_not_gives_identical_states_and_events` | -7/+8 | I | 删除了 lines= 参数，"传与不传结果相同"的对照无从比较；改为检查同一视图上的派生 |
+| 28 | `unit/core/test_paths.py::test_gate_blocks_path_is_under_harness` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 29 | `unit/core/test_paths.py::test_path_helpers` | -4/+4 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 30 | `unit/core/test_paths.py::test_pending_reviews_dir` | 删除 | D | 删除 `pending-reviews` 读取的后果（见 INVENTORY） |
+| 31 | `unit/core/test_paths.py::test_verification_path_helpers` | -1/+2 | M | 目录名 00:00:00Z→00-00-00Z：main 的调用方都先做 replace(":", "-")，new_run 也是如此，磁盘上的名字不变 |
+| 32 | `unit/core/test_reducer.py::test_reducer_prefix_consistency` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 33 | `unit/core/test_review_verdict.py::test_read_change_events_missing_file_returns_empty` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 34 | `unit/daemon/test_codex_context_hook.py::test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acquisition` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 35 | `unit/daemon/test_codex_context_hook.py::test_codex_complete_cli_returns_require_observed_root_turn` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 36 | `unit/sensors/test_dispatcher.py::test_dispatcher_refreshes_state_after_emit` | -1/+1 | M | 只改断言附带的消息文本 |
+| 37 | `unit/sensors/test_dispatcher.py::test_dispatcher_runs_matching` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 38 | `unit/sensors/test_dispatcher.py::test_dispatcher_skips_non_matching_sensors` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 39 | `unit/sensors/test_dispatcher.py::test_dispatcher_with_empty_sensors_list` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 40 | `unit/store/test_context.py::test_cleanup_keeps_legacy_raw_and_cleanup_failure_cannot_keep_old_epoch` | -5/+5 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 41 | `unit/store/test_gate_blocks.py::test_read_blocks_missing_file_is_empty` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 42 | `unit/store/test_gate_blocks.py::test_record_block_appends_not_overwrites` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 43 | `unit/store/test_gate_blocks.py::test_record_block_never_raises_when_dir_missing` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 44 | `unit/store/test_switch.py::test_former_log_with_only_finished_changes_switches_and_is_not_read_again` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 45 | `unit/store/test_writer.py::test_ordinary_batch_git_subject_keeps_the_live_knowledge_basis` | -3/+3 | I | 一个 writer 只对应一个 Change，场景由三个 Change 改为同一 Change；main 中第二个事件传 None，表示"从磁盘读未追加的 ledger"（读到的正是 prefix），head 传入 prefix 视图的值：知识基础相同，但不再读磁盘 |
+| 46 | `unit/store/test_writer.py::test_writer_appends_multiple_events` | -1/+1 | I | 一个 writer 只对应一个 Change，区分事件的方式由 change_id 改为 event_id |
+| 47 | `unit/store/test_writer.py::test_writer_appends_one_event` | -0/+1 | + | 只增加断言 |
+| 48 | `unit/store/test_writer.py::test_writer_lock_path_is_events_lock_sibling` | -1/+1 | M | 被删除的路径接口改为替代接口，检查的事实不变 |
+| 49 | `unit/store/test_writer.py::test_writer_multi_process_append_no_loss` | -1/+1 | I | 一个 writer 只对应一个 Change，区分事件的方式由 change_id 改为 event_id |
+| 50 | `unit/store/test_writer.py::test_writer_threaded_concurrent_append_no_loss` | -1/+1 | I | 一个 writer 只对应一个 Change，区分事件的方式由 change_id 改为 event_id |
