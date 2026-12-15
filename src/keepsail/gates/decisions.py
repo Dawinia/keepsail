@@ -115,5 +115,5 @@ SUGGESTIONS: dict[str, str] = {
 def entry_context_block(reasons: tuple[str, ...], *, state_available: bool = True) -> str | None:
     """Selected entry prerequisites only tighten an otherwise authorized edit."""
     if not state_available:
-        return "selected Change state unavailable"
+        return "selected Change state unavailable: " + "; ".join(reasons)
     return "context prerequisites: " + "; ".join(reasons) if reasons else None

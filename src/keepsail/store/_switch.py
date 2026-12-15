@@ -113,11 +113,10 @@ def _write_record(root: Path, record: dict[str, Any]) -> None:
 
 
 @contextmanager
-def _deciding(root: Path) -> Iterator[None]:
-    """Hold the switch lock; files that cannot be read or written refuse the switch."""
+def _deciding() -> Iterator[None]:
+    """Files that cannot be read or written refuse the switch."""
     try:
-        with exclusive_file_lock(_layout.switch_lock(root)):
-            yield
+        yield
     except OSError as exc:
         raise LogSwitchError(
             f"the one-time switch to per-Change logs cannot be decided ({exc})",
@@ -130,12 +129,13 @@ def ensure_switched(root: Path) -> None:
     The decision is serialized by a lock under .harness/changes/ and the record
     is re-checked once the lock is held, so concurrent first runs decide once.
     """
-    if switch_recorded(root):
-        return
-    with _deciding(root):
+    with _deciding():
         if switch_recorded(root):
             return
-        _decide(root)
+        with exclusive_file_lock(_layout.switch_lock(root)):
+            if switch_recorded(root):
+                return
+            _decide(root)
 
 
 def _decide(root: Path) -> None:
@@ -161,7 +161,7 @@ def switch_abandoning(root: Path, *, confirmed: list[str],
     between), nothing is recorded and LogSwitchError is raised. An empty
     `confirmed` list is accepted only when nothing is unfinished.
     """
-    with _deciding(root):
+    with _deciding(), exclusive_file_lock(_layout.switch_lock(root)):
         existing = read_switch_record(root)
         if existing is not None:
             return existing

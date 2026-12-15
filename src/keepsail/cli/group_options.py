@@ -74,6 +74,10 @@ def _redirect_hint(option_name: str, command_path: str) -> str:
     )
 
 
+_UNFOLDABLE_HINT = ("`keepsail state verify` shows which Change log this is about; an interrupted "
+                    "completion is resumed by `keepsail change recover-completion <change>`.")
+
+
 class GroupAwareCommand(click.Command):
     """A `click.Command` that detects mispositioned top-level flags.
 
@@ -86,7 +90,7 @@ class GroupAwareCommand(click.Command):
     def invoke(self, ctx: click.Context) -> Any:
         """Refusals any command that reads a Change can meet get one message each: the
         workspace has not switched to per-Change logs, which unfinished Change
-        governs cannot be established, and a Change's log cannot be read."""
+        governs cannot be established, and a Change's log cannot be read or interpreted."""
         import sys
 
         try:
@@ -99,6 +103,7 @@ class GroupAwareCommand(click.Command):
                 ("keepsail.store._switch", "LogSwitchError"),
                 ("keepsail.store.governing", "NotEstablished"),
                 ("keepsail.store._writer", "LogUnreadable"),
+                ("keepsail.core.events", "EventSchemaError"),
             ) if module in sys.modules]
             if not isinstance(exc, tuple(kinds)):
                 raise
@@ -107,8 +112,8 @@ class GroupAwareCommand(click.Command):
             from keepsail.exit_codes import EXIT_VALIDATION
 
             click.echo(format_error(subcommand=ctx.command_path.partition(" ")[2] or "keepsail",
-                                    message=exc.message,  # type: ignore[attr-defined]
-                                    hint=exc.hint), err=True)  # type: ignore[attr-defined]
+                                    message=getattr(exc, "message", str(exc)),
+                                    hint=getattr(exc, "hint", _UNFOLDABLE_HINT)), err=True)
             sys.exit(EXIT_VALIDATION)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:

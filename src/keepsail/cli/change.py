@@ -402,6 +402,20 @@ def _resume_inputs(root: Path, slug: str
     return inputs, inputs.states, None, log
 
 
+def _governing_inputs(root: Path) -> tuple[ChangeState, tuple[
+        Any, dict[str, ChangeState], Exception | None, ChangeLog]] | None:
+    """The governing Change with its `_resume_inputs`; None when there is none."""
+    governing = changes.governing_change(root)
+    if governing is None:
+        return None
+    try:
+        return governing, _resume_inputs(root, governing.change_id)
+    except (EventSchemaError, UnicodeDecodeError) as exc:  # the log moved on since
+        raise NotEstablished(
+            f"the log of Change {governing.change_id!r} cannot be interpreted ({exc})",
+            "Run `keepsail state verify`.", governing.change_id) from exc
+
+
 def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
                  log: ChangeLog, inputs: Any = None, failure: Exception | None = None) -> None:
     """Render the resume dump for a resolved (slug, ChangeState) and print it.
@@ -575,20 +589,19 @@ def resume(ctx: click.Context, slug: str | None) -> None:
     if slug is None:
         # No-arg active-change mode (best-effort, used by SessionStart hook).
         try:
-            governing = changes.governing_change(root)
-            found = None if governing is None else _resume_inputs(root, governing.change_id)
+            found = _governing_inputs(root)
         except (NotEstablished, LogSwitchError, LogUnreadable) as exc:
             _emit_not_established(ctx, exc)
             _emit_global_knowledge(ctx, root, about="the active Change could not be established")
             sys.exit(EXIT_OK)
-        if governing is None or found is None:
+        if found is None:
             # No active change: with an activated knowledge policy, the global records
             # still bind any work this session starts; otherwise nothing to inject.
             _emit_global_knowledge(ctx, root)
             sys.exit(EXIT_OK)
-        active = governing.change_id
-        inputs, derived, failure, log = found
-        _emit_resume(ctx, root, active, derived.get(active, governing), log, inputs, failure)
+        governing, (inputs, derived, failure, log) = found
+        _emit_resume(ctx, root, governing.change_id,
+                     derived.get(governing.change_id, governing), log, inputs, failure)
         sys.exit(EXIT_OK)
 
     inputs, derived, failure, log = _resume_inputs(root, slug)

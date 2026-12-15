@@ -44,6 +44,7 @@ from keepsail.store._summary import (
     SUMMARY_VERSION,
     read_finished,
     read_summary,
+    usable_conclusions,
 )
 from keepsail.store._switch import ensure_switched
 from keepsail.store._writer import read_log_bytes
@@ -69,9 +70,19 @@ def index_state(record: dict[str, Any]) -> ChangeState:
 
 # --- The list of finished Changes -------------------------------------------------------
 
-def _write_finished(root: Path, finished: frozenset[str]) -> None:
-    replace_bytes(_layout.finished_changes(root), json.dumps(
-        {"version": FINISHED_VERSION, "changes": sorted(finished)}).encode("utf-8"))
+def _save(path: Path, value: dict[str, Any], *, strict: bool = False) -> None:
+    """Replace one cache file. A cache that cannot be written makes the next reader
+    slower and nothing else, so that fails no command but a requested rebuild."""
+    try:
+        replace_bytes(path, json.dumps(value, sort_keys=True).encode("utf-8"))
+    except OSError:
+        if strict:
+            raise
+
+
+def _write_finished(root: Path, finished: frozenset[str], *, strict: bool = False) -> None:
+    _save(_layout.finished_changes(root),
+          {"version": FINISHED_VERSION, "changes": sorted(finished)}, strict=strict)
 
 
 def _note_finished(root: Path, change_id: str, finished: bool) -> None:
@@ -109,20 +120,7 @@ def fold(log: ChangeLog) -> dict[str, Any]:
             "state": None if derived is None else state_record(derived),
             "report": report_summary(list(log.lines), log.change_id),
             "checks": {tree: found for tree, found in conclusions_by_tree(events).items()
-                       if _usable_conclusions(found["check_conclusions"])}}
-
-
-def _usable_conclusions(value: object) -> bool:
-    """Whether `status` can show these conclusions; kept ones always are, so a summary
-    with others was not written by this code and is folded again."""
-    from keepsail.core.approval import ApprovalError
-    from keepsail.core.check_conclusions import validate_conclusions
-
-    try:
-        validate_conclusions(value)
-    except ApprovalError:
-        return False
-    return True
+                       if usable_conclusions(found["check_conclusions"])}}
 
 
 def _log_size(root: Path, change_id: str) -> int | None:
@@ -142,16 +140,14 @@ def _current_summary(root: Path, change_id: str, *, force: bool = False,
     size = _log_size(root, change_id)
     if not force:
         stored = read_summary(root, change_id)
-        if (stored is not None and stored["log_size"] == size and all(
-                _usable_conclusions(found["check_conclusions"])
-                for found in stored["checks"].values())):
+        if stored is not None and stored["log_size"] == size:
             return stored, False
     if after is not None and after.change_id == change_id and after.size == size:
         log = after
     else:
         log = ChangeLog(root, change_id, read_log_bytes(_layout.change_log(root, change_id)))
     summary = fold(log)
-    replace_bytes(path, json.dumps(summary, sort_keys=True).encode("utf-8"))
+    _save(path, summary, strict=force)
     return summary, True
 
 
@@ -165,7 +161,7 @@ def _refresh_all(root: Path, *, full: bool) -> tuple[dict[str, dict[str, Any]], 
         refolded += folded
     finished = frozenset(cid for cid, s in summaries.items() if _finished(s["state"]))
     if read_finished(root) != finished:
-        _write_finished(root, finished)
+        _write_finished(root, finished, strict=full)
     return summaries, refolded
 
 

@@ -120,7 +120,36 @@ def _switch_undecidable(root: Path, _monkeypatch: pytest.MonkeyPatch) -> None:
     (root / ".harness" / "changes" / ".switch.lock").mkdir(parents=True)
 
 
-@pytest.mark.parametrize("fault", [_log_content_unreadable, _switch_undecidable])
+def _switch_record_unreadable(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (root / ".harness").mkdir()
+    real = Path.is_file
+
+    def denied(self: Path) -> bool:
+        if self.name == ".switch.json":
+            raise PermissionError("access denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_file", denied)
+
+
+def _completion_cut_off_meanwhile(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another process completes the chosen Change and dies before the line's end."""
+    from keepsail.core.completion_transaction import encode_completion
+    from tests.unit.core.test_completion_transaction import pair
+
+    seed(root, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    real = changes.governing_change
+
+    def racing(where: Path) -> object:
+        found = real(where)
+        append_raw(root, "c1", encode_completion(pair()).decode("utf-8").rstrip("\n"))
+        return found
+
+    monkeypatch.setattr(changes, "governing_change", racing)
+
+
+@pytest.mark.parametrize("fault", [_log_content_unreadable, _switch_undecidable,
+                                   _switch_record_unreadable, _completion_cut_off_meanwhile])
 @pytest.mark.parametrize("argv", [("done",), ("verify",), ("change", "resume")],
                          ids=["done", "verify", "change resume"])
 def test_files_that_fail_around_the_question_are_explained_too(
@@ -130,7 +159,8 @@ def test_files_that_fail_around_the_question_are_explained_too(
     result = _run(tmp_path, *argv)
     said = result.stdout if argv[-1] == "resume" else result.stderr
     assert result.exit_code == (0 if argv[-1] == "resume" else 2), result.output
-    assert "cannot be read" in said or "cannot be decided" in said
+    assert ("cannot be read" in said or "cannot be decided" in said
+            or "not a complete single line" in said)
     assert result.exception is None or isinstance(result.exception, SystemExit)
 
 
@@ -147,6 +177,27 @@ def test_status_of_a_named_change_leaves_the_others_alone(
     monkeypatch.delenv("KEEPSAIL_CHANGE_ID")
     assert _run(tmp_path, "status").exit_code == 0  # about the workspace: completed
     assert summary.exists()
+
+
+@pytest.mark.parametrize("argv", [("status",), ("status", "c1"), ("change", "list"),
+                                  ("change", "resume")])
+def test_caches_that_cannot_be_written_fail_no_question(
+        tmp_path: Path, argv: tuple[str, ...]) -> None:
+    seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.ensure_switched(tmp_path)
+    _layout.change_summary(tmp_path, "c1").mkdir()
+    _layout.finished_changes(tmp_path).mkdir()
+    result = _run(tmp_path, *argv)
+    assert result.exit_code == 0, result.output
+    assert "c1" in result.stdout and "IMPLEMENTATION_IN_PROGRESS" in result.stdout
+
+
+def test_status_answers_when_the_state_lock_cannot_be_taken(tmp_path: Path) -> None:
+    seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.ensure_switched(tmp_path)
+    _layout.state_lock(tmp_path).mkdir()
+    result = _run(tmp_path, "status")
+    assert result.exit_code == 0 and result.stdout.startswith("c1: "), result.output
 
 
 def test_a_patch_file_that_is_not_text_is_refused(tmp_path: Path) -> None:

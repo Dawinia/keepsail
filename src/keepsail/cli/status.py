@@ -43,7 +43,7 @@ from keepsail.engineering.delivery_policy import (
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 from keepsail.gates.decisions import SUGGESTIONS
 from keepsail.store import changes
-from keepsail.store.changes import ChangeLog, LogUnreadable, NotEstablished
+from keepsail.store.changes import ChangeLog, NotEstablished
 
 
 class _ReviewProgress(TypedDict):
@@ -271,13 +271,13 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
         else:
             target = [governing]
             # Named: only that Change's files are looked at. Not named, the question was
-            # about the whole workspace, so its caches are completed like by any listing;
-            # a finished Change that cannot be read does not matter to the answer.
+            # about the whole workspace, so its caches are completed like by any listing.
+            # What fails there does not matter to the answer: its own log still tells.
             named = os.environ.get("KEEPSAIL_CHANGE_ID") == governing.change_id
             try:
                 listed = load_summaries(root, governing.change_id if named else None)
-            except LogUnreadable:
-                listed = load_summaries(root, governing.change_id)
+            except OSError:
+                listed, one_log = None, changes.read(root, governing.change_id)
 
     def _summary(cs: Any) -> dict[str, Any] | None:
         return listed.get(cs.change_id) if listed is not None else None

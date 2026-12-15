@@ -142,6 +142,11 @@ SUMMARY_FAULTS: dict[str, Callable[[Path], object]] = {
     "unknown framework": _edit_state(lambda s: s.update(_CLAIM, framework="WAT")),
     "another Change's": _edit_state(lambda s: s.update(_CLAIM, change_id="c2")),
     "no state": _edit(lambda s: s.update(state=None)),
+    "malformed conclusions": _edit(lambda s: (s["state"].update(_CLAIM), s.update(checks={
+        "tree": {"event_id": "e", "check_conclusions": {"records": None}}}))),
+    "malformed report": _edit(lambda s: (s["state"].update(_CLAIM), s["report"].update(events=[
+        {"id": "e", "type": "gate_bypassed", "ts": "t", "actor": ["WAT", "x"],
+         "payload": {}}]))),
 }
 LIST_FAULTS: dict[str, Callable[[Path], object]] = {
     "intact": lambda root: None,
@@ -266,6 +271,36 @@ def test_a_log_two_changes_share(tmp_path: Path, cached: bool) -> None:
         changes.refresh(tmp_path, "foo")
     with pytest.raises(NotEstablished, match="also holds events of 'Foo'"):
         governing_change(tmp_path)
+
+
+def test_a_summary_an_older_release_wrote_for_a_shared_log(tmp_path: Path) -> None:
+    """It recorded the state of the Change the directory is named after."""
+    from keepsail.store._index import state_record
+
+    append_raw(tmp_path, "foo", event_line("Foo", "intent_declared")
+               + event_line("foo", "intent_declared") + event_line("foo", "intent_abandoned"))
+    changes.refresh(tmp_path)
+    old = state_record(derive_state(value(tmp_path, "foo"))["foo"])
+    assert old["current_state"] == "ABANDONED"
+    _write_summary(tmp_path, {**_summary(tmp_path, "foo"), "state": old}, "foo")
+    changes.refresh(tmp_path)
+    changes.refresh(tmp_path, "foo")
+    with pytest.raises(NotEstablished, match="also holds events of 'Foo'"):
+        governing_change(tmp_path)
+
+
+def test_a_completion_cut_off_before_its_line_ended(tmp_path: Path) -> None:
+    from keepsail.core.completion_transaction import encode_completion
+    from tests.unit.core.test_completion_transaction import pair
+
+    seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    append_raw(tmp_path, "c1", encode_completion(pair()).decode("utf-8").rstrip("\n"))
+    journal = _layout.completion_journal(tmp_path, "c1")
+    journal.parent.mkdir()
+    journal.write_text("{}", encoding="utf-8")
+    with pytest.raises(NotEstablished) as caught:
+        governing_change(tmp_path)
+    assert "keepsail change recover-completion c1" in caught.value.hint
 
 
 def test_a_log_that_does_not_fold(tmp_path: Path) -> None:
@@ -468,6 +503,35 @@ def test_changes_that_never_stand_still(tmp_path: Path, monkeypatch: pytest.Monk
         tmp_path, "a", event_line("a", "verification_passed")), times=1000)
     with pytest.raises(NotEstablished, match="kept changing"):
         governing_change(tmp_path)
+
+
+def test_answers_while_the_caches_are_rebuilt(tmp_path: Path) -> None:
+    """Every replacement of a cache file meets readers that take no lock."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    seed(tmp_path, "c1", "PLAN_REJECTED")
+    seed(tmp_path, "done", "ARCHIVED", at="2026-07-03T00:00:00Z")
+    changes.refresh(tmp_path)
+
+    def rebuild() -> None:
+        for _ in range(20):
+            for cid in ("c1", "done"):
+                _layout.change_summary(tmp_path, cid).write_text("{")
+            changes.refresh(tmp_path)
+
+    def ask() -> set[tuple[str, str]]:
+        answers = set()
+        while not rebuilding.done():
+            found = governing_change(tmp_path)
+            assert found is not None
+            answers.add((found.change_id, found.current_state))
+        return answers
+
+    with ThreadPoolExecutor(4) as pool:
+        rebuilding = pool.submit(rebuild)
+        asked = [pool.submit(ask) for _ in range(3)]
+        assert all(a.result() <= {("c1", "PLAN_REJECTED")} for a in asked)
+        rebuilding.result()
 
 
 # --- Cost ----------------------------------------------------------------------------------

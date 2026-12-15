@@ -385,13 +385,18 @@ def session_entry(root: Path, session: str) -> dict[str, Any]:
 
 
 def bound_change(root: Path, session: str) -> str | None:
-    """The Change SESSION is bound to, or None when it is not bound to one (it never
-    started here, or its record cannot be read: `entry_readiness` says which)."""
-    try:
-        change = session_entry(root, session)["change_id"]
-    except (ValueError, KeyError, TypeError, OSError):
+    """The Change SESSION is bound to, or None when it never started here. Raises when
+    it did and its record cannot be read: which Change it is about is then unknown."""
+    if not session:
         return None
-    return change if isinstance(change, str) else None
+    pointer = _context_path(root, "sessions", digest_record(session) + ".json")
+    try:
+        pointer.stat()
+    except FileNotFoundError:
+        return None
+    change = session_entry(root, session)["change_id"]
+    validate_slug(change)
+    return str(change)
 
 
 def entry_command(entry: dict[str, Any], page: int = 1, *, bind: bool = False,
@@ -930,8 +935,8 @@ def context_gate_inputs(root: Path, change: str, session: str,
             reasons.append("selected lifecycle or approval snapshot unavailable/stale")
         return state, EntryReadiness(tuple(reasons), value["next_command"])
     except (ValueError, KeyError, TypeError, OSError) as exc:
-        return None, EntryReadiness((str(exc),),
-                                    "Set KEEPSAIL_CHANGE_ID and start the task session.")
+        return None, EntryReadiness((str(exc),), getattr(
+            exc, "hint", "Set KEEPSAIL_CHANGE_ID and start the task session."))
 
 
 def codex_patch_paths(root: Path, patch: Any) -> list[str]:

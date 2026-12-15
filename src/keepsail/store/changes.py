@@ -110,7 +110,10 @@ def has_log(root: Path, change_id: str) -> bool:
     invalid id). Like `read`, the first use runs the one-time switch decision."""
     path = _layout.change_log(root, change_id)
     ensure_switched(root)
-    return path.is_file()
+    try:
+        return path.is_file()
+    except OSError as exc:
+        raise LogUnreadable(change_id, exc) from exc
 
 
 def unchanged_since(root: Path, log: ChangeLog) -> bool:

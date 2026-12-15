@@ -192,8 +192,7 @@ def _read(root: Path, change_id: str) -> _Reading:
     except Exception as exc:  # whatever stops the log from being read or folded
         return _Reading(None, problem=NotEstablished(
             f"the log of Change {change_id!r}, {shown}, cannot be read "
-            f"({type(exc).__name__}: {exc})",
-            "Make that log readable again or restore it.", change_id))
+            f"({type(exc).__name__}: {exc})", _way_out(root, change_id), change_id))
     state = states.get(change_id)
     if state is None and any(line.strip() for line in log.content.split(b"\n")[:-1]):
         return _Reading(log.size, problem=NotEstablished(
@@ -207,6 +206,16 @@ def _read(root: Path, change_id: str) -> _Reading:
             "Two Changes share that log, which can happen where file names ignore case; keep "
             "only the events of one there.", change_id))
     return _Reading(log.size, state)
+
+
+def _way_out(root: Path, change_id: str) -> str:
+    try:
+        interrupted = _layout.completion_journal(root, change_id).is_file()
+    except (OSError, ValueError):
+        interrupted = False
+    if interrupted:
+        return f"Run `keepsail change recover-completion {change_id}`: its completion was cut off."
+    return "Make that log readable again or restore it."
 
 
 def _moved(root: Path, change_id: str, reading: _Reading) -> bool:

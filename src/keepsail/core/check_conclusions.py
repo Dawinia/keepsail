@@ -26,6 +26,12 @@ from typing import Any
 
 from keepsail.core.approval import ApprovalError, digest_record, is_attestation_path
 from keepsail.core.baseline_contract import builtin_check_contract
+from keepsail.core.conclusion_shape import (
+    CONCLUSIONS_VERSION,
+    RECORD_VERSION,
+    ConclusionShapeError,
+    check_shape,
+)
 from keepsail.core.events import Event
 from keepsail.core.git_facts import is_object_id, memoized, root_key
 from keepsail.core.git_objects import optional_blob_id
@@ -33,21 +39,11 @@ from keepsail.core.paths import is_runtime_path
 from keepsail.core.policy_obligations import check_definitions, required_rows
 from keepsail.core.scope_match import GitScopeError, resolve_commit
 
-CONCLUSIONS_VERSION = "check-conclusions/v1"
-RECORD_VERSION = "check-conclusion/v1"
-STATUSES = ("pass", "fail", "timeout", "spawn_error", "cancelled", "skipped", "no_conclusion")
 # The status of a multi-job CI check is its worst job, in this order.
 _SEVERITY = ("fail", "timeout", "spawn_error", "cancelled", "no_conclusion", "skipped")
 VERIFICATION_EVENTS = frozenset({"verification_passed", "verification_failed"})
-_CONCLUSIONS_KEYS = frozenset({"version", "checked_commit", "product_tree", "trusted_base",
-                               "required_checks_digest", "builtin_checks_version",
-                               "builtin_checks_digest", "records"})
-_RECORD_KEYS = frozenset({"version", "source", "id", "origin", "definition_digest", "ci",
-                          "status", "exit_code", "evidence", "reused_from", "checked_commit"})
 _RESULT_KEYS = frozenset({"id", "status", "exit_code", "duration_ms", "must_pass",
                           "output_digest"})
-_JOB_KEYS = frozenset({"name", "run_id", "url", "head_sha", "conclusion", "status",
-                       "workflow_run_id"})
 
 
 # --------------------------------------------------------------------------- #
@@ -187,64 +183,10 @@ def make_conclusions(*, checked_commit: str, tree: str, trusted_base: str,
 
 def validate_conclusions(value: object) -> dict[str, Any]:
     """Structural check of a ``check-conclusions/v1`` object (values are not trusted)."""
-    if (not isinstance(value, dict) or set(value) != _CONCLUSIONS_KEYS
-            or value["version"] != CONCLUSIONS_VERSION):
-        raise ApprovalError("check conclusions have missing or unknown fields")
-    for field_name in _CONCLUSIONS_KEYS - {"version", "records"}:
-        if not isinstance(value[field_name], str) or not value[field_name]:
-            raise ApprovalError(f"check conclusions need {field_name}")
-    records = value["records"]
-    if not isinstance(records, list):
-        raise ApprovalError("check conclusion records must be a list")
-    seen: set[tuple[str, str]] = set()
-    for record in records:
-        _validate_record(record)
-        key = (record["source"], record["id"])
-        if key in seen:
-            raise ApprovalError(f"duplicate check conclusion: {key[0]}/{key[1]}")
-        seen.add(key)
-    return value
-
-
-def _validate_record(record: object) -> None:
-    if (not isinstance(record, dict) or set(record) != _RECORD_KEYS
-            or record["version"] != RECORD_VERSION):
-        raise ApprovalError("check conclusion record has missing or unknown fields")
-    for key in ("source", "id", "definition_digest", "checked_commit"):
-        if not isinstance(record[key], str) or not record[key]:
-            raise ApprovalError(f"check conclusion record needs {key}")
-    if record["status"] not in STATUSES:
-        raise ApprovalError(f"unknown check conclusion status {record['status']!r}")
-    if record["reused_from"] is not None and (not isinstance(record["reused_from"], str)
-                                              or not record["reused_from"]):
-        raise ApprovalError("check conclusion reused_from must be an event id")
-    evidence = record["evidence"]
-    if not isinstance(evidence, dict) or not isinstance(evidence.get("digest"), str):
-        raise ApprovalError("check conclusion needs retained evidence and its digest")
-    if record["origin"] == "local":
-        if record["ci"] is not None or type(record["exit_code"]) is not int:
-            raise ApprovalError("local check conclusion needs an exit code and no CI facts")
-        if set(evidence) != {"digest", "result"}:
-            raise ApprovalError("local check evidence must hold the runner result")
-    elif record["origin"] == "ci":
-        ci = record["ci"]
-        if (record["exit_code"] is not None or not isinstance(ci, dict)
-                or set(ci) != {"workflow", "workflow_blob", "jobs"}
-                or not isinstance(ci["workflow"], str)
-                or not (ci["workflow_blob"] is None or isinstance(ci["workflow_blob"], str))
-                or not isinstance(ci["jobs"], list) or not ci["jobs"]
-                or any(not isinstance(job, dict) or set(job) != _JOB_KEYS
-                       or not isinstance(job["name"], str) for job in ci["jobs"])):
-            raise ApprovalError("CI check conclusion has invalid CI facts")
-        if set(evidence) != {"digest", "repository", "check_runs", "workflow_runs"}:
-            raise ApprovalError("CI check evidence must hold its repository and the raw check "
-                                "and workflow runs")
-        repository = evidence["repository"]
-        if (not isinstance(repository, str) or repository.count("/") != 1
-                or not all(repository.split("/"))):
-            raise ApprovalError("CI check evidence must name its repository as owner/name")
-    else:
-        raise ApprovalError("check conclusion origin must be local or ci")
+    try:
+        return check_shape(value)
+    except ConclusionShapeError as exc:
+        raise ApprovalError(str(exc)) from exc
 
 
 # --------------------------------------------------------------------------- #

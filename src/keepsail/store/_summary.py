@@ -19,7 +19,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, get_args
 
-from keepsail.core.events import Framework
+from keepsail.core.conclusion_shape import ConclusionShapeError, check_shape
+from keepsail.core.events import ActorType, Framework
 from keepsail.core.report_facts import REPORT_SUMMARY_VERSION
 from keepsail.core.state import STATES, TERMINAL_STATES, ChangeState
 from keepsail.store import _layout
@@ -114,6 +115,7 @@ def _report_event(value: dict[str, Any]) -> bool:
             <= {"id", "type", "ts", "actor", "payload", "change_id"}
             and all(_text(value[name]) for name in value if name not in ("actor", "payload"))
             and _texts(value["actor"]) and len(value["actor"]) == 2
+            and value["actor"][0] in get_args(ActorType)
             and _mapping(value["payload"]))
 
 
@@ -121,8 +123,9 @@ def _acceptance(value: object) -> bool:
     return (isinstance(value, dict) and set(value) == {"event_id", "actor", "ts", "payload"}
             and _text(value["event_id"]) and _text(value["ts"]) and _mapping(value["payload"])
             and isinstance(value["actor"], dict)
-            and set(value["actor"]) == {"type", "identifier"} and all(
-                _text(item) for item in value["actor"].values()))
+            and set(value["actor"]) == {"type", "identifier"}
+            and all(_text(item) for item in value["actor"].values())
+            and value["actor"]["type"] in get_args(ActorType))
 
 
 def _report(value: object) -> bool:
@@ -138,8 +141,23 @@ def _report(value: object) -> bool:
 def _checks(value: object) -> bool:
     return isinstance(value, dict) and all(
         isinstance(item, dict) and set(item) == {"event_id", "check_conclusions"}
-        and _text(item["event_id"]) and _mapping(item["check_conclusions"])
+        and _text(item["event_id"]) and usable_conclusions(item["check_conclusions"])
         for item in value.values())
+
+
+def usable_conclusions(value: object) -> bool:
+    try:
+        check_shape(value)
+    except (ConclusionShapeError, TypeError):  # TypeError: an unhashable value in a key
+        return False
+    return True
+
+
+def _names_another_change(report: dict[str, Any]) -> bool:
+    """Whether the log also held events of another Change (`core.report_facts` keeps
+    their id). It then stands for no state; older releases recorded one anyway."""
+    return (any("change_id" in event for event in report["events"])
+            or any(isinstance(item, list) for item in report["other_ts"]))
 
 
 def _load(path: Path) -> object:
@@ -154,15 +172,15 @@ def read_summary(root: Path, change_id: str) -> dict[str, Any] | None:
     """The Change's stored summary, or None unless every field is as written now.
 
     Whether it is current is the caller's question: `log_size` must equal the size
-    of the log it stands for. What the conclusions under `checks` contain is checked
-    by the one reader that uses them (`_index`): the hook does not load that contract."""
+    of the log it stands for."""
     data = _load(_layout.change_summary(root, change_id))
     if (not isinstance(data, dict)
             or set(data) != {"version", "log_size", "state", "report", "checks"}
             or data["version"] != SUMMARY_VERSION
             or type(data["log_size"]) is not int
             or not (data["state"] is None or decode_state(change_id, data["state"]))
-            or not _report(data["report"]) or not _checks(data["checks"])):
+            or not _report(data["report"]) or not _checks(data["checks"])
+            or (data["state"] is not None and _names_another_change(data["report"]))):
         return None
     return data
 

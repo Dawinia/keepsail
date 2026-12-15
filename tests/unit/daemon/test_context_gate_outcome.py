@@ -117,6 +117,45 @@ def test_the_allowances_of_another_named_change_do_not_apply(
     assert not _blocked(mode, run(file=".harness/scratch/change-a/notes.md"))
 
 
+def test_a_binding_that_cannot_be_read_blocks(
+        tmp_path: Path, bound: tuple[str, Run], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Which Change the session is about is unknown then, also when one is named."""
+    from keepsail.core.approval import digest_record
+    from keepsail.store.context import _context_path
+
+    mode, run = bound
+    seed(tmp_path, "draft", "INTENT_DECLARED")
+    monkeypatch.setenv("KEEPSAIL_CHANGE_ID", "draft")
+    _context_path(tmp_path, "sessions", digest_record(SESSION) + ".json").write_text("{")
+    assert _blocked(mode, run(file="docs/plans/draft.md"))
+
+
+def test_the_reason_names_the_log_that_cannot_be_read(
+        tmp_path: Path, bound: tuple[str, Run], monkeypatch: pytest.MonkeyPatch) -> None:
+    mode, run = bound
+    real = Path.read_bytes
+
+    def denied(self: Path) -> bytes:
+        if self.name == "events.jsonl" and self.parent.name == "change-a":
+            raise PermissionError("access denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    result = run()
+    assert _blocked(mode, result)
+    said = result[1] + result[2]
+    assert "change-a/events.jsonl" in said and "access denied" in said
+    assert "readable again" in said
+
+
+def test_outside_a_workspace_nothing_is_guarded(
+        bound: tuple[str, Run], monkeypatch: pytest.MonkeyPatch,
+        tmp_path_factory: pytest.TempPathFactory) -> None:
+    _mode, run = bound
+    monkeypatch.chdir(tmp_path_factory.mktemp("elsewhere"))
+    assert run() == (0, "", "")
+
+
 def test_a_bound_change_that_finished_still_governs_its_session(
         tmp_path: Path, bound: tuple[str, Run]) -> None:
     """The edit is blocked on the finished Change; the later one is not chosen instead."""
