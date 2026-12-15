@@ -47,6 +47,17 @@ def check_shape(value: object) -> dict[str, Any]:
     return value
 
 
+def _text_or_none(value: object) -> bool:
+    return value is None or isinstance(value, str)
+
+
+def _is_job(job: object) -> bool:
+    return (isinstance(job, dict) and set(job) == _JOB_KEYS and isinstance(job["name"], str)
+            and all(_text_or_none(job[key]) for key in ("url", "head_sha", "conclusion", "status"))
+            and all(job[key] is None or type(job[key]) is int
+                    for key in ("run_id", "workflow_run_id")))
+
+
 def _validate_record(record: object) -> None:
     if (not isinstance(record, dict) or set(record) != _RECORD_KEYS
             or record["version"] != RECORD_VERSION):
@@ -70,7 +81,9 @@ def _validate_record(record: object) -> None:
         result = evidence["result"]
         if (not isinstance(result, dict) or set(result) != RESULT_KEYS
                 or not isinstance(result["id"], str) or result["status"] not in STATUSES
-                or type(result["exit_code"]) is not int):
+                or type(result["exit_code"]) is not int or type(result["duration_ms"]) is not int
+                or not isinstance(result["must_pass"], bool)
+                or not _text_or_none(result["output_digest"])):
             raise ConclusionShapeError("local check evidence holds a malformed runner result")
     elif record["origin"] == "ci":
         ci = record["ci"]
@@ -79,14 +92,16 @@ def _validate_record(record: object) -> None:
                 or not isinstance(ci["workflow"], str)
                 or not (ci["workflow_blob"] is None or isinstance(ci["workflow_blob"], str))
                 or not isinstance(ci["jobs"], list) or not ci["jobs"]
-                or any(not isinstance(job, dict) or set(job) != _JOB_KEYS
-                       or not isinstance(job["name"], str) for job in ci["jobs"])):
+                or not all(_is_job(job) for job in ci["jobs"])):
             raise ConclusionShapeError("CI check conclusion has invalid CI facts")
         if set(evidence) != {"digest", "repository", "check_runs", "workflow_runs"}:
             raise ConclusionShapeError("CI check evidence must hold its repository and the raw "
                                        "check and workflow runs")
-        if not all(isinstance(evidence[key], list) for key in ("check_runs", "workflow_runs")):
-            raise ConclusionShapeError("CI check evidence must hold its runs as lists")
+        # What each run holds is the host's own format, retained as it was read.
+        if not all(isinstance(evidence[key], list)
+                   and all(isinstance(run, dict) for run in evidence[key])
+                   for key in ("check_runs", "workflow_runs")):
+            raise ConclusionShapeError("CI check evidence must hold its runs as lists of objects")
         repository = evidence["repository"]
         if (not isinstance(repository, str) or repository.count("/") != 1
                 or not all(repository.split("/"))):

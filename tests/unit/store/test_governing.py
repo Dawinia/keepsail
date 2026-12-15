@@ -353,6 +353,55 @@ def test_change_records_are_never_probed_with_a_test_that_hides_failures() -> No
     assert found == []
 
 
+def _leaves(value: object, path: tuple = ()) -> list[tuple]:
+    """The path of every value in a summary whose form is fixed. What a payload, a scope
+    or a host's check run holds is kept as it was in the log, whatever it is."""
+    if path and path[-1] in {"payload", "scope", "check_runs", "workflow_runs"}:
+        return [path]
+    if isinstance(value, dict) and value:
+        return [leaf for key, item in value.items() for leaf in _leaves(item, (*path, key))]
+    if isinstance(value, list) and value:
+        return [leaf for i, item in enumerate(value) for leaf in _leaves(item, (*path, i))]
+    return [] if isinstance(value, dict) else [path]
+
+
+def test_every_field_of_a_summary_is_decoded(tmp_path: Path) -> None:
+    """Whichever one field is malformed, the summary is not used."""
+    from copy import deepcopy
+
+    from keepsail.store._summary import read_summary
+
+    seed(tmp_path, "c1", "PLAN_REJECTED")
+    append_raw(tmp_path, "c1", event_line("c1", "gate_bypassed"))
+    changes.refresh(tmp_path)
+    job = {"name": "lint", "run_id": 1, "url": "u", "head_sha": "h", "conclusion": "success",
+           "status": "completed", "workflow_run_id": 2}
+    ci = _conclusions(
+        id="y", origin="ci", exit_code=None, reused_from="e0",
+        ci={"workflow": "w", "workflow_blob": "b", "jobs": [job]},
+        evidence={"digest": "d", "repository": "o/r", "check_runs": [{}], "workflow_runs": [{}]})
+    good = {**_summary(tmp_path), "checks": _conclusions()}
+    records = good["checks"]["tree"]["check_conclusions"]["records"]
+    records += ci["tree"]["check_conclusions"]["records"]
+    good["report"]["acceptance"] = {"event_id": "e", "ts": "t", "payload": {},
+                                    "actor": {"type": "human", "identifier": "x"}}
+    assert good["report"]["events"], "a reported event is covered too"
+    _write_summary(tmp_path, good)
+    assert read_summary(tmp_path, "c1") == good
+
+    accepted = []
+    for path in _leaves(good):
+        bad = deepcopy(good)
+        target = bad
+        for step in path[:-1]:
+            target = target[step]
+        target[path[-1]] = [{"not": "this"}, 1.5]
+        _write_summary(tmp_path, bad)
+        if read_summary(tmp_path, "c1") is not None:
+            accepted.append(path)
+    assert accepted == []
+
+
 def _cannot_stat(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
     real = os.stat
 
