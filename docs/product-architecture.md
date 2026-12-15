@@ -49,6 +49,13 @@ handling of governed deviations (F1), and revisable rather than write-only knowl
 (F3). They do not uniquely derive event logs, hooks, formats, fixed state names,
 CI or any particular storage or retrieval system.
 
+Recorded authority is read from its authoritative record. A derived view such as a cache, index or summary may speed up that
+reading, but its absence or unreadability does not show that no commitment applies: while the authoritative record can be
+read, control follows it (required by the confirmed approval choices, since a derived-view fault is not a commitment change);
+when it cannot be read, control does not proceed as though the commitment were absent (required by F1 and the approved-plan
+choice). Overriding that outcome is a visible, human-only deviation (F1); an override that cannot be recorded where it
+normally would be is disclosed rather than silent (selected by the product owner, 2026-12-08).
+
 The following are confirmed product choices, not unique deductions:
 
 - Implementation requires an approved plan. Approval grants autonomy within
