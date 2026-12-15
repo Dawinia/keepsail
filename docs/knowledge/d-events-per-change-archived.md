@@ -1,6 +1,6 @@
 ---
 id: d-events-per-change-archived
-status: proposed
+status: retired
 authority: constraint
 applies_to:
   global: true
@@ -8,6 +8,19 @@ source:
 - plan revision 10 of 2026-12-08-gate-source-of-truth (first filed in b9f8a55)
 - 're-filed on 2026-12-15 with its original text only so that the owner can reject
   it: the branch that held it was replaced'
+recognition:
+  decision: reject
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-15T16:14:18.165575Z'
+  change_id: 2026-12-08-gate-source-of-truth
+  fields_digest: sha256:1a6342cf0b1ef3c1958c13b5fc460ea8df07b8a9f489d5f9ec31ebf193e2523a
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-15T16:14:18.165575Z'
+    statement: interactive confirmation 'recognize 2' of reject for d-gate-source-of-truth
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), d-events-per-change-archived
+      (applies_to, authority, status, superseded_by, supersedes, text_hash)
 proposed:
   change: 2026-12-08-gate-source-of-truth
   at: '2026-12-15T15:58:50.104853Z'
