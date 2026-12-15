@@ -17,8 +17,9 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
+from keepsail.core.events import Framework
 from keepsail.core.report_facts import REPORT_SUMMARY_VERSION
 from keepsail.core.state import STATES, TERMINAL_STATES, ChangeState
 from keepsail.store import _layout
@@ -33,6 +34,14 @@ SUMMARY_FIELDS = ("change_id", "current_state", "framework", "last_event_id", "l
 
 def _text(value: object) -> bool:
     return isinstance(value, str)
+
+
+def _state(value: object) -> bool:
+    return isinstance(value, str) and value in STATES
+
+
+def _framework(value: object) -> bool:
+    return isinstance(value, str) and value in get_args(Framework)
 
 
 def _optional_text(value: object) -> bool:
@@ -62,8 +71,8 @@ def _counts(value: object) -> bool:
 # Every field of `ChangeState` with what it must be (a test keeps the two in step).
 STATE_FIELDS: dict[str, Callable[[object], bool]] = {
     "change_id": _text,
-    "current_state": _text,
-    "framework": _text,
+    "current_state": _state,
+    "framework": _framework,
     "last_event_id": _text,
     "last_event_type": _text,
     "last_event_at": _text,
@@ -92,7 +101,7 @@ def decode_state(change_id: str, record: object) -> ChangeState | None:
     if not isinstance(record, dict) or record.get("change_id") != change_id:
         return None
     current = record.get("current_state")
-    if not isinstance(current, str) or current not in STATES:
+    if not _state(current):
         return None
     names = set(SUMMARY_FIELDS) if current in TERMINAL_STATES else set(STATE_FIELDS)
     if set(record) != names or not all(STATE_FIELDS[name](record[name]) for name in names):
@@ -100,12 +109,30 @@ def decode_state(change_id: str, record: object) -> ChangeState | None:
     return ChangeState(**record)
 
 
+def _report_event(value: dict[str, Any]) -> bool:
+    return ({"id", "type", "ts", "actor", "payload"} <= set(value)
+            <= {"id", "type", "ts", "actor", "payload", "change_id"}
+            and all(_text(value[name]) for name in value if name not in ("actor", "payload"))
+            and _texts(value["actor"]) and len(value["actor"]) == 2
+            and _mapping(value["payload"]))
+
+
+def _acceptance(value: object) -> bool:
+    return (isinstance(value, dict) and set(value) == {"event_id", "actor", "ts", "payload"}
+            and _text(value["event_id"]) and _text(value["ts"]) and _mapping(value["payload"])
+            and isinstance(value["actor"], dict)
+            and set(value["actor"]) == {"type", "identifier"} and all(
+                _text(item) for item in value["actor"].values()))
+
+
 def _report(value: object) -> bool:
     return (isinstance(value, dict)
             and set(value) == {"version", "events", "other_ts", "acceptance"}
             and value["version"] == REPORT_SUMMARY_VERSION
-            and _mappings(value["events"]) and isinstance(value["other_ts"], list)
-            and _optional_mapping(value["acceptance"]))
+            and _mappings(value["events"]) and all(_report_event(e) for e in value["events"])
+            and isinstance(value["other_ts"], list)
+            and all(_text(t) or (_texts(t) and len(t) == 2) for t in value["other_ts"])
+            and (value["acceptance"] is None or _acceptance(value["acceptance"])))
 
 
 def _checks(value: object) -> bool:
@@ -127,7 +154,8 @@ def read_summary(root: Path, change_id: str) -> dict[str, Any] | None:
     """The Change's stored summary, or None unless every field is as written now.
 
     Whether it is current is the caller's question: `log_size` must equal the size
-    of the log it stands for."""
+    of the log it stands for. What the conclusions under `checks` contain is checked
+    by the one reader that uses them (`_index`): the hook does not load that contract."""
     data = _load(_layout.change_summary(root, change_id))
     if (not isinstance(data, dict)
             or set(data) != {"version", "log_size", "state", "report", "checks"}

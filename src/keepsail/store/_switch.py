@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -110,6 +112,18 @@ def _write_record(root: Path, record: dict[str, Any]) -> None:
         raise
 
 
+@contextmanager
+def _deciding(root: Path) -> Iterator[None]:
+    """Hold the switch lock; files that cannot be read or written refuse the switch."""
+    try:
+        with exclusive_file_lock(_layout.switch_lock(root)):
+            yield
+    except OSError as exc:
+        raise LogSwitchError(
+            f"the one-time switch to per-Change logs cannot be decided ({exc})",
+            "Make .harness/changes readable and writable, then run the command again.") from exc
+
+
 def ensure_switched(root: Path) -> None:
     """Return when per-Change logs are in use; raise LogSwitchError otherwise.
 
@@ -118,7 +132,7 @@ def ensure_switched(root: Path) -> None:
     """
     if switch_recorded(root):
         return
-    with exclusive_file_lock(_layout.switch_lock(root)):
+    with _deciding(root):
         if switch_recorded(root):
             return
         _decide(root)
@@ -147,7 +161,7 @@ def switch_abandoning(root: Path, *, confirmed: list[str],
     between), nothing is recorded and LogSwitchError is raised. An empty
     `confirmed` list is accepted only when nothing is unfinished.
     """
-    with exclusive_file_lock(_layout.switch_lock(root)):
+    with _deciding(root):
         existing = read_switch_record(root)
         if existing is not None:
             return existing

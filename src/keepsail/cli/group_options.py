@@ -84,20 +84,21 @@ class GroupAwareCommand(click.Command):
     """
 
     def invoke(self, ctx: click.Context) -> Any:
-        """Two refusals any command that reads a Change can meet get one message each: the
-        workspace has not switched to per-Change logs, and which unfinished Change
-        governs cannot be established."""
+        """Refusals any command that reads a Change can meet get one message each: the
+        workspace has not switched to per-Change logs, which unfinished Change
+        governs cannot be established, and a Change's log cannot be read."""
         import sys
 
         try:
             return super().invoke(ctx)
         except Exception as exc:
             # Not imported eagerly: the store pulls in the file lock (fcntl), which
-            # the lazy root/init path must not load. Either error can only have been
+            # the lazy root/init path must not load. Each error can only have been
             # raised if its module was imported.
             kinds = [getattr(sys.modules[module], name) for module, name in (
                 ("keepsail.store._switch", "LogSwitchError"),
                 ("keepsail.store.governing", "NotEstablished"),
+                ("keepsail.store._writer", "LogUnreadable"),
             ) if module in sys.modules]
             if not isinstance(exc, tuple(kinds)):
                 raise

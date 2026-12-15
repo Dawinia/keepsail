@@ -127,7 +127,7 @@ def _hint(root: Path, session: str) -> dict[str, Any] | None:
 
 def run_context_hook(event: str, cli: str | None) -> None:
     from keepsail.core.paths import find_harness_root
-    from keepsail.daemon.hook_entry import decide_codex_edit, tell_codex
+    from keepsail.daemon.hook_entry import decide_codex_edit, read_call, tell_codex
     from keepsail.gates import GateDecision
 
     names = {"session-start": "SessionStart", "user-prompt-submit": "UserPromptSubmit",
@@ -138,7 +138,7 @@ def run_context_hook(event: str, cli: str | None) -> None:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     try:
-        payload = json.load(sys.stdin)
+        payload = read_call()
         root = find_harness_root(Path.cwd())
         if (not isinstance(payload, dict) or payload.get("hook_event_name") != names[event]
                 or not callback_matches_workspace(root, payload.get("cwd"))):

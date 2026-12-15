@@ -384,6 +384,16 @@ def session_entry(root: Path, session: str) -> dict[str, Any]:
     return read_entry(root, value["entry_id"])
 
 
+def bound_change(root: Path, session: str) -> str | None:
+    """The Change SESSION is bound to, or None when it is not bound to one (it never
+    started here, or its record cannot be read: `entry_readiness` says which)."""
+    try:
+        change = session_entry(root, session)["change_id"]
+    except (ValueError, KeyError, TypeError, OSError):
+        return None
+    return change if isinstance(change, str) else None
+
+
 def entry_command(entry: dict[str, Any], page: int = 1, *, bind: bool = False,
                   finalize: bool = False) -> str:
     selection: tuple[str | int, ...] = ("--entry", entry["entry_id"], "--page", page)

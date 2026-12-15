@@ -134,8 +134,9 @@ def gate_check(
 
     Manual/CI/debug entry to the pre-tool-use gate; the click-less
     `keepsail-hook` binary is the hot path. Both decide **in-process**
-    through the same function, so they cannot disagree — NO daemon. An answer
-    that cannot be established is a block that says why.
+    through the same function — NO daemon. An answer that cannot be established is
+    a block that says why. Without `--agent codex` this command reports what the
+    gate decides also while `.harness/gate-disabled` lets edits through.
     The four cold-path gate names (`pre-commit`, `pre-push`,
     `pr-open`, `pr-merge`) are part of the ratified command surface but are not
     yet wired in v0.1 (Phase 12/13).
@@ -165,10 +166,14 @@ def gate_check(
     from keepsail.daemon.hook_entry import decide_codex_patch, decide_edit
 
     if agent == "codex":
+        try:
+            patch = Path(patch_file).read_text(encoding="utf-8") if patch_file else ""
+        except (OSError, UnicodeDecodeError) as exc:
+            click.echo(format_error(subcommand="gate check",
+                                    message=f"--patch-file cannot be read ({exc})"), err=True)
+            sys.exit(EXIT_VALIDATION)
         result, state = decide_codex_patch(
-            root, session_id or "", turn_id or "",
-            Path(patch_file).read_text(encoding="utf-8") if patch_file else "", change_id,
-        )
+            root, session_id or "", turn_id or "", patch, change_id)
         decided_on = state.change_id if state is not None else change_id
     elif agent or session_id:
         result, decided_on, state = decide_edit(

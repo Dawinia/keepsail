@@ -188,17 +188,24 @@ def _read(root: Path, change_id: str) -> _Reading:
         from keepsail.core.reducer import derive_state
 
         log = ChangeLog(root, change_id, path.read_bytes(), present=True)
-        state = derive_state(log).get(change_id)
+        states = derive_state(log)
     except Exception as exc:  # whatever stops the log from being read or folded
         return _Reading(None, problem=NotEstablished(
             f"the log of Change {change_id!r}, {shown}, cannot be read "
             f"({type(exc).__name__}: {exc})",
             "Make that log readable again or restore it.", change_id))
+    state = states.get(change_id)
     if state is None and any(line.strip() for line in log.content.split(b"\n")[:-1]):
         return _Reading(log.size, problem=NotEstablished(
             f"the log of Change {change_id!r}, {shown}, holds complete lines but no "
             "event of that Change",
             "Restore that log; `keepsail state verify` lists what is wrong.", change_id))
+    others = sorted(set(states) - {change_id})
+    if others:
+        return _Reading(log.size, problem=NotEstablished(
+            f"the log of Change {change_id!r}, {shown}, also holds events of {others[0]!r}",
+            "Two Changes share that log, which can happen where file names ignore case; keep "
+            "only the events of one there.", change_id))
     return _Reading(log.size, state)
 
 

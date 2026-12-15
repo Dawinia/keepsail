@@ -114,7 +114,7 @@ def _queue_summary(root: Path) -> dict[str, Any] | None:
 def run_context_hook(event: str, cli: str | None) -> None:
     """Explicit opt-in dispatch; read/diagnostic hooks never block the whole turn."""
     from keepsail.core.paths import find_harness_root
-    from keepsail.daemon.hook_entry import _decide, _format_block, tell_claude
+    from keepsail.daemon.hook_entry import _decide, _format_block, read_call, tell_claude
     from keepsail.gates.decisions import CONTEXT_EDIT_TOOLS
 
     names = {"session-start": "SessionStart", "user-prompt-submit": "UserPromptSubmit",
@@ -122,7 +122,7 @@ def run_context_hook(event: str, cli: str | None) -> None:
     if event not in names:
         return
     try:
-        payload = json.load(sys.stdin)
+        payload = read_call()
         root = find_harness_root(Path.cwd())
         if (not isinstance(payload, dict) or payload.get("hook_event_name") != names[event]
                 or not callback_matches_workspace(root, payload.get("cwd"))):

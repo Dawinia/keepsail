@@ -18,8 +18,8 @@ answer. How both are read is `_summary`'s.
 A command about one Change (every emit path, `status <change>`) reads and writes
 only that Change's log, its summary and its entry in the list; after an append the
 caller hands over the log value the append returned, so the log is not read again
-when its size still matches. Listing commands (`change list`, `status` without a
-Change, `report`) read every Change's summary, re-fold only a missing or stale
+when its size still matches. Listing commands (`change list`, `status` when no Change
+is named, `report`) read every Change's summary, re-fold only a missing or stale
 one, and complete the list. `state rebuild` rebuilds every summary and the list.
 
 Concurrency: an exclusive lock on the state lock serializes refreshes. Lock order
@@ -100,12 +100,29 @@ def fold(log: ChangeLog) -> dict[str, Any]:
     from keepsail.core.report_facts import report_summary
     from keepsail.core.review_verdict import read_change_events
 
-    derived = derive_state(log).get(log.change_id)
+    states = derive_state(log)
+    # A log that also holds another Change's events stands for neither: no state, so
+    # the Change is neither listed nor recorded as finished.
+    derived = states.get(log.change_id) if len(states) == 1 else None
     events = read_change_events(log, log.change_id)
     return {"version": SUMMARY_VERSION, "log_size": log.size,
             "state": None if derived is None else state_record(derived),
             "report": report_summary(list(log.lines), log.change_id),
-            "checks": conclusions_by_tree(events)}
+            "checks": {tree: found for tree, found in conclusions_by_tree(events).items()
+                       if _usable_conclusions(found["check_conclusions"])}}
+
+
+def _usable_conclusions(value: object) -> bool:
+    """Whether `status` can show these conclusions; kept ones always are, so a summary
+    with others was not written by this code and is folded again."""
+    from keepsail.core.approval import ApprovalError
+    from keepsail.core.check_conclusions import validate_conclusions
+
+    try:
+        validate_conclusions(value)
+    except ApprovalError:
+        return False
+    return True
 
 
 def _log_size(root: Path, change_id: str) -> int | None:
@@ -125,7 +142,9 @@ def _current_summary(root: Path, change_id: str, *, force: bool = False,
     size = _log_size(root, change_id)
     if not force:
         stored = read_summary(root, change_id)
-        if stored is not None and stored["log_size"] == size:
+        if (stored is not None and stored["log_size"] == size and all(
+                _usable_conclusions(found["check_conclusions"])
+                for found in stored["checks"].values())):
             return stored, False
     if after is not None and after.change_id == change_id and after.size == size:
         log = after
@@ -170,9 +189,14 @@ def refresh(root: Path, change_id: str | None = None, *, full: bool = False,
         return int(folded)
 
 
-def load_summaries(root: Path) -> dict[str, dict[str, Any]]:
+def load_summaries(root: Path, change_id: str | None = None) -> dict[str, dict[str, Any]]:
     """Every Change's summary (a listing command): stale or missing ones are
-    rebuilt from their own log once; no current summary's log is read."""
+    rebuilt from their own log once; no current summary's log is read. With
+    CHANGE_ID only that Change's files are looked at."""
     ensure_switched(root)
     with exclusive_file_lock(_layout.state_lock(root)):
-        return _refresh_all(root, full=False)[0]
+        if change_id is None:
+            return _refresh_all(root, full=False)[0]
+        if _log_size(root, change_id) is None:
+            return {}
+        return {change_id: _current_summary(root, change_id)[0]}

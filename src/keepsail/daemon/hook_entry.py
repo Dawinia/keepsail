@@ -45,7 +45,8 @@ daemon on the decision path.
   established, or any error on the way to it: BLOCK, in every mode, saying why and
   the way out (a missing answer is not "no constraint").
 - A call shape we don't understand still ALLOWs (Axiom 1: prevent, don't punish):
-  empty argv, no .harness/, malformed stdin and an unknown --agent.
+  empty argv, no .harness/, stdin that is not a JSON object and an unknown --agent.
+  Input that could not be read is not one: it is an error on the way and BLOCKs.
 - With `.harness/gate-disabled` everything is allowed and the bypass is recorded in
   the governing Change; when it could not be recorded, the caller is told.
 
@@ -77,6 +78,18 @@ _HALT_HINT = (
     "Do NOT bypass the gate yourself."
 )
 _OVERRIDE_HINT = "A human may override with .harness/gate-disabled (recorded)."
+
+
+def read_call() -> Any:
+    """The JSON value the agent sent on stdin. Agents write UTF-8 whatever the console's
+    encoding is, so the bytes are decoded here and not by `sys.stdin`.
+
+    Raises `json.JSONDecodeError` for text that is not JSON; anything else that is
+    raised means the input could not be read."""
+    import json
+
+    raw = getattr(sys.stdin, "buffer", sys.stdin).read()
+    return json.loads(raw)
 
 
 class Verdict(NamedTuple):
@@ -181,27 +194,31 @@ def tell_codex(notice: str) -> None:
     json.dump({"systemMessage": notice}, sys.stdout)
 
 
+def _decide_call(*, with_file: bool) -> Verdict:
+    """Decide on the call described on stdin; WITH_FILE when the agent names the file."""
+    import json
+
+    try:
+        data = read_call()
+    except json.JSONDecodeError:
+        return Verdict("allow", "stdin is not JSON")
+    except Exception as exc:
+        return _decide("(unreadable call)", None, unread=exc)
+    tool = data.get("tool_name") if isinstance(data, dict) else None
+    if not tool:
+        return Verdict("allow", "no tool named")
+    tool_input = data.get("tool_input")
+    file = tool_input.get("file_path") if with_file and isinstance(tool_input, dict) else None
+    return _decide(tool, file)
+
+
 def _run_claude_code_shim() -> None:
     """Claude Code mode: stdin JSON in, exit 0 = ALLOW, exit 2 = BLOCK.
 
     Claude Code feeds PreToolUse input as a JSON object on stdin and treats
-    exit 2 (only) as a block. Malformed / non-object stdin fails open.
+    exit 2 (only) as a block. Stdin that is not a JSON object fails open.
     """
-    import json
-
-    try:
-        data = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
-        sys.exit(0)  # malformed input → fail-open ALLOW
-    if not isinstance(data, dict):
-        sys.exit(0)
-    tool = data.get("tool_name") or ""
-    if not tool:
-        sys.exit(0)
-    tool_input = data.get("tool_input")
-    file = tool_input.get("file_path") if isinstance(tool_input, dict) else None
-
-    verdict = _decide(tool, file)
+    verdict = _decide_call(with_file=True)
     if verdict.decision == "block":
         sys.stderr.write(_format_block(verdict.reason, verdict.suggested) + "\n")
         sys.exit(2)  # Claude Code: exit 2 = block + stderr → model
@@ -216,23 +233,13 @@ def _run_codex_shim() -> None:
     Codex feeds PreToolUse input as a JSON object on stdin (`tool_name`,
     `tool_input.command`) and treats `hookSpecificOutput.permissionDecision:
     "deny"` printed on stdout as a block (the decision lives in the JSON, not the
-    exit code — so we exit 0). Malformed / non-object / missing tool → fail-open
-    ALLOW (exit 0, no output). Codex gives a `command`, not a `file_path`, so the
-    gate decides on lifecycle state with `file=None`.
+    exit code — so we exit 0). Not a JSON object / missing tool → fail-open ALLOW
+    (exit 0, no output). Codex gives a `command`, not a `file_path`, so the gate
+    decides on lifecycle state with `file=None`.
     """
     import json
 
-    try:
-        data = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
-        sys.exit(0)
-    if not isinstance(data, dict):
-        sys.exit(0)
-    tool = data.get("tool_name") or ""
-    if not tool:
-        sys.exit(0)
-
-    verdict = _decide(tool, None)
+    verdict = _decide_call(with_file=False)
     if verdict.decision == "block":
         json.dump(
             {
@@ -275,7 +282,9 @@ def decide_codex_edit(root: Path, session: str, turn: str, tool: str,
         if tool not in {"apply_patch", "Edit", "Write"}:
             raise ValueError("selected edit tool unavailable")
         if gate_disabled_path(root).exists():
-            notice = _record_bypass(root, tool=tool, file=None, session=session)
+            # Whatever the agent sent as its session, this mode never records elsewhere.
+            notice = _record_bypass(root, tool=tool, file=None,
+                                    session=session if isinstance(session, str) else "")
             return GateResult(decision=GateDecision.ALLOW, reason="gate disabled (disclosed)",
                               notice=notice), None
         entry = session_entry(root, session)
@@ -316,11 +325,9 @@ def _run_stop(adapter: AgentAdapter) -> None:
     (`adapter.format_stop_feedback`). This function contains NO agent field names.
     Fail-open on any error / no harness / kill switch (Axiom 1 — never let the check
     break the agent)."""
-    import json
-
     try:
-        data = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
+        data = read_call()
+    except Exception:
         sys.exit(0)
     if not isinstance(data, dict):
         sys.exit(0)
@@ -353,8 +360,9 @@ def decide_edit(
     the Change it was made on, that Change's state).
 
     Without a session the governing Change is asked for (DESIGNATED: one named on a
-    command line); with one, the session's Change is used. Whatever goes wrong on the
-    way to the answer blocks.
+    command line). With one, the Change that session is bound to is used, and naming
+    another (CONTEXT_CHANGE) blocks; a session that is bound to none is decided on
+    CONTEXT_CHANGE, as not ready. Whatever goes wrong on the way to the answer blocks.
     """
     # Function-local: keeps the `keepsail-hook` cold start light when no decision is
     # reached (empty argv / unknown --agent return before this point).
@@ -376,15 +384,23 @@ def decide_edit(
                     action, exc.message, f"{exc.hint} {_OVERRIDE_HINT}"), exc.change_id, None
             change_id = state.change_id if state is not None else None
         else:
-            from keepsail.store.context import context_gate_inputs
+            from keepsail.store.context import bound_change, context_gate_inputs
 
+            bound = bound_change(root, context_session)
+            if bound is not None:
+                change_id = bound
+                if context_change and context_change != bound:
+                    return PreToolUseGate(bound_change=bound).decide_unestablished(
+                        action, f"this session is bound to Change {bound!r}, but "
+                        f"KEEPSAIL_CHANGE_ID names {context_change!r}",
+                        "Start a session for the Change you mean."), bound, None
             state, entry_context = context_gate_inputs(
-                root, context_change or "", context_session, resolved)
+                root, change_id or "", context_session, resolved)
         # Deferral (design 2026-07-29) lives inside `patterns_for_state` — see its
         # docstring in `core/plan_paths.py`.
         patterns = patterns_for_state(root, state, PLAN_PATH_ALLOW_STATES)
         result = PreToolUseGate(plan_path_patterns=patterns, entry_context=entry_context,
-                                bound_change=context_change).decide(action, state, [])
+                                bound_change=change_id).decide(action, state, [])
         return result, change_id, state
     except Exception as exc:
         return GateResult(decision=GateDecision.BLOCK, reason=_failure_reason(exc),
@@ -397,7 +413,7 @@ def _failure_reason(exc: Exception) -> str:
 
 def _decide(
     tool: str, file: str | None, *, context_session: str | None = None,
-    context_change: str | None = None,
+    context_change: str | None = None, unread: Exception | None = None,
 ) -> Verdict:
     """Shared in-process decision core for all invocation modes (design 2026-07-03).
 
@@ -405,7 +421,8 @@ def _decide(
     switch (ALLOW + audit), and decides (`decide_edit`). Callers map the verdict onto
     the exit code / envelope their agent expects. No daemon, no socket. No exception
     leaves this function: for some agents a crashed hook is a non-blocking error, so
-    an error must become the block it means.
+    an error must become the block it means. UNREAD is such an error met before: the
+    call itself could not be read.
     """
     try:
         try:
@@ -418,6 +435,8 @@ def _decide(
             return Verdict("allow", "gate disabled (.harness/gate-disabled present)",
                            notice=notice)
 
+        if unread is not None:
+            raise unread
         from keepsail.gates import GateDecision
 
         result, change_id, state = decide_edit(

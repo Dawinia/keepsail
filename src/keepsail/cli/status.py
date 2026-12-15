@@ -17,6 +17,7 @@ This command never emits; listing shapes complete the derived caches they read.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -42,7 +43,7 @@ from keepsail.engineering.delivery_policy import (
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 from keepsail.gates.decisions import SUGGESTIONS
 from keepsail.store import changes
-from keepsail.store.changes import ChangeLog, NotEstablished
+from keepsail.store.changes import ChangeLog, LogUnreadable, NotEstablished
 
 
 class _ReviewProgress(TypedDict):
@@ -265,14 +266,18 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
         except NotEstablished as exc:
             _echo_not_established(ctx, exc)
             sys.exit(EXIT_VALIDATION)
-        target = [governing] if governing is not None else []
-        try:
-            listed = load_summaries(root)
-        except (OSError, ValueError):
-            # Another Change's records cannot be read. The answer does not depend on
-            # them (the governing Change was named), so show it from its own log.
-            listed = None
-            one_log = changes.read(root, governing.change_id) if governing is not None else None
+        if governing is None:
+            target, listed = [], load_summaries(root)
+        else:
+            target = [governing]
+            # Named: only that Change's files are looked at. Not named, the question was
+            # about the whole workspace, so its caches are completed like by any listing;
+            # a finished Change that cannot be read does not matter to the answer.
+            named = os.environ.get("KEEPSAIL_CHANGE_ID") == governing.change_id
+            try:
+                listed = load_summaries(root, governing.change_id if named else None)
+            except LogUnreadable:
+                listed = load_summaries(root, governing.change_id)
 
     def _summary(cs: Any) -> dict[str, Any] | None:
         return listed.get(cs.change_id) if listed is not None else None

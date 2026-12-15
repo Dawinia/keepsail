@@ -42,12 +42,12 @@ def bound(request: pytest.FixtureRequest, tmp_path: Path, context_workspace: obj
     seed(tmp_path, "later", "IMPLEMENTATION_IN_PROGRESS", at="2999-01-01T00:00:00Z")
     capsys.readouterr()
 
-    def run(session: str = SESSION) -> tuple[int, str, str]:
+    def run(session: str | None = SESSION, file: str = "src/db.py") -> tuple[int, str, str]:
         from keepsail.daemon import hook_entry
 
         payload = {**identity, "session_id": session, "hook_event_name": "PreToolUse",
                    "tool_name": "Edit",
-                   "tool_input": {"file_path": str(tmp_path / "src" / "db.py")}}
+                   "tool_input": {"file_path": str(tmp_path / file)}}
         monkeypatch.setattr("sys.argv", ["keepsail-hook", "--agent", mode, "--context"])
         monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
         code = 0
@@ -88,6 +88,33 @@ def test_a_bypass_of_an_unknown_session_is_told_not_recorded(
     assert not _blocked(mode, result)
     assert "NOT recorded" in json.loads(result[1])["systemMessage"]
     assert (_bypasses(tmp_path, "change-a"), _bypasses(tmp_path, "later")) == (0, 0)
+
+
+def test_a_call_without_a_session_records_in_no_other_change(
+        tmp_path: Path, bound: tuple[str, Run]) -> None:
+    mode, run = bound
+    (tmp_path / ".harness" / "gate-disabled").touch()
+    result = run(session=None)
+    if mode == "codex":
+        assert "NOT recorded" in json.loads(result[1])["systemMessage"]
+    else:
+        assert _blocked(mode, result)  # no executor session at all
+    assert (_bypasses(tmp_path, "change-a"), _bypasses(tmp_path, "later")) == (0, 0)
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_the_allowances_of_another_named_change_do_not_apply(
+        tmp_path: Path, bound: tuple[str, Run], monkeypatch: pytest.MonkeyPatch,
+        finished: bool) -> None:
+    """The session is bound to change-a; KEEPSAIL_CHANGE_ID was changed afterwards."""
+    mode, run = bound
+    if finished:
+        append_raw(tmp_path, "change-a", event_line("change-a", "intent_abandoned"))
+    seed(tmp_path, "draft", "INTENT_DECLARED")
+    monkeypatch.setenv("KEEPSAIL_CHANGE_ID", "draft")
+    assert _blocked(mode, run(file="docs/plans/draft.md"))
+    assert _blocked(mode, run(file=".harness/scratch/draft/notes.md"))
+    assert not _blocked(mode, run(file=".harness/scratch/change-a/notes.md"))
 
 
 def test_a_bound_change_that_finished_still_governs_its_session(

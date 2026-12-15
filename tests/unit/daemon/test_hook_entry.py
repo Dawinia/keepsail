@@ -39,8 +39,15 @@ def _run(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mo
         argv += ["--agent", mode]
         tool_input = {"file_path": file} if mode == "claude-code" else {"command": "patch"}
         stdin = json.dumps({"tool_name": "Edit", "tool_input": tool_input})
+    return _call(monkeypatch, capsys, argv, stdin.encode("utf-8"))
+
+
+def _call(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+          argv: list[str], stdin: bytes) -> tuple[int, str, str]:
+    """Stdin is what an agent sends (UTF-8 bytes) to a process whose console encoding
+    cannot decode it."""
     monkeypatch.setattr("sys.argv", argv)
-    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(stdin), encoding="ascii"))
     code = 0
     try:
         hook_entry.main()
@@ -196,6 +203,55 @@ def test_call_shapes_the_hook_does_not_understand_still_allow(
     assert capsys.readouterr().out == ""
 
 
+AGENTS = ["claude-code", "codex"]
+
+
+@pytest.mark.parametrize("mode", AGENTS)
+def test_a_path_the_console_encoding_cannot_decode_is_decided_on(
+        in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str], mode: str) -> None:
+    seed(in_workspace, "c1", "INTENT_DECLARED")
+    call = {"tool_name": "Edit", "tool_input": {"file_path": "src/模块.py"}}
+    reason = _blocked(mode, _call(monkeypatch, capsys, ["keepsail-hook", "--agent", mode],
+                                  json.dumps(call, ensure_ascii=False).encode("utf-8")))
+    assert "INTENT_DECLARED" in reason
+
+
+UNREADABLE = {
+    "not utf-8": b'{"tool_name": "Edit", "tool_input": {"file_path": "\xc4\xff.py"}}',
+    "too deep": b'{"tool_name": "Edit", "tool_input": ' + b"[" * 200_000 + b"]" * 200_000 + b"}",
+}
+
+
+@pytest.mark.parametrize("mode", AGENTS)
+@pytest.mark.parametrize("stdin", UNREADABLE)
+def test_a_call_that_cannot_be_read_blocks(
+        in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str], mode: str, stdin: str) -> None:
+    """Unlike text that is not JSON at all, this may well be an edit."""
+    def run() -> tuple[int, str, str]:
+        return _call(monkeypatch, capsys, ["keepsail-hook", "--agent", mode], UNREADABLE[stdin])
+
+    assert run() == (0, "", "")  # no keepsail workspace here
+    seed(in_workspace, "c1", "INTENT_DECLARED")
+    assert "could not reach a decision" in _blocked(mode, run())
+    _disable(in_workspace)
+    assert _told(mode, run()) == ""
+    assert _bypasses(in_workspace, "c1") == 1
+
+
+@pytest.mark.parametrize("mode", AGENTS)
+def test_stdin_that_fails_blocks(in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
+                                 capsys: pytest.CaptureFixture[str], mode: str) -> None:
+    seed(in_workspace, "c1", "INTENT_DECLARED")
+
+    def failing() -> object:
+        raise OSError("broken pipe")
+
+    monkeypatch.setattr(hook_entry, "read_call", failing)
+    assert "broken pipe" in _blocked(mode, _run(monkeypatch, capsys, mode))
+
+
 # --- The human override ------------------------------------------------------------------
 
 def _bypasses(root: Path, change_id: str) -> int:
@@ -252,13 +308,17 @@ def _log_unreadable(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     """Its summary is current, so it is the governing Change, but validating the append
     needs the content of its log."""
     changes.refresh(root)
+    real = Path.read_bytes
 
-    def denied(self: object) -> bytes:
-        raise PermissionError("access denied")
+    def denied(self: Path) -> bytes:
+        if self.name == "events.jsonl":
+            raise PermissionError("access denied")
+        return real(self)
 
-    monkeypatch.setattr("keepsail.store._writer.read_log_bytes", denied)
     monkeypatch.setattr(Path, "read_bytes", denied)
-    return "NOT recorded"
+    found = changes.governing.governing_change(root)
+    assert found is not None and found.change_id == "c1"
+    return "NOT recorded: the log of Change 'c1'"
 
 
 def _finished_meanwhile(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
@@ -288,9 +348,18 @@ def _sync_fails(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     return "cannot be confirmed"
 
 
+def _release_fails(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The event is in the log by then, so "NOT recorded" would be untrue."""
+    def failing(_file: object) -> None:
+        raise OSError("device error")
+
+    monkeypatch.setattr("keepsail.store._lock._unlock", failing)
+    return "cannot be confirmed"
+
+
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("fault", [_target_unknown, _log_unreadable, _finished_meanwhile,
-                                   _sync_fails])
+                                   _sync_fails, _release_fails])
 def test_a_bypass_that_is_not_recorded_is_told_to_the_caller(
         in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str], mode: str, fault: object) -> None:

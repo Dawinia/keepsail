@@ -41,7 +41,7 @@ from keepsail.store._switch import (
     switch_abandoning,
     switch_recorded,
 )
-from keepsail.store._writer import AppendUncertain
+from keepsail.store._writer import AppendUncertain, LogUnreadable
 from keepsail.store.governing import NotEstablished
 from keepsail.store.runtime_area import has_runtime_area, init_runtime_area
 
@@ -55,6 +55,7 @@ __all__ = [
     "ChangeLog",
     "EmitPreconditionError",
     "LogSwitchError",
+    "LogUnreadable",
     "NotEstablished",
     "append",
     "change_ids",
@@ -87,7 +88,8 @@ def read(root: Path, change_id: str) -> ChangeLog:
     """One read of the Change's log (an empty value when it has no log yet).
 
     The first use in a workspace runs the one-time switch decision, which
-    refuses while the former single log still holds an unfinished Change.
+    refuses while the former single log still holds an unfinished Change. A log that
+    is there but cannot be read raises `LogUnreadable`.
     """
     path = _layout.change_log(root, change_id)
     ensure_switched(root)

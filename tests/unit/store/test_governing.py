@@ -139,6 +139,7 @@ SUMMARY_FAULTS: dict[str, Callable[[Path], object]] = {
     "wrong type": _edit_state(lambda s: s.update(_CLAIM, plan_artifacts="src/x.py")),
     "wrong item type": _edit_state(lambda s: s.update(_CLAIM, plan_artifacts=[1])),
     "unknown state": _edit_state(lambda s: s.update(current_state="WAT")),
+    "unknown framework": _edit_state(lambda s: s.update(_CLAIM, framework="WAT")),
     "another Change's": _edit_state(lambda s: s.update(_CLAIM, change_id="c2")),
     "no state": _edit(lambda s: s.update(state=None)),
 }
@@ -164,6 +165,20 @@ def test_unusable_caches_change_nothing(tmp_path: Path, fault: str, listed: str)
     found = governing_change(tmp_path)
     assert found is not None and (found.change_id, found.current_state) == ("c1", "PLAN_REJECTED")
     assert found.plan_artifacts == ["docs/plans/c.md"]
+
+
+def test_a_malformed_claim_to_be_finished_does_not_reach_the_list(tmp_path: Path) -> None:
+    """The list outlives the summary it was completed from."""
+    from keepsail.store._summary import SUMMARY_FIELDS
+
+    seed(tmp_path, "c1", "PLAN_REJECTED")
+    changes.refresh(tmp_path)
+    summary = _summary(tmp_path)
+    slim = {name: summary["state"][name] for name in SUMMARY_FIELDS}
+    _write_summary(tmp_path, {**summary, "state": {
+        **slim, "current_state": "ABANDONED", "framework": "WAT"}})
+    changes.refresh(tmp_path)
+    assert _id(tmp_path) == "c1"
 
 
 # --- Interrupted between two steps of one keepsail command --------------------------------
@@ -237,6 +252,19 @@ def test_a_log_that_is_not_a_file(tmp_path: Path) -> None:
 def test_complete_lines_that_give_no_state(tmp_path: Path, text: str) -> None:
     append_raw(tmp_path, "c1", text)
     with pytest.raises(NotEstablished, match="holds complete lines but no event"):
+        governing_change(tmp_path)
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_a_log_two_changes_share(tmp_path: Path, cached: bool) -> None:
+    """`foo` is finished and `Foo` is not; a file system that ignores case gave both one
+    directory. The finished one must not hide the other."""
+    append_raw(tmp_path, "foo", event_line("Foo", "intent_declared")
+               + event_line("foo", "intent_declared") + event_line("foo", "intent_abandoned"))
+    if cached:
+        changes.refresh(tmp_path)
+        changes.refresh(tmp_path, "foo")
+    with pytest.raises(NotEstablished, match="also holds events of 'Foo'"):
         governing_change(tmp_path)
 
 
@@ -459,15 +487,13 @@ def test_the_files_opened_do_not_grow_with_finished_changes(
     for count in (1, 1000):
         root = tmp_path / str(count)
         for n in range(count):
-            _layout.change_dir(root, f"done-{n}").mkdir(parents=True)
-        for n in range(min(count, 3)):
-            seed(root, f"done-{n}", "ARCHIVED", at="2026-07-03T00:00:00Z")
+            append_raw(root, f"done-{n}", event_line(f"done-{n}", "intent_declared")
+                       + event_line(f"done-{n}", "intent_abandoned"))
         seed(root, "c1", "IMPLEMENTATION_IN_PROGRESS")
         changes.refresh(root)
-        _layout.finished_changes(root).write_text(json.dumps({
-            "version": "finished-changes/v1",
-            "changes": [f"done-{n}" for n in range(count)]}), encoding="utf-8")
         opened.append(_opened(root, monkeypatch))
+        _layout.finished_changes(root).unlink()
+        assert _id(root) == "c1"
     assert opened[0] == opened[1] == {
         ".harness/changes/.finished.json",
         ".harness/changes/c1/events.jsonl",

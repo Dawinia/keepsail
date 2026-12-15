@@ -63,7 +63,7 @@ from keepsail.core.state import STATES, ChangeState
 from keepsail.core.ulid import new_event_id
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 from keepsail.store import changes
-from keepsail.store.changes import ChangeLog, LogSwitchError, NotEstablished
+from keepsail.store.changes import ChangeLog, LogSwitchError, LogUnreadable, NotEstablished
 
 # v0.1 default recent-event window for `change resume`. The number 20 mirrors
 # adapter-architecture §3.5 `read_recent_events(change_id, limit=20)` so the
@@ -469,7 +469,8 @@ def _queue_line(root: Path) -> str | None:
         return None
 
 
-def _emit_not_established(ctx: click.Context, exc: NotEstablished | LogSwitchError) -> None:
+def _emit_not_established(ctx: click.Context,
+                          exc: NotEstablished | LogSwitchError | LogUnreadable) -> None:
     """Say on stdout, which a session-start hook delivers, that the active Change is
     unknown: the session must not take silence for "there is none"."""
     if ctx.obj.get("json"):
@@ -575,17 +576,18 @@ def resume(ctx: click.Context, slug: str | None) -> None:
         # No-arg active-change mode (best-effort, used by SessionStart hook).
         try:
             governing = changes.governing_change(root)
-        except (NotEstablished, LogSwitchError) as exc:
+            found = None if governing is None else _resume_inputs(root, governing.change_id)
+        except (NotEstablished, LogSwitchError, LogUnreadable) as exc:
             _emit_not_established(ctx, exc)
             _emit_global_knowledge(ctx, root, about="the active Change could not be established")
             sys.exit(EXIT_OK)
-        if governing is None:
+        if governing is None or found is None:
             # No active change: with an activated knowledge policy, the global records
             # still bind any work this session starts; otherwise nothing to inject.
             _emit_global_knowledge(ctx, root)
             sys.exit(EXIT_OK)
         active = governing.change_id
-        inputs, derived, failure, log = _resume_inputs(root, active)
+        inputs, derived, failure, log = found
         _emit_resume(ctx, root, active, derived.get(active, governing), log, inputs, failure)
         sys.exit(EXIT_OK)
 

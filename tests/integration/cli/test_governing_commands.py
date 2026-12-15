@@ -102,6 +102,62 @@ def test_status_survives_another_change_whose_log_a_listing_cannot_read(
     assert result.stdout.startswith("fine: IMPLEMENTATION_IN_PROGRESS")
 
 
+def _log_content_unreadable(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Change can be chosen (its summary is current), then its log cannot be read."""
+    log = seed(root, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.refresh(root)
+    real = Path.read_bytes
+
+    def denied(self: Path) -> bytes:
+        if self == log:
+            raise PermissionError("access denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+
+
+def _switch_undecidable(root: Path, _monkeypatch: pytest.MonkeyPatch) -> None:
+    (root / ".harness" / "changes" / ".switch.lock").mkdir(parents=True)
+
+
+@pytest.mark.parametrize("fault", [_log_content_unreadable, _switch_undecidable])
+@pytest.mark.parametrize("argv", [("done",), ("verify",), ("change", "resume")],
+                         ids=["done", "verify", "change resume"])
+def test_files_that_fail_around_the_question_are_explained_too(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...],
+        fault: object) -> None:
+    fault(tmp_path, monkeypatch)  # type: ignore[operator]
+    result = _run(tmp_path, *argv)
+    said = result.stdout if argv[-1] == "resume" else result.stderr
+    assert result.exit_code == (0 if argv[-1] == "resume" else 2), result.output
+    assert "cannot be read" in said or "cannot be decided" in said
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_status_of_a_named_change_leaves_the_others_alone(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("fine", "other"):
+        seed(tmp_path, name, "IMPLEMENTATION_IN_PROGRESS")
+    changes.refresh(tmp_path)
+    summary = _layout.change_summary(tmp_path, "other")
+    summary.unlink()
+    monkeypatch.setenv("KEEPSAIL_CHANGE_ID", "fine")
+    assert _run(tmp_path, "status").exit_code == 0
+    assert not summary.exists()
+    monkeypatch.delenv("KEEPSAIL_CHANGE_ID")
+    assert _run(tmp_path, "status").exit_code == 0  # about the workspace: completed
+    assert summary.exists()
+
+
+def test_a_patch_file_that_is_not_text_is_refused(tmp_path: Path) -> None:
+    seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    patch = tmp_path / "patch.txt"
+    patch.write_bytes(b"\xff\xfe")
+    result = _run(tmp_path, "gate", "check", "pre-tool-use", "--agent", "codex",
+                  "--patch-file", str(patch))
+    assert result.exit_code == 2 and "--patch-file cannot be read" in result.stderr
+
+
 @pytest.mark.parametrize("argv", [("done",), ("verify",)])
 def test_none_is_still_said_as_none(tmp_path: Path, argv: tuple[str, ...]) -> None:
     seed(tmp_path, "over", "ARCHIVED")

@@ -297,8 +297,8 @@ def test_source_file_never_allowed_in_intent_declared():
 
 
 def test_forged_glob_metachars_in_change_id_do_not_widen_the_pattern():
-    """Whatever `change_id` the gate is given, a `*` in it must NOT turn `docs/plans/*{slug}*.md` into a
-    match for every plan document."""
+    """Whatever `change_id` the gate is given, a `*` in it must NOT turn
+    `docs/plans/*{slug}*.md` into a match for every plan document."""
     r = _decide(
         _state("INTENT_DECLARED", change_id="*"),
         "docs/plans/2026-07-29-somebody-elses-plan.md",
