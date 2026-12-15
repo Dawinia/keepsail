@@ -139,8 +139,8 @@ residuals.
 
 ## Two gate paths
 
-- **Hot path** — the PreToolUse gate, decided in-process from a single
-  `state.yaml` snapshot, blocks Edit / Write tool calls in Claude Code (and
+- **Hot path** — the PreToolUse gate, decided in-process from the
+  governing Change's own log (through its derived summary while that is current), blocks Edit / Write tool calls in Claude Code (and
   `apply_patch` in Codex, experimental — see [Adapter docs](adapters/)) when the
   current state forbids them. No resident process is on the decision path.
 - **Cold path** — CI gates on the PR: metadata + lifecycle-state validation, the

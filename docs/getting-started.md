@@ -178,11 +178,11 @@ for that shell environment, not a runtime requirement.
 What `init --setup-github` applies after interactive confirmation (or
 immediately when stdin is not a TTY):
 
-1. Creates `.harness/` with `events.jsonl` (the append-only lifecycle log),
-   tracked skeleton configuration, and a `review-recognition.yaml` that stays
-   a disabled skeleton unless you adopt a policy (see
+1. Creates `.harness/` with an empty `events.jsonl` (the place of the former
+   single log; each change's own log comes with its first event), tracked
+   skeleton configuration, and a `review-recognition.yaml` that stays a disabled
+   skeleton unless you adopt a policy (see
    [Adopting, using and changing the delivery policy](#adopting-using-and-changing-the-delivery-policy)).
-   The derived `state.yaml` cache appears after the first lifecycle event, while
    `adapters.yaml` is created only when an integration is selected. Existing
    `review-governance.yaml` and `review-profiles.local.yaml` are preserved and
    inert for new Changes. Init never installs a third-party agent or reviewer
@@ -292,9 +292,9 @@ keepsail change start "2026-06-01-add-greeting"
 What happens:
 
 1. Slug is validated (kebab-case, 3-80 chars, ASCII).
-2. An `intent_declared` event is appended to `.harness/events.jsonl`.
-3. `state.yaml` updates: this slug is now in state
-   `INTENT_DECLARED`.
+2. An `intent_declared` event is appended to the change's own log,
+   `.harness/changes/<slug>/events.jsonl`.
+3. This slug is now in state `INTENT_DECLARED`, which is derived from that log.
 
 The recommended slug shape is `YYYY-MM-DD-<topic>` — it isn't enforced but
 keeps your change list time-sortable.
@@ -837,15 +837,16 @@ re-run `init --setup-github --force` to retry once gh is set up.
 
 **Hot-path gate is too strict — I want to disable it for one tool call**
 
-First check whether the gate is simply right: if it's blocking a legitimate
-action, the underlying cause is often a stale `state.yaml` — run
-`keepsail state rebuild` to regenerate from `events.jsonl`. If the gate is
-genuinely wrong, use the file-based kill switch: from the repo root, `touch
+First check whether the gate is simply right: `keepsail status` shows the
+change, its state and the next step. If the gate says that the governing Change
+"cannot be established", the message names the file it could not read: make it
+readable again and retry. If the gate is genuinely wrong, use the file-based kill switch: from the repo root, `touch
 .harness/gate-disabled` to disable enforcement immediately, and `rm
 .harness/gate-disabled` to re-enable. `Bash` is never gated, so this works even
 when edits are blocked. Do not hand-edit `.claude/settings.local.json` to
 disable it. Note: if you disable the gate while a change is in flight, the bypass
-is recorded and surfaced at the merge gate (`attest verify`).
+is recorded and surfaced at the merge gate (`attest verify`); if it could not be
+recorded, the hook tells you so.
 
 **Verify is failing but I don't see why**
 

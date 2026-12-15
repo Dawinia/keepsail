@@ -45,18 +45,24 @@ The system of record is an **append-only event log per Change**,
 change declared, a plan approved, an implementation completed, a PR merged — is an
 immutable event. Nothing mutates events; new facts are appended.
 
-Current state is **derived, never authoritative**: each Change's `summary.json` and the
-`state.yaml` index are caches produced by a **pure fold** over the Change's log (`compute_target_state`). Any state can be
+Current state is **derived, never authoritative**: each Change's `summary.json` is a cache
+produced by a **pure fold** over the Change's log (`compute_target_state`), and the list of
+finished Changes (`changes/.finished.json`) records a fact that cannot expire, since no event
+leaves a terminal state. Neither can make a Change look absent: an unusable summary is
+re-folded, and a Change missing from the list is only read once more. Any state can be
 reproduced by replaying the log (`keepsail state rebuild`), which is also how
 correctness is checked (`state verify`). This is the backbone that makes the gates
 trustworthy — there is no hidden mutable state for an agent to corrupt; the trail is
 the truth.
 
 ```
-acts → append → changes/<id>/events.jsonl ──pure fold──▶ summary.json, state.yaml (cache)
+acts → append → changes/<id>/events.jsonl ──pure fold──▶ summary.json (cache)
+                                   │                          │
+                                   ▼                          ▼
+                     store.governing: which unfinished Change governs, in what state
                                    │
                                    ▼
-                          gates read derived state
+                        edit gate, and commands not told their Change
 ```
 
 ## 3. The lifecycle state machine
@@ -85,13 +91,17 @@ Two enforcement paths, sorted by how hard they are:
 - **Hot-path (local, fast feedback — in-process):** the Claude Code adapter (and
   the experimental Codex adapter) installs a **PreToolUse** hook
   (`keepsail-hook`) that makes the gate decision
-  **in-process** (`core.state_snapshot` → `gates.pre_tool_use.PreToolUseGate`) before
-  every `Edit`/`Write`. No background daemon is required; the gate always enforces by
-  reading `state.yaml` directly (one parse, never-raises, fail-open only on a missing
-  or corrupt workspace). The **optional observer host** (`keepsail observe start`)
+  **in-process** (`store.governing` → `gates.pre_tool_use.PreToolUseGate`) before
+  every `Edit`/`Write`. No background daemon is required. The query has three answers: a
+  Change and its state, "no unfinished Change" (allow), or "cannot be established", with
+  what could not be read and the way out. The last one, like any error on the way to a
+  decision, blocks. The query takes no lock, writes nothing, opens no file of a Change known
+  to be finished, and each answer held at one instant of the query. A workspace without
+  `.harness/` and a call shape the hook does not understand are allowed. The **optional observer host** (`keepsail observe start`)
   runs watchdog observers that emit lifecycle events, but the gate does not depend on
   it. A file-based kill switch (`.harness/gate-disabled`) disables enforcement;
-  `Bash` is never gated, so the switch is always reachable.
+  `Bash` is never gated, so the switch is always reachable. A bypass is recorded in the
+  Change that governs; when it cannot be recorded, the hook says so to its caller.
 - **Cold-path (CI, un-bypassable):** the bundled `keepsail.yml` workflow runs
   eight jobs — `pr-decorate`, `pr-validate`, `verification`, `attest-verify`,
   `candidate-acceptance`, `on-merge`, `decision-check` and `doc-check`. The gates
@@ -278,7 +288,7 @@ explicitly; no module keeps ledger state.
   modules (e.g. `core/check_runner.py`, `engineering/gh.py`, `daemon/` observer host).
   This keeps the load-bearing logic unit-testable and the trust surface small.
 - **One owner per runtime store**: every piece of runtime data keepsail writes under
-  `.harness/` (Change logs, summaries and the `state.yaml` index, context session
+  `.harness/` (Change logs, their summaries and the list of finished Changes, context session
   records, operation logs, gate-block records, verification archives, the observer
   host's pid file and log) has exactly one owner module in `keepsail.store`. That
   module alone decides the location, takes the locks and keeps reads consistent;
@@ -293,11 +303,10 @@ explicitly; no module keeps ledger state.
   every other form — strings computed at run time, values bound or passed before a
   path is built — is left to review). The agent hosts' own configuration
   (`.claude/`, `.codex/`) is the one exception: `keepsail.adapters.agent` owns it.
-  A command about one Change reads only that Change's log, with one disclosed
-  exception (owner decision 2026-12-10): when `state.yaml` is missing or unreadable,
-  rebuilding it is a workspace-level cache repair, like a listing command — a
-  missing or stale summary of another Change is re-folded from that Change's own
-  log, so the rebuilt index hides no unfinished Change from the gate.
+  A command about one Change reads only that Change's log. Finding out which Change
+  governs, when none is named, is a question about the workspace, like a listing: it looks
+  at every unfinished Change, and lists the names of all (accepted by the owner on
+  2026-12-15; the cost grows with the number of Changes, without opening finished ones).
 - **Fail-closed**: ambiguity blocks. A check that times out, can't run, or emits
   garbage counts as a failure, not a pass.
 - **Layered hardness**: soft local sensors for the cooperative agent, hard
@@ -311,7 +320,7 @@ explicitly; no module keeps ledger state.
 | Pure core (records, fold, checks) | `src/keepsail/core/` (`decisions.py`, `decision_check.py`, `check_runner.py`, `doc_check.py`, `anchor_scanner.py`, `frontmatter.py`, `source_scope.py`) |
 | CLI verbs | `src/keepsail/cli/` |
 | Lifecycle state / events | `src/keepsail/core/` (state fold over values) + `.harness/changes/<id>/events.jsonl` |
-| Runtime stores (one owner module each) | `src/keepsail/store/` (`changes.py`, `state_index.py`, `context.py`, `gate_blocks.py`, `operation_log.py`, `verification_results.py`, `daemon_files.py`; `_`-prefixed modules are private) |
+| Runtime stores (one owner module each) | `src/keepsail/store/` (`changes.py`, `governing.py` (its lock-free, read-only query for the hooks), `context.py`, `gate_blocks.py`, `operation_log.py`, `verification_results.py`, `daemon_files.py`; `_`-prefixed modules are private) |
 | Observer host (optional framework-event watcher) | `src/keepsail/daemon/` |
 | Adapters | `src/keepsail/adapters/` |
 | Sensors / verification | `src/keepsail/sensors/` |
