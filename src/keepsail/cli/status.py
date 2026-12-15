@@ -27,6 +27,7 @@ import click
 
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
+from keepsail.core.events import EventSchemaError
 from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
@@ -266,18 +267,17 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
         except NotEstablished as exc:
             _echo_not_established(ctx, exc)
             sys.exit(EXIT_VALIDATION)
-        if governing is None:
-            target, listed = [], load_summaries(root)
-        else:
-            target = [governing]
-            # Named: only that Change's files are looked at. Not named, the question was
-            # about the whole workspace, so its caches are completed like by any listing.
-            # What fails there does not matter to the answer: its own log still tells.
-            named = os.environ.get("KEEPSAIL_CHANGE_ID") == governing.change_id
-            try:
-                listed = load_summaries(root, governing.change_id if named else None)
-            except OSError:
-                listed, one_log = None, changes.read(root, governing.change_id)
+        target = [] if governing is None else [governing]
+        # Named: only that Change's files are looked at. Not named, the question was
+        # about the whole workspace, so its caches are completed like by any listing.
+        # What fails there does not matter to the answer: the Change's own log still tells.
+        named = (governing is not None
+                 and os.environ.get("KEEPSAIL_CHANGE_ID") == governing.change_id)
+        try:
+            listed = load_summaries(root, governing.change_id if governing and named else None)
+        except (OSError, EventSchemaError):
+            if governing is not None:
+                one_log = changes.read(root, governing.change_id)
 
     def _summary(cs: Any) -> dict[str, Any] | None:
         return listed.get(cs.change_id) if listed is not None else None

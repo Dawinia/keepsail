@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -146,6 +147,23 @@ def test_the_reason_names_the_log_that_cannot_be_read(
     said = result[1] + result[2]
     assert "change-a/events.jsonl" in said and "access denied" in said
     assert "readable again" in said
+
+
+def test_the_bound_changes_scratch_stays_writable_when_the_switch_cannot_be_told(
+        tmp_path: Path, bound: tuple[str, Run], monkeypatch: pytest.MonkeyPatch) -> None:
+    mode, run = bound
+    real = os.stat
+
+    def denied(path: object, *args: object, **kwargs: object) -> object:
+        if str(path).endswith(".switch.json"):
+            raise PermissionError("access denied")
+        return real(path, *args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(os, "stat", denied)
+    assert not _blocked(mode, run(file=".harness/scratch/change-a/notes.md"))
+    assert _blocked(mode, run(file=".harness/scratch/later/notes.md"))
+    result = run()
+    assert _blocked(mode, result) and "access denied" in result[1] + result[2]
 
 
 def test_outside_a_workspace_nothing_is_guarded(

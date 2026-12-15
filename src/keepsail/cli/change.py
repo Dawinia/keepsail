@@ -410,7 +410,7 @@ def _governing_inputs(root: Path) -> tuple[ChangeState, tuple[
         return None
     try:
         return governing, _resume_inputs(root, governing.change_id)
-    except (EventSchemaError, UnicodeDecodeError) as exc:  # the log moved on since
+    except EventSchemaError as exc:  # the log moved on since
         raise NotEstablished(
             f"the log of Change {governing.change_id!r} cannot be interpreted ({exc})",
             "Run `keepsail state verify`.", governing.change_id) from exc

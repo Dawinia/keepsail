@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from keepsail.core.change_log import ChangeLog
+from keepsail.core.paths import directory_at, file_at
 from keepsail.core.state import TERMINAL_STATES, ChangeState
 from keepsail.store import _layout
 from keepsail.store._atomic import replace_bytes
@@ -97,11 +98,11 @@ def _note_finished(root: Path, change_id: str, finished: bool) -> None:
 def logged_change_ids(root: Path) -> list[str]:
     """Every Change that has a log, sorted by id (no log is read)."""
     folder = _layout.changes_dir(root)
-    if not folder.is_dir():
+    if not directory_at(folder):
         return []
     return sorted(p.name for p in folder.iterdir()
-                  if p.is_dir() and not p.name.startswith(".")
-                  and (p / _layout.LOG_FILE).is_file())
+                  if not p.name.startswith(".") and directory_at(p)
+                  and file_at(p / _layout.LOG_FILE))
 
 
 def fold(log: ChangeLog) -> dict[str, Any]:

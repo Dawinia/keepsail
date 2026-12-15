@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import builtins
 import json
+import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -119,6 +121,20 @@ def _edit(change: Callable[[dict], object]) -> Callable[[Path], None]:
 
 
 # Every fault claims a state other than the log's, so using the summary would show.
+def _conclusions(**fields: object) -> dict:
+    """The `checks` of a summary with one local check record, FIELDS replaced in it."""
+    record = {"version": "check-conclusion/v1", "source": "baseline", "id": "x",
+              "origin": "local", "definition_digest": "d", "ci": None, "status": "pass",
+              "exit_code": 0, "reused_from": None, "checked_commit": "c",
+              "evidence": {"digest": "d", "result": {
+                  "id": "x", "status": "pass", "exit_code": 0, "duration_ms": 1,
+                  "must_pass": True, "output_digest": None}}, **fields}
+    return {"tree": {"event_id": "e", "check_conclusions": {
+        "version": "check-conclusions/v1", "checked_commit": "c", "product_tree": "t",
+        "trusted_base": "b", "required_checks_digest": "r", "builtin_checks_version": "v",
+        "builtin_checks_digest": "g", "records": [record]}}}
+
+
 _CLAIM = {"current_state": "IMPLEMENTATION_IN_PROGRESS"}
 SUMMARY_FAULTS: dict[str, Callable[[Path], object]] = {
     "missing": lambda root: _layout.change_summary(root, "c1").unlink(),
@@ -142,6 +158,8 @@ SUMMARY_FAULTS: dict[str, Callable[[Path], object]] = {
     "unknown framework": _edit_state(lambda s: s.update(_CLAIM, framework="WAT")),
     "another Change's": _edit_state(lambda s: s.update(_CLAIM, change_id="c2")),
     "no state": _edit(lambda s: s.update(state=None)),
+    "malformed evidence": _edit(lambda s: (s["state"].update(_CLAIM), s.update(
+        checks=_conclusions(evidence={"digest": "d", "result": None})))),
     "malformed conclusions": _edit(lambda s: (s["state"].update(_CLAIM), s.update(checks={
         "tree": {"event_id": "e", "check_conclusions": {"records": None}}}))),
     "malformed report": _edit(lambda s: (s["state"].update(_CLAIM), s["report"].update(events=[
@@ -301,6 +319,75 @@ def test_a_completion_cut_off_before_its_line_ended(tmp_path: Path) -> None:
     with pytest.raises(NotEstablished) as caught:
         governing_change(tmp_path)
     assert "keepsail change recover-completion c1" in caught.value.hint
+
+
+@pytest.mark.parametrize("evidence", [
+    {"digest": "d", "repository": "o/r", "check_runs": None, "workflow_runs": []},
+    {"digest": "d", "repository": "o/r", "check_runs": [], "workflow_runs": None}])
+def test_retained_ci_runs_that_are_no_lists_make_a_summary_unusable(evidence: dict) -> None:
+    from keepsail.store._summary import usable_conclusions
+
+    job = dict.fromkeys(("name", "run_id", "url", "head_sha", "conclusion", "status",
+                         "workflow_run_id"))
+    ci = {"workflow": "w", "workflow_blob": None, "jobs": [{**job, "name": "lint"}]}
+
+    def usable(evidence: dict) -> bool:
+        return usable_conclusions(_conclusions(
+            origin="ci", ci=ci, exit_code=None, evidence=evidence)["tree"]["check_conclusions"])
+
+    assert usable_conclusions(_conclusions()["tree"]["check_conclusions"])
+    assert usable({**evidence, "check_runs": [], "workflow_runs": []})
+    assert not usable(evidence)
+
+
+def test_change_records_are_never_probed_with_a_test_that_hides_failures() -> None:
+    """`exists`, `is_file`, ... report what cannot be looked at as absent (pathlib's from
+    Python 3.14 on; os.path's always): the Change records use `core.paths.path_mode`."""
+    store = Path(governing.__file__).parent
+    hiding = re.compile(r"(?<!entry)\.(lexists|exists|isfile|isdir|is_file|is_dir|is_symlink)\(")
+    found = [f"{name}.py:{number}" for name in (
+        "governing", "changes", "runtime_area", "_index", "_summary", "_switch", "_writer")
+        for number, line in enumerate(
+            (store / f"{name}.py").read_text(encoding="utf-8").splitlines(), 1)
+        if hiding.search(line)]
+    assert found == []
+
+
+def _cannot_stat(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    real = os.stat
+
+    def denied(target: object, *args: object, **kwargs: object) -> object:
+        if str(target) == str(path):
+            raise PermissionError("access denied")
+        return real(target, *args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(os, "stat", denied)
+
+
+def test_a_former_log_that_cannot_be_looked_at_is_not_absent(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The switch is decided once, for good: deciding it on a failed look would drop
+    the former log's unfinished Change from every later answer."""
+    legacy = _layout.legacy_log(tmp_path)
+    legacy.parent.mkdir(exist_ok=True)
+    legacy.write_text(event_line("old", "intent_declared"), encoding="utf-8")
+    with monkeypatch.context() as patched:
+        _cannot_stat(patched, legacy)
+        with pytest.raises(changes.LogSwitchError, match="access denied"):
+            changes.ensure_switched(tmp_path)
+    assert not changes.switch_recorded(tmp_path)
+    with pytest.raises(NotEstablished):
+        governing_change(tmp_path)
+
+
+def test_a_summary_that_cannot_be_looked_at_is_not_absent(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed(tmp_path, "c1", "PLAN_REJECTED")
+    changes.refresh(tmp_path)
+    _layout.change_log(tmp_path, "c1").unlink()
+    _cannot_stat(monkeypatch, _layout.change_summary(tmp_path, "c1"))
+    with pytest.raises(NotEstablished, match="access denied"):
+        governing_change(tmp_path)
 
 
 def test_a_log_that_does_not_fold(tmp_path: Path) -> None:

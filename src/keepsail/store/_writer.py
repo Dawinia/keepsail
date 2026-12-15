@@ -59,6 +59,7 @@ from keepsail.core.events import (
     EventSchemaError,
     serialize_event,
 )
+from keepsail.core.paths import directory_at, file_at
 from keepsail.store import _layout
 from keepsail.store._lock import exclusive_file_lock
 
@@ -69,6 +70,10 @@ _BINARY = getattr(os, "O_BINARY", 0)
 
 class AppendUncertain(OSError):
     """Writing an event failed after it began: whether it reached the log is not known."""
+
+
+class _NothingWritten(OSError):
+    """The first write of an append failed: no byte of it reached the file."""
 
 
 class LogUnreadable(OSError):
@@ -207,7 +212,7 @@ class ChangeWriter:
                 # The process lock spans validate+append so no writer validates a
                 # stale stream then appends over another writer's transition.
                 with exclusive_file_lock(self._lock_path):
-                    if self._completion_journal.exists():
+                    if file_at(self._completion_journal):
                         raise EmitPreconditionError(
                             "completion transaction pending; recover it first")
                     prefix = ChangeLog(self.root, self.change_id, read_log_bytes(self.path))
@@ -248,7 +253,7 @@ class ChangeWriter:
                     return prefix.appended(data)
         except OSError as exc:
             # From the first byte on, also while the file or the lock is released.
-            if writing:
+            if writing and not isinstance(exc, _NothingWritten):
                 raise AppendUncertain(str(exc)) from exc
             raise
 
@@ -277,7 +282,7 @@ class ChangeWriter:
 
     def _prepare_completion(self, prefix: bytes, data: bytes) -> None:
         folder = self._completion_journal.parent
-        created = not folder.exists()
+        created = not directory_at(folder)
         folder.mkdir(parents=True, exist_ok=True)
         if created:
             _sync_directory(folder.parent)
@@ -321,7 +326,7 @@ class ChangeWriter:
         """`recover_completion`, returning the log value after the recovery (None when
         nothing was pending)."""
         with self._lock, exclusive_file_lock(self._lock_path):
-            if not self._completion_journal.exists():
+            if not file_at(self._completion_journal):
                 return None  # A repeated recovery after success is a no-op.
             try:
                 journal = load_json_record(self._completion_journal)
@@ -355,10 +360,15 @@ class ChangeWriter:
 
 def _write_all(fd: int, data: memoryview, what: str) -> None:
     """Write every byte of DATA to FD, continuing after a short write."""
+    failure: type[OSError] = _NothingWritten
     while data:
-        written = os.write(fd, data)
+        try:
+            written = os.write(fd, data)
+        except OSError as exc:
+            raise failure(f"{what} failed ({exc})") from exc
         if written <= 0 or written > len(data):
-            raise OSError(f"{what} made no progress")
+            raise failure(f"{what} made no progress")
+        failure = OSError
         data = data[written:]
 
 

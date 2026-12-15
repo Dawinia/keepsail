@@ -29,6 +29,7 @@ from keepsail.core.baseline_contract import builtin_check_contract
 from keepsail.core.conclusion_shape import (
     CONCLUSIONS_VERSION,
     RECORD_VERSION,
+    RESULT_KEYS,
     ConclusionShapeError,
     check_shape,
 )
@@ -42,8 +43,6 @@ from keepsail.core.scope_match import GitScopeError, resolve_commit
 # The status of a multi-job CI check is its worst job, in this order.
 _SEVERITY = ("fail", "timeout", "spawn_error", "cancelled", "no_conclusion", "skipped")
 VERIFICATION_EVENTS = frozenset({"verification_passed", "verification_failed"})
-_RESULT_KEYS = frozenset({"id", "status", "exit_code", "duration_ms", "must_pass",
-                          "output_digest"})
 
 
 # --------------------------------------------------------------------------- #
@@ -140,7 +139,7 @@ def local_record(*, source: str, check_id: str, definition_digest: str, checked_
     ``checked_commit`` is the commit the check ran on: a record reused for an
     equal product tree keeps naming the commit its evidence is about.
     """
-    if set(result) != _RESULT_KEYS:
+    if set(result) != RESULT_KEYS:
         raise ApprovalError("local check result row has missing or unknown fields")
     return {"version": RECORD_VERSION, "source": source, "id": check_id, "origin": "local",
             "checked_commit": checked_commit, "definition_digest": definition_digest, "ci": None,
@@ -411,7 +410,7 @@ def _verify_evidence(record: dict[str, Any], checked_commit: str) -> None:
         raise ApprovalError(f"required check {name}: retained evidence digest does not match")
     if record["origin"] == "local":
         result = evidence["result"]
-        if (not isinstance(result, dict) or set(result) != _RESULT_KEYS
+        if (not isinstance(result, dict) or set(result) != RESULT_KEYS
                 or result["id"] != record["id"] or result["status"] != record["status"]
                 or result["exit_code"] != record["exit_code"]):
             raise ApprovalError(

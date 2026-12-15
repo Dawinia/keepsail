@@ -16,6 +16,8 @@ _CONCLUSIONS_KEYS = frozenset({"version", "checked_commit", "product_tree", "tru
                                "builtin_checks_digest", "records"})
 _RECORD_KEYS = frozenset({"version", "source", "id", "origin", "definition_digest", "ci",
                           "status", "exit_code", "evidence", "reused_from", "checked_commit"})
+RESULT_KEYS = frozenset({"id", "status", "exit_code", "duration_ms", "must_pass",
+                         "output_digest"})
 _JOB_KEYS = frozenset({"name", "run_id", "url", "head_sha", "conclusion", "status",
                        "workflow_run_id"})
 
@@ -65,6 +67,11 @@ def _validate_record(record: object) -> None:
             raise ConclusionShapeError("local check conclusion needs an exit code and no CI facts")
         if set(evidence) != {"digest", "result"}:
             raise ConclusionShapeError("local check evidence must hold the runner result")
+        result = evidence["result"]
+        if (not isinstance(result, dict) or set(result) != RESULT_KEYS
+                or not isinstance(result["id"], str) or result["status"] not in STATUSES
+                or type(result["exit_code"]) is not int):
+            raise ConclusionShapeError("local check evidence holds a malformed runner result")
     elif record["origin"] == "ci":
         ci = record["ci"]
         if (record["exit_code"] is not None or not isinstance(ci, dict)
@@ -78,6 +85,8 @@ def _validate_record(record: object) -> None:
         if set(evidence) != {"digest", "repository", "check_runs", "workflow_runs"}:
             raise ConclusionShapeError("CI check evidence must hold its repository and the raw "
                                        "check and workflow runs")
+        if not all(isinstance(evidence[key], list) for key in ("check_runs", "workflow_runs")):
+            raise ConclusionShapeError("CI check evidence must hold its runs as lists")
         repository = evidence["repository"]
         if (not isinstance(repository, str) or repository.count("/") != 1
                 or not all(repository.split("/"))):

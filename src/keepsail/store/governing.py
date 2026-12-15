@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from keepsail.core.active_change import pick_active_change
+from keepsail.core.paths import file_at, path_mode
 from keepsail.core.state import TERMINAL_STATES, ChangeState
 from keepsail.store import _layout, _summary
 
@@ -120,7 +121,7 @@ def _require_switched(root: Path) -> None:
     The switch itself reads that log once and is a command's business; here only
     whether it is settled is looked at."""
     try:
-        if _layout.switch_record(root).is_file():
+        if file_at(_layout.switch_record(root)):
             return
         try:
             former = os.lstat(_layout.legacy_log(root))
@@ -169,7 +170,7 @@ def _read(root: Path, change_id: str) -> _Reading:
         path = _layout.change_log(root, change_id)
         size = _log_size(path)
         if size is None:
-            if not os.path.lexists(_layout.change_summary(root, change_id)):
+            if path_mode(_layout.change_summary(root, change_id), follow=False) is None:
                 return _Reading(None)
             # A summary is only ever written after its log: look once more, in case
             # both appeared since.
@@ -210,7 +211,7 @@ def _read(root: Path, change_id: str) -> _Reading:
 
 def _way_out(root: Path, change_id: str) -> str:
     try:
-        interrupted = _layout.completion_journal(root, change_id).is_file()
+        interrupted = file_at(_layout.completion_journal(root, change_id))
     except (OSError, ValueError):
         interrupted = False
     if interrupted:

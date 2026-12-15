@@ -3,6 +3,7 @@ its three answers (#179): the Change, "none", and "it cannot be established"."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -122,14 +123,14 @@ def _switch_undecidable(root: Path, _monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _switch_record_unreadable(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (root / ".harness").mkdir()
-    real = Path.is_file
+    real = os.stat
 
-    def denied(self: Path) -> bool:
-        if self.name == ".switch.json":
+    def denied(path: object, *args: object, **kwargs: object) -> object:
+        if str(path).endswith(".switch.json"):
             raise PermissionError("access denied")
-        return real(self)
+        return real(path, *args, **kwargs)  # type: ignore[call-overload]
 
-    monkeypatch.setattr(Path, "is_file", denied)
+    monkeypatch.setattr(os, "stat", denied)
 
 
 def _completion_cut_off_meanwhile(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -148,19 +149,37 @@ def _completion_cut_off_meanwhile(root: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(changes, "governing_change", racing)
 
 
+def _cut_off_inside_a_character(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed(root, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    real = changes.governing_change
+
+    def racing(where: Path) -> object:
+        found = real(where)
+        with _layout.change_log(root, "c1").open("ab") as log:
+            log.write('{"schema_version": "completion-transaction/v1", "x": "中'.encode()[:-1])
+        return found
+
+    monkeypatch.setattr(changes, "governing_change", racing)
+
+
 @pytest.mark.parametrize("fault", [_log_content_unreadable, _switch_undecidable,
-                                   _switch_record_unreadable, _completion_cut_off_meanwhile])
-@pytest.mark.parametrize("argv", [("done",), ("verify",), ("change", "resume")],
-                         ids=["done", "verify", "change resume"])
+                                   _switch_record_unreadable, _completion_cut_off_meanwhile,
+                                   _cut_off_inside_a_character])
+@pytest.mark.parametrize("argv", [("done",), ("verify",), ("status",), ("change", "resume")],
+                         ids=["done", "verify", "status", "change resume"])
 def test_files_that_fail_around_the_question_are_explained_too(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...],
         fault: object) -> None:
     fault(tmp_path, monkeypatch)  # type: ignore[operator]
     result = _run(tmp_path, *argv)
+    if argv == ("status",) and result.exit_code == 0:
+        # What failed came after the answer, which held when it was given.
+        assert result.stdout.startswith("c1: IMPLEMENTATION_IN_PROGRESS"), result.output
+        return
     said = result.stdout if argv[-1] == "resume" else result.stderr
     assert result.exit_code == (0 if argv[-1] == "resume" else 2), result.output
     assert ("cannot be read" in said or "cannot be decided" in said
-            or "not a complete single line" in said)
+            or "not a complete single line" in said or "not valid UTF-8" in said)
     assert result.exception is None or isinstance(result.exception, SystemExit)
 
 
@@ -198,6 +217,16 @@ def test_status_answers_when_the_state_lock_cannot_be_taken(tmp_path: Path) -> N
     _layout.state_lock(tmp_path).mkdir()
     result = _run(tmp_path, "status")
     assert result.exit_code == 0 and result.stdout.startswith("c1: "), result.output
+
+
+def test_status_says_none_when_the_state_lock_cannot_be_taken(tmp_path: Path) -> None:
+    seed(tmp_path, "c1", "ARCHIVED")
+    changes.ensure_switched(tmp_path)
+    expected = _run(tmp_path, "status")
+    _layout.state_lock(tmp_path).unlink(missing_ok=True)
+    _layout.state_lock(tmp_path).mkdir()
+    result = _run(tmp_path, "status")
+    assert (result.exit_code, result.stdout) == (0, expected.stdout), result.output
 
 
 def test_a_patch_file_that_is_not_text_is_refused(tmp_path: Path) -> None:

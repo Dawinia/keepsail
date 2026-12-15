@@ -42,7 +42,14 @@ class ChangeLog:
     @cached_property
     def lines(self) -> tuple[str, ...]:
         """The raw lines (newline kept), as stored."""
-        return tuple(self.content.decode("utf-8").splitlines(keepends=True))
+        try:
+            text = self.content.decode("utf-8")
+        except UnicodeDecodeError as exc:  # e.g. an append cut off inside a character
+            from keepsail.core.events import EventSchemaError
+
+            raise EventSchemaError(
+                f"the log of Change {self.change_id!r} is not valid UTF-8 ({exc})") from exc
+        return tuple(text.splitlines(keepends=True))
 
     @cached_property
     def effective_lines(self) -> tuple[str, ...]:

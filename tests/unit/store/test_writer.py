@@ -367,3 +367,28 @@ def test_a_failure_before_the_first_byte_is_not_uncertain(
     with pytest.raises(PermissionError) as caught:
         writer.emit(_make_event("c1"))
     assert not isinstance(caught.value, AppendUncertain)
+
+
+@pytest.mark.parametrize("failing_write, uncertain", [(1, False), (2, True)])
+@pytest.mark.parametrize("raises", [True, False])
+def test_an_append_is_uncertain_from_its_first_written_byte(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raises: bool, failing_write: int,
+        uncertain: bool) -> None:
+    from keepsail.store._writer import AppendUncertain
+
+    real, calls = os.write, []
+
+    def failing(fd: int, data: bytes) -> int:
+        calls.append(fd)
+        if len(calls) < failing_write:
+            return real(fd, bytes(data[:5]))
+        if raises:
+            raise OSError("no space left")
+        return 0
+
+    writer = ChangeWriter(tmp_path, "c1")
+    monkeypatch.setattr("keepsail.store._writer.os.write", failing)
+    with pytest.raises(OSError) as caught:
+        writer.emit(_make_event("c1"))
+    assert isinstance(caught.value, AppendUncertain) is uncertain
+    assert len(writer.path.read_bytes()) == (5 if uncertain else 0)

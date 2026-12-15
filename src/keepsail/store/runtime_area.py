@@ -10,12 +10,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from keepsail.core.paths import directory_at, file_at
 from keepsail.store import _layout, operation_log, verification_results
 
 
 def has_runtime_area(root: Path) -> bool:
     """Whether this workspace already holds Change records (former or per-Change)."""
-    return _layout.legacy_log(root).is_file() or _layout.changes_dir(root).is_dir()
+    return file_at(_layout.legacy_log(root)) or directory_at(_layout.changes_dir(root))
 
 
 def init_runtime_area(root: Path) -> None:
@@ -40,4 +41,4 @@ def init_preview(root: Path) -> dict[str, bytes]:
     """The current bytes of the file `init_display_text` names, keyed by that text;
     empty when the file is absent."""
     path = _layout.legacy_log(root)
-    return {init_display_text(): path.read_bytes()} if path.is_file() else {}
+    return {init_display_text(): path.read_bytes()} if file_at(path) else {}

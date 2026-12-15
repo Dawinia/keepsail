@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Event
+from keepsail.core.paths import file_at
 from keepsail.core.state import ChangeState
 from keepsail.store import _index, _layout, _writer, governing
 from keepsail.store._index import index_state, load_summaries, refresh, state_record
@@ -111,7 +112,7 @@ def has_log(root: Path, change_id: str) -> bool:
     path = _layout.change_log(root, change_id)
     ensure_switched(root)
     try:
-        return path.is_file()
+        return file_at(path)
     except OSError as exc:
         raise LogUnreadable(change_id, exc) from exc
 

@@ -934,8 +934,8 @@ def context_gate_inputs(root: Path, change: str, session: str,
         ):
             reasons.append("selected lifecycle or approval snapshot unavailable/stale")
         return state, EntryReadiness(tuple(reasons), value["next_command"])
-    except (ValueError, KeyError, TypeError, OSError) as exc:
-        return None, EntryReadiness((str(exc),), getattr(
+    except Exception as exc:  # whatever it is: the Change's state is not known then
+        return None, EntryReadiness((getattr(exc, "message", str(exc)),), getattr(
             exc, "hint", "Set KEEPSAIL_CHANGE_ID and start the task session."))
 
 
