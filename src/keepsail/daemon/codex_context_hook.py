@@ -127,7 +127,7 @@ def _hint(root: Path, session: str) -> dict[str, Any] | None:
 
 def run_context_hook(event: str, cli: str | None) -> None:
     from keepsail.core.paths import find_harness_root
-    from keepsail.daemon.hook_entry import decide_codex_edit
+    from keepsail.daemon.hook_entry import decide_codex_edit, tell_codex
     from keepsail.gates import GateDecision
 
     names = {"session-start": "SessionStart", "user-prompt-submit": "UserPromptSubmit",
@@ -169,6 +169,8 @@ def run_context_hook(event: str, cli: str | None) -> None:
                                            payload.get("turn_id", ""), payload["tool_name"],
                                            tool_input)
             if decision.decision is GateDecision.ALLOW:
+                if decision.notice:
+                    tell_codex(decision.notice)
                 return
             raise KnowledgeError(decision.reason + "; " + (decision.suggested_action or ""))
         if result is not None:

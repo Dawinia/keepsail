@@ -62,7 +62,7 @@ _EXIT_CODES: dict[str, list[str]] = {
         "`1` generic error",
         "`2` slug invalid or duplicate",
         "`3` no `.harness/` (run `init` first)",
-        "`5` `state.yaml` lock contention",
+        "`5` state lock contention",
     ],
     "change recover-completion": [
         "`0` recovery finished or not needed",
@@ -92,11 +92,11 @@ _EXIT_CODES: dict[str, list[str]] = {
         "`1` generic error",
         "`2` illegal lifecycle transition or malformed `--scope`",
         "`3` no `.harness/`",
-        "`5` `state.yaml` lock contention",
+        "`5` state lock contention",
     ],
     # `plan redeclare` shares `plan ready`'s emit path but takes no `--scope` (so no
     # malformed-scope `2`) and cannot reach `5`: the emit path (EventWriter.emit /
-    # refresh_state_after_emit) takes state.yaml via blocking fcntl.LOCK_EX, and
+    # refresh_state_after_emit) takes the state lock via blocking fcntl.LOCK_EX, and
     # EXIT_CONCURRENCY is not emitted by any CLI path today. Accurate set: 0/1/2/3.
     "plan redeclare": [
         "`0` success",

@@ -13,7 +13,7 @@ Validation policy (spec §3.8.1 layered):
 
 Invariants enforced (§3.8.5):
 1. Idempotent: derive(events) == derive(events) for same input
-2. Rebuildable: derive output round-trips through state.yaml (Task 1.7 wires this)
+2. Rebuildable: derive output round-trips through the Change summary
 3. Prefix consistency: derive(events[:N]) == state-at-N
 4. Tolerant of a truncated last line: a partial final write leaves incomplete
    JSON, which is skipped via the malformed-JSON path (crash recovery)

@@ -85,9 +85,8 @@ def test_hook_decision_reads_no_change_log(tmp_path: Path, reads: _Reads,
     monkeypatch.chdir(repo.root)
     monkeypatch.delenv("KEEPSAIL_CHANGE_ID", raising=False)
     reads.reset()
-    decision, _reason, _next = _decide("Edit", str(repo.root / "product.txt"))
-    assert decision == "allow"
-    assert reads.of(CHANGE) == 0  # the state index only, as on main
+    assert _decide("Edit", str(repo.root / "product.txt")).decision == "allow"
+    assert reads.of(CHANGE) == 0  # its current summary is enough
 
 
 def test_context_hook_decision_reads_the_bound_log_at_most_once(
@@ -105,62 +104,37 @@ def test_context_hook_decision_reads_the_bound_log_at_most_once(
     assert reads.of("change-a") == 1  # the bound Change is read, once
 
 
-def _drop_index_and_other_summary(repo: PolicyRepo, other: str) -> None:
-    """A lost index (cache repair) and another Change whose summary is gone."""
+def _forget_caches(repo: PolicyRepo, other: str) -> None:
+    """The list of finished Changes and another Change's summary are gone."""
     from keepsail.store import _layout
 
-    _layout.state_index(repo.root).unlink()
+    _layout.finished_changes(repo.root).unlink(missing_ok=True)
     _layout.change_summary(repo.root, other).unlink()
 
 
-def _index_changes(repo: PolicyRepo) -> set[str]:
-    from keepsail.store import _layout
-    from keepsail.store._index import read_entries
-
-    return set(read_entries(_layout.state_index(repo.root)))
-
-
-def test_index_repair_reads_another_log_only_when_its_summary_is_missing(
+def test_a_command_about_one_change_never_reads_another_log(
         tmp_path: Path, reads: _Reads) -> None:
-    """Index repair is a workspace-level cache repair (owner decision 2026-12-10): the
-    rebuilt index must not hide an unfinished Change from the hook, so a Change whose
-    summary is missing is re-folded from its own log; this Change's log is read once."""
-    repo = _approved(tmp_path)
-    repo.ok("change", "start", "other", "--framework", "plain")
-    _drop_index_and_other_summary(repo, "other")
-    reads.reset()
-    repo.ok("status", CHANGE)
-    assert reads.of(CHANGE) <= 1
-    assert reads.of("other") == 1
-    assert {CHANGE, "other"} <= _index_changes(repo)
+    """Also with lost caches: there is no index to repair from other Changes' logs, and
+    the next question about the governing Change reads what it needs itself."""
+    from keepsail.store import changes
 
-
-def test_index_repair_reads_no_other_log_with_a_current_summary(
-        tmp_path: Path, reads: _Reads) -> None:
-    from keepsail.store import _layout
-
-    repo = _approved(tmp_path)
-    repo.ok("change", "start", "other", "--framework", "plain")
-    _layout.state_index(repo.root).unlink()
-    reads.reset()
-    repo.ok("status", CHANGE)
-    assert reads.of(CHANGE) <= 1
-    assert reads.of("other") == 0
-    assert {CHANGE, "other"} <= _index_changes(repo)
-
-
-def test_index_repair_after_an_append_uses_the_appended_value(
-        tmp_path: Path, reads: _Reads) -> None:
     repo = _approved(tmp_path)
     repo.ok("change", "start", "other", "--framework", "plain")
     (repo.root / "product.txt").write_text("delivery\n", encoding="utf-8")
     repo.commit("implement")
-    _drop_index_and_other_summary(repo, "other")
+    _forget_caches(repo, "other")
+    reads.reset()
+    repo.ok("status", CHANGE)
+    assert (reads.of(CHANGE), reads.of("other")) == (1, 0)
     reads.reset()
     repo.record(CHANGE, ["product.txt"])
     assert reads.of(CHANGE) <= 2
-    assert reads.of("other") == 1  # missing summary: re-folded once, from its own log
-    assert {CHANGE, "other"} <= _index_changes(repo)
+    assert reads.of("other") == 0
+    reads.reset()
+    governing = changes.governing_change(repo.root)
+    assert governing is not None
+    assert reads.of("other") == 1  # no summary: folded from its own log
+    assert reads.of(CHANGE) == 0
 
 
 def test_verify_derives_one_run_from_one_read(tmp_path: Path, reads: _Reads) -> None:

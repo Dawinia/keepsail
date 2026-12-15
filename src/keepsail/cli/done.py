@@ -15,11 +15,11 @@ rejected code review freezes the corrected candidate CODE_REVIEW_REJECTED →
 AWAITING_CODE_REVIEW (the old review does not apply to the new candidate).
 
 Every CLI-issued append here is followed by `changes.refresh` (B-3 wiring) with
-the log value the append returned, so state.yaml never lags.
+the log value the append returned, so the derived caches never lag.
 
 Slug resolution mirrors `verify`: explicit `<slug>` wins; else `--pr <num>`
 fetches the PR body and parses the §2.5 metadata block's ``Change`` field
-(Phase 14 Task 14.3); else ``read_active_change_id``. Neither → EXIT_VALIDATION.
+(Phase 14 Task 14.3); else ``changes.governing_change``. Neither → EXIT_VALIDATION.
 
 When ``--pr`` is given, its raw value plays a DUAL role: it drives slug
 resolution AND its string form lands on the ``implementation_complete``
@@ -116,7 +116,6 @@ from keepsail.sensors.verification_runner import (
     write_summary_json,
 )
 from keepsail.store import changes
-from keepsail.store.state_index import read_active_change_id
 from keepsail.store.verification_results import new_run
 
 
@@ -194,7 +193,8 @@ def done_cmd(
             )
             sys.exit(e.exit_code)
     else:
-        resolved = read_active_change_id(root)
+        governing = changes.governing_change(root)
+        resolved = governing.change_id if governing is not None else None
     if resolved is None:
         click.echo(
             format_error(

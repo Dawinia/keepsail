@@ -12,16 +12,11 @@ import json
 import subprocess
 from pathlib import Path
 
+from tests.change_logs import seed
+
 
 def _seed(root: Path) -> None:
-    harness = root / ".harness"
-    harness.mkdir(parents=True, exist_ok=True)
-    (harness / "state.yaml").write_text(
-        "changes:\n  c1:\n    change_id: c1\n    current_state: PLAN_REJECTED\n"
-        "    last_event_at: '2026-07-02T00:00:00Z'\n"
-        "    plan_artifacts:\n      - docs/plans/c.md\n",
-        encoding="utf-8",
-    )
+    seed(root, "c1", "PLAN_REJECTED", plan_artifacts=["docs/plans/c.md"])
     (root / "docs/plans").mkdir(parents=True)
     (root / "docs/plans/c.md").write_text("---\nchange: c1\n---\n# plan\n")
     (root / "src").mkdir()

@@ -14,7 +14,7 @@ state, or any particular consumer.
 Contract (pure function, no side effects):
 - Input:  workspace root `Path`, required `keyword`, optional glob filters.
 - Output: a `set[str]` of anchor IDs found across all matched files.
-- Does NOT emit events, does NOT touch state.yaml, does NOT write any file.
+- Does NOT emit events, does NOT write any file.
 - Reads files only; safe to call concurrently with other readers.
 
 File discovery:

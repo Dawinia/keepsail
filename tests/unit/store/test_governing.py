@@ -1,0 +1,488 @@
+"""Which unfinished Change governs, and in what state (`keepsail.store.governing`, #179).
+
+There are three answers, and "it cannot be established" never looks like one of the
+others. The answer follows the logs whatever happened to the caches, holds at one
+instant however other processes interleave, writes nothing, and opens no file of a
+Change known to be finished.
+"""
+from __future__ import annotations
+
+import builtins
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from keepsail.core.reducer import derive_state
+from keepsail.store import _layout, changes, governing
+from keepsail.store.governing import NotEstablished, governing_change
+from tests.change_logs import EVENTS_TO, append_raw, event_line, seed, value
+from tests.unit.store.test_index import _track_opens
+
+_OPEN = [state for state in EVENTS_TO if state not in ("ARCHIVED", "ABANDONED")]
+
+
+@pytest.fixture(autouse=True)
+def _nothing_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KEEPSAIL_CHANGE_ID", raising=False)
+
+
+def _id(root: Path, **kwargs: str) -> str | None:
+    state = governing_change(root, **kwargs)
+    return None if state is None else state.change_id
+
+
+def _summary(root: Path, change_id: str = "c1") -> dict:
+    return json.loads(_layout.change_summary(root, change_id).read_text(encoding="utf-8"))
+
+
+def _write_summary(root: Path, data: object, change_id: str = "c1") -> None:
+    _layout.change_summary(root, change_id).write_text(json.dumps(data), encoding="utf-8")
+
+
+def _deny(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """Opening PATH fails, as for a file another program holds or protects."""
+    real_open, real_read = builtins.open, Path.read_bytes
+
+    def opened(file, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if isinstance(file, (str, Path)) and Path(file) == path:
+            raise PermissionError("access denied")
+        return real_open(file, *args, **kwargs)
+
+    def read_bytes(self: Path) -> bytes:
+        if self == path:
+            raise PermissionError("access denied")
+        return real_read(self)
+
+    monkeypatch.setattr(builtins, "open", opened)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+
+# --- None: no unfinished Change ----------------------------------------------------------
+
+def test_no_changes(tmp_path: Path) -> None:
+    (tmp_path / ".harness").mkdir()
+    assert governing_change(tmp_path) is None
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_only_finished_changes(tmp_path: Path, cached: bool) -> None:
+    seed(tmp_path, "a", "ARCHIVED")
+    seed(tmp_path, "b", "ABANDONED")
+    if cached:
+        changes.refresh(tmp_path)
+    assert governing_change(tmp_path) is None
+
+
+@pytest.mark.parametrize("content", [None, "", '{"type": "intent_decl'])
+def test_a_directory_without_a_complete_event_is_not_a_change(
+        tmp_path: Path, content: str | None) -> None:
+    """A refused command, or a first write that was interrupted."""
+    _layout.change_dir(tmp_path, "c1").mkdir(parents=True)
+    if content is not None:
+        append_raw(tmp_path, "c1", content)
+    assert governing_change(tmp_path) is None
+    seed(tmp_path, "c2", "PLAN_REJECTED")
+    assert _id(tmp_path) == "c2"
+
+
+# --- A Change and its state: what its log folds to ---------------------------------------
+
+@pytest.mark.parametrize("cached", [True, False])
+@pytest.mark.parametrize("state", _OPEN)
+def test_every_unfinished_state(tmp_path: Path, state: str, cached: bool) -> None:
+    seed(tmp_path, "c1", state, plan_artifacts=["docs/plans/c.md"])
+    if cached:
+        changes.refresh(tmp_path)
+    found = governing_change(tmp_path)
+    assert found is not None and found.current_state == state
+    assert found == derive_state(value(tmp_path, "c1"))["c1"]
+
+
+def _edit_state(change: Callable[[dict], object]) -> Callable[[Path], None]:
+    def apply(root: Path) -> None:
+        summary = _summary(root)
+        change(summary["state"])
+        _write_summary(root, summary)
+
+    return apply
+
+
+def _edit(change: Callable[[dict], object]) -> Callable[[Path], None]:
+    def apply(root: Path) -> None:
+        summary = _summary(root)
+        change(summary)
+        _write_summary(root, summary)
+
+    return apply
+
+
+# Every fault claims a state other than the log's, so using the summary would show.
+_CLAIM = {"current_state": "IMPLEMENTATION_IN_PROGRESS"}
+SUMMARY_FAULTS: dict[str, Callable[[Path], object]] = {
+    "missing": lambda root: _layout.change_summary(root, "c1").unlink(),
+    "truncated": lambda root: _layout.change_summary(root, "c1").write_text('{"version": "ch'),
+    "not utf-8": lambda root: _layout.change_summary(root, "c1").write_bytes(b"\xff\xfe{}"),
+    "not a mapping": lambda root: _write_summary(root, ["c1"]),
+    "deeply nested": lambda root: _layout.change_summary(root, "c1").write_text("[" * 100_000),
+    "a directory": lambda root: (_layout.change_summary(root, "c1").unlink(),
+                                 _layout.change_summary(root, "c1").mkdir()),
+    "another version": _edit(lambda s: (s["state"].update(_CLAIM),
+                                        s.update(version="change-summary/v0"))),
+    "behind the log": _edit(lambda s: (s["state"].update(_CLAIM),
+                                       s.update(log_size=s["log_size"] - 1))),
+    "log_size a bool": _edit(lambda s: (s["state"].update(_CLAIM), s.update(log_size=True))),
+    "extra field": _edit_state(lambda s: s.update(_CLAIM, unknown_field=1)),
+    "extra outer field": _edit(lambda s: (s["state"].update(_CLAIM), s.update(more=1))),
+    "missing field": _edit_state(lambda s: (s.update(_CLAIM), s.pop("scope"))),
+    "wrong type": _edit_state(lambda s: s.update(_CLAIM, plan_artifacts="src/x.py")),
+    "wrong item type": _edit_state(lambda s: s.update(_CLAIM, plan_artifacts=[1])),
+    "unknown state": _edit_state(lambda s: s.update(current_state="WAT")),
+    "another Change's": _edit_state(lambda s: s.update(_CLAIM, change_id="c2")),
+    "no state": _edit(lambda s: s.update(state=None)),
+}
+LIST_FAULTS: dict[str, Callable[[Path], object]] = {
+    "intact": lambda root: None,
+    "missing": lambda root: _layout.finished_changes(root).unlink(),
+    "truncated": lambda root: _layout.finished_changes(root).write_text('{"version": "fin'),
+    "another version": lambda root: _layout.finished_changes(root).write_text(
+        '{"version": "v0", "changes": ["c1"]}'),
+    "wrong item type": lambda root: _layout.finished_changes(root).write_text(
+        '{"version": "finished-changes/v1", "changes": ["c1", 1]}'),
+}
+
+
+@pytest.mark.parametrize("listed", LIST_FAULTS)
+@pytest.mark.parametrize("fault", SUMMARY_FAULTS)
+def test_unusable_caches_change_nothing(tmp_path: Path, fault: str, listed: str) -> None:
+    seed(tmp_path, "c1", "PLAN_REJECTED", plan_artifacts=["docs/plans/c.md"])
+    seed(tmp_path, "done", "ARCHIVED", at="2026-07-03T00:00:00Z")
+    changes.refresh(tmp_path)
+    SUMMARY_FAULTS[fault](tmp_path)
+    LIST_FAULTS[listed](tmp_path)
+    found = governing_change(tmp_path)
+    assert found is not None and (found.change_id, found.current_state) == ("c1", "PLAN_REJECTED")
+    assert found.plan_artifacts == ["docs/plans/c.md"]
+
+
+# --- Interrupted between two steps of one keepsail command --------------------------------
+
+def test_an_event_whose_refresh_never_ran(tmp_path: Path) -> None:
+    seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.refresh(tmp_path)
+    append_raw(tmp_path, "c1", event_line("c1", "implementation_complete"))
+    found = governing_change(tmp_path)
+    assert found is not None and found.current_state == "AWAITING_CODE_REVIEW"
+
+
+def test_a_last_event_that_stopped_half_way(tmp_path: Path) -> None:
+    seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.refresh(tmp_path)
+    append_raw(tmp_path, "c1", event_line("c1", "implementation_complete")[:40])
+    found = governing_change(tmp_path)
+    assert found is not None and found.current_state == "IMPLEMENTATION_IN_PROGRESS"
+
+
+@pytest.mark.parametrize("summary_written", [True, False])
+def test_a_finishing_event_not_yet_in_the_list(tmp_path: Path, summary_written: bool) -> None:
+    seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.refresh(tmp_path)
+    before = _layout.finished_changes(tmp_path).read_bytes()
+    append_raw(tmp_path, "c1", event_line("c1", "intent_abandoned"))
+    if summary_written:
+        changes.refresh(tmp_path, "c1")
+        _layout.finished_changes(tmp_path).write_bytes(before)
+    assert governing_change(tmp_path) is None
+
+
+# --- It cannot be established ------------------------------------------------------------
+
+@pytest.mark.parametrize("listed", ["intact", "missing", "truncated"])
+@pytest.mark.parametrize("summary", [None, "missing", "truncated"])
+def test_an_unreadable_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                           summary: str | None, listed: str) -> None:
+    """A current summary does not stand in for a log that cannot be read."""
+    log = seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.refresh(tmp_path)
+    if summary is not None:
+        SUMMARY_FAULTS[summary](tmp_path)
+    LIST_FAULTS[listed](tmp_path)
+    _deny(monkeypatch, log)
+    with pytest.raises(NotEstablished) as caught:
+        governing_change(tmp_path)
+    assert caught.value.change_id == "c1"
+    assert ".harness/changes/c1/events.jsonl" in caught.value.message
+    assert "access denied" in caught.value.message
+    assert "readable again" in caught.value.hint
+
+
+def test_a_log_that_is_gone_while_its_summary_is_not(tmp_path: Path) -> None:
+    log = seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.refresh(tmp_path)
+    log.unlink()
+    with pytest.raises(NotEstablished, match=r"has a summary but its log .* is gone"):
+        governing_change(tmp_path)
+
+
+def test_a_log_that_is_not_a_file(tmp_path: Path) -> None:
+    _layout.change_log(tmp_path, "c1").mkdir(parents=True)
+    with pytest.raises(NotEstablished) as caught:
+        governing_change(tmp_path)
+    assert caught.value.change_id == "c1"
+
+
+@pytest.mark.parametrize("text", ["garbage\n", event_line("c2", "intent_declared")],
+                         ids=["garbage", "another Change's event"])
+def test_complete_lines_that_give_no_state(tmp_path: Path, text: str) -> None:
+    append_raw(tmp_path, "c1", text)
+    with pytest.raises(NotEstablished, match="holds complete lines but no event"):
+        governing_change(tmp_path)
+
+
+def test_a_log_that_does_not_fold(tmp_path: Path) -> None:
+    """The reducer refuses this event outside its completion transaction."""
+    seed(tmp_path, "c1", "AWAITING_CODE_REVIEW")
+    append_raw(tmp_path, "c1", event_line("c1", "code_review_not_required"))
+    with pytest.raises(NotEstablished, match="requires a completion transaction") as caught:
+        governing_change(tmp_path)
+    assert caught.value.change_id == "c1"
+
+
+def test_changes_that_cannot_be_listed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+
+    def denied(_path: object) -> None:
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(governing.os, "scandir", denied)
+    with pytest.raises(NotEstablished, match="cannot be listed"):
+        governing_change(tmp_path)
+
+
+def test_one_unreadable_change_makes_the_whole_answer_unknown(tmp_path: Path) -> None:
+    """It may be the one that governs, also when the readable one was active later."""
+    seed(tmp_path, "fine", "IMPLEMENTATION_IN_PROGRESS", at="2026-07-09T00:00:00Z")
+    append_raw(tmp_path, "broken", "garbage\n")
+    with pytest.raises(NotEstablished) as caught:
+        governing_change(tmp_path)
+    assert caught.value.change_id == "broken"
+
+
+def test_a_finished_change_is_not_needed_any_more(tmp_path: Path,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """Once in the list, what becomes of its files does not matter."""
+    log = seed(tmp_path, "done", "ARCHIVED")
+    seed(tmp_path, "c1", "PLAN_REJECTED")
+    changes.refresh(tmp_path)
+    _deny(monkeypatch, log)
+    assert _id(tmp_path) == "c1"
+
+
+# --- The former single log ----------------------------------------------------------------
+
+def _former(root: Path, *event_types: str) -> Path:
+    path = _layout.legacy_log(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(event_line("old", t) for t in event_types), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("events", [("intent_declared",), ("intent_declared", "intent_abandoned")])
+def test_a_former_log_nobody_decided_about(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                           events: tuple[str, ...]) -> None:
+    """Whatever it holds: the query does not read it, so it cannot tell."""
+    path = _former(tmp_path, *events)
+    seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    _deny(monkeypatch, path)
+    with pytest.raises(NotEstablished) as caught:
+        governing_change(tmp_path)
+    assert caught.value.change_id is None
+    assert "keepsail state switch" in caught.value.hint
+
+
+def test_a_former_log_that_is_switched_from(tmp_path: Path) -> None:
+    _former(tmp_path, "intent_declared", "intent_abandoned")
+    changes.ensure_switched(tmp_path)
+    assert governing_change(tmp_path) is None
+    seed(tmp_path, "c1", "PLAN_REJECTED")
+    assert _id(tmp_path) == "c1"
+
+
+def test_a_former_log_whose_open_changes_were_left_behind(tmp_path: Path) -> None:
+    _former(tmp_path, "intent_declared")
+    changes.switch_abandoning(tmp_path, confirmed=["old"], confirmation="interactive 'abandon 1'")
+    assert governing_change(tmp_path) is None
+
+
+def test_the_empty_former_log_init_creates(tmp_path: Path) -> None:
+    changes.init_runtime_area(tmp_path)
+    assert governing_change(tmp_path) is None
+
+
+# --- Which one ----------------------------------------------------------------------------
+
+def _three(root: Path) -> None:
+    seed(root, "early", "READY_TO_MERGE", at="2026-07-01T00:00:00Z")
+    seed(root, "late", "IMPLEMENTATION_IN_PROGRESS", at="2026-07-02T00:00:00Z")
+    seed(root, "done", "ARCHIVED", at="2026-07-03T00:00:00Z")
+
+
+@pytest.mark.parametrize("named, expected", [
+    (None, "late"), ("early", "early"), ("late", "late"), ("done", "late"), ("nope", "late"),
+    ("", "late"), ("../../outside", "late")])
+@pytest.mark.parametrize("cached", [True, False])
+def test_the_named_one_while_unfinished_else_the_most_recently_active(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str | None, expected: str,
+        cached: bool) -> None:
+    _three(tmp_path)
+    if cached:
+        changes.refresh(tmp_path)
+    if named is not None:
+        assert _id(tmp_path, designated=named) == expected
+        monkeypatch.setenv("KEEPSAIL_CHANGE_ID", named)
+    assert _id(tmp_path) == expected
+
+
+def test_one_named_on_the_command_line_wins(tmp_path: Path,
+                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    _three(tmp_path)
+    monkeypatch.setenv("KEEPSAIL_CHANGE_ID", "late")
+    assert _id(tmp_path, designated="early") == "early"
+
+
+def test_only_the_named_change_is_looked_at(tmp_path: Path) -> None:
+    seed(tmp_path, "fine", "IMPLEMENTATION_IN_PROGRESS")
+    append_raw(tmp_path, "broken", "garbage\n")
+    assert _id(tmp_path, designated="fine") == "fine"
+    with pytest.raises(NotEstablished):
+        governing_change(tmp_path, designated="broken")
+
+
+# --- Other processes at work during the query ----------------------------------------------
+
+def _while_reading(monkeypatch: pytest.MonkeyPatch, change_id: str,
+                   act: Callable[[], object], *, times: int = 1) -> None:
+    """Run ACT right after CHANGE_ID was read, the first TIMES times."""
+    real = governing._read
+    done = {"n": 0}
+
+    def reading(root: Path, name: str):  # type: ignore[no-untyped-def]
+        found = real(root, name)
+        if name == change_id and done["n"] < times:
+            done["n"] += 1
+            act()
+        return found
+
+    monkeypatch.setattr(governing, "_read", reading)
+
+
+def _finish(root: Path, change_id: str) -> None:
+    append_raw(root, change_id, event_line(change_id, "intent_abandoned"))
+
+
+def test_another_change_is_created_and_the_one_read_finishes(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """At every instant one of them is unfinished: the answer is never "none"."""
+    seed(tmp_path, "a", "IMPLEMENTATION_IN_PROGRESS")
+    _while_reading(monkeypatch, "a", lambda: (
+        seed(tmp_path, "b", "PLAN_REJECTED"), _finish(tmp_path, "a")))
+    assert _id(tmp_path) == "b"
+
+
+def test_a_directory_seen_empty_gets_its_first_event(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed(tmp_path, "c", "IMPLEMENTATION_IN_PROGRESS")
+    _layout.change_dir(tmp_path, "b").mkdir()
+    _while_reading(monkeypatch, "c", lambda: (
+        seed(tmp_path, "b", "PLAN_REJECTED"), _finish(tmp_path, "c")))
+    assert _id(tmp_path) == "b"
+
+
+def test_the_one_read_moves_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed(tmp_path, "a", "IMPLEMENTATION_IN_PROGRESS")
+    _while_reading(monkeypatch, "a", lambda: append_raw(
+        tmp_path, "a", event_line("a", "implementation_complete")))
+    found = governing_change(tmp_path)
+    assert found is not None and found.current_state == "AWAITING_CODE_REVIEW"
+
+
+def test_the_log_grows_between_its_size_and_its_content(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The size compared later is that of the content that was folded."""
+    seed(tmp_path, "a", "IMPLEMENTATION_IN_PROGRESS")
+    real = governing._log_size
+    grown = {"n": 0}
+
+    def size(path: Path) -> int | None:
+        found = real(path)
+        if not grown["n"]:
+            grown["n"] = 1
+            append_raw(tmp_path, "a", event_line("a", "implementation_complete"))
+        return found
+
+    monkeypatch.setattr(governing, "_log_size", size)
+    found = governing_change(tmp_path)
+    assert found is not None and found.current_state == "AWAITING_CODE_REVIEW"
+
+
+def test_the_named_change_appears_during_the_query(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed(tmp_path, "a", "IMPLEMENTATION_IN_PROGRESS", at="2026-07-09T00:00:00Z")
+    _while_reading(monkeypatch, "a", lambda: seed(tmp_path, "wanted", "PLAN_REJECTED"))
+    assert _id(tmp_path, designated="wanted") == "wanted"
+
+
+def test_changes_that_never_stand_still(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bounded, and the end of the bound is not an answer."""
+    seed(tmp_path, "a", "IMPLEMENTATION_IN_PROGRESS")
+    _while_reading(monkeypatch, "a", lambda: append_raw(
+        tmp_path, "a", event_line("a", "verification_passed")), times=1000)
+    with pytest.raises(NotEstablished, match="kept changing"):
+        governing_change(tmp_path)
+
+
+# --- Cost ----------------------------------------------------------------------------------
+
+def _opened(root: Path, monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    opened, stop = _track_opens(root, monkeypatch)
+    try:
+        assert _id(root) == "c1"
+    finally:
+        stop()  # type: ignore[operator]
+    return opened
+
+
+def test_the_files_opened_do_not_grow_with_finished_changes(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened = []
+    for count in (1, 1000):
+        root = tmp_path / str(count)
+        for n in range(count):
+            _layout.change_dir(root, f"done-{n}").mkdir(parents=True)
+        for n in range(min(count, 3)):
+            seed(root, f"done-{n}", "ARCHIVED", at="2026-07-03T00:00:00Z")
+        seed(root, "c1", "IMPLEMENTATION_IN_PROGRESS")
+        changes.refresh(root)
+        _layout.finished_changes(root).write_text(json.dumps({
+            "version": "finished-changes/v1",
+            "changes": [f"done-{n}" for n in range(count)]}), encoding="utf-8")
+        opened.append(_opened(root, monkeypatch))
+    assert opened[0] == opened[1] == {
+        ".harness/changes/.finished.json",
+        ".harness/changes/c1/events.jsonl",
+        ".harness/changes/c1/summary.json",
+    }
+
+
+def test_the_query_writes_nothing(tmp_path: Path) -> None:
+    seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    seed(tmp_path, "done", "ARCHIVED")
+
+    def files() -> dict[str, tuple[int, int]]:
+        return {p.relative_to(tmp_path).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns)
+                for p in tmp_path.rglob("*")}
+
+    before = files()
+    assert _id(tmp_path) == "c1"
+    assert files() == before  # no cache, no lock file

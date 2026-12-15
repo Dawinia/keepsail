@@ -84,25 +84,30 @@ class GroupAwareCommand(click.Command):
     """
 
     def invoke(self, ctx: click.Context) -> Any:
-        """A workspace that has not switched to per-Change logs refuses every command
-        that reads or writes a Change, with the same message (plan C1.4)."""
+        """Two refusals any command that reads a Change can meet get one message each: the
+        workspace has not switched to per-Change logs, and which unfinished Change
+        governs cannot be established."""
         import sys
 
         try:
             return super().invoke(ctx)
         except Exception as exc:
-            # Not imported eagerly: the switch pulls in the file lock (fcntl), which
-            # the lazy root/init path must not load. A LogSwitchError can only have
-            # been raised if its module was imported.
-            log_switch = sys.modules.get("keepsail.store._switch")
-            if log_switch is None or not isinstance(exc, log_switch.LogSwitchError):
+            # Not imported eagerly: the store pulls in the file lock (fcntl), which
+            # the lazy root/init path must not load. Either error can only have been
+            # raised if its module was imported.
+            kinds = [getattr(sys.modules[module], name) for module, name in (
+                ("keepsail.store._switch", "LogSwitchError"),
+                ("keepsail.store.governing", "NotEstablished"),
+            ) if module in sys.modules]
+            if not isinstance(exc, tuple(kinds)):
                 raise
 
             from keepsail.cli.errors import format_error
             from keepsail.exit_codes import EXIT_VALIDATION
 
             click.echo(format_error(subcommand=ctx.command_path.partition(" ")[2] or "keepsail",
-                                    message=exc.message, hint=exc.hint), err=True)
+                                    message=exc.message,  # type: ignore[attr-defined]
+                                    hint=exc.hint), err=True)  # type: ignore[attr-defined]
             sys.exit(EXIT_VALIDATION)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:

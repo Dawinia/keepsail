@@ -1,22 +1,20 @@
 """Unit tests for `keepsail gate check` (Phase 5 Task 5.2).
 
 `gate check pre-tool-use` is the manual/CI/debug entry to the pre-tool-use gate
-decision. Per the ratified `cli-command-surface` §gate-check it decides
-**in-process** ("读 state.yaml + 事件流 → gate decide ALLOW/BLOCK") — NOT via
-the daemon (the daemon is only for the hot-path `keepsail-hook` binary).
-These tests therefore set up `<ws>/.harness/state.yaml` with the production
-`write_state_yaml` + `ChangeState` and invoke `gate check` via CliRunner; no
-`supervisor` monkeypatch.
+decision. It decides **in-process**, through the same function as the
+`keepsail-hook` binary. These tests seed real Change logs and invoke `gate check`
+via CliRunner.
 
 Coverage:
   1. allow: PLAN_APPROVED → exit 0, human output contains "allow:"
   2. block: INTENT_DECLARED → exit 2, output mentions the state/reason
-  3. --json: frozen `data` schema {gate_name, decision, current_state, reason,
-     suggested_action} with correct values
+  3. --json: frozen `data` schema {gate_name, decision, change_id, current_state,
+     reason, suggested_action, notice} with correct values
   4. --quiet: allow case → no stdout, still exit 0
   5. cold-path (pre-commit) → exit 1 (EXIT_GENERIC), NOT a click usage error
   6. no harness (.harness/ absent) → EXIT_NO_CONFIG (3)
-  7. change_id resolution: no active change in state.yaml → ALLOW exit 0
+  7. change_id resolution: no unfinished Change → ALLOW exit 0; one that cannot be
+     read → BLOCK exit 2, naming it
 """
 from __future__ import annotations
 
@@ -27,35 +25,23 @@ import pytest
 from click.testing import CliRunner
 
 from keepsail.cli import main
-from keepsail.core.state import ChangeState
 from keepsail.exit_codes import (
     EXIT_GENERIC,
     EXIT_NO_CONFIG,
     EXIT_OK,
     EXIT_VALIDATION,
 )
-from keepsail.store import _layout
-from keepsail.store._index import write_state_yaml
+from keepsail.store import changes
+from tests.change_logs import seed
 
 
-def _write_state(ws: Path, changes: dict[str, ChangeState]) -> None:
-    """Materialize `<ws>/.harness/state.yaml` from a changes map.
-
-    Mirrors the reducer→writer pipeline the production code consumes: the
-    `gate check` command reads this file in-process (no daemon).
-    """
-    (ws / ".harness").mkdir(parents=True, exist_ok=True)
-    last_id = next(iter(changes.values())).last_event_id if changes else "ev_0"
-    write_state_yaml(
-        _layout.state_index(ws), changes, last_reduced_event_id=last_id
-    )
+@pytest.fixture(autouse=True)
+def _no_named_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KEEPSAIL_CHANGE_ID", raising=False)
 
 
 def test_gate_check_allow(tmp_path: Path) -> None:
-    _write_state(
-        tmp_path,
-        {"c1": ChangeState(change_id="c1", current_state="PLAN_APPROVED")},
-    )
+    seed(tmp_path, "c1", "PLAN_APPROVED")
     r = CliRunner().invoke(
         main,
         ["--workspace", str(tmp_path), "gate", "check", "pre-tool-use",
@@ -66,10 +52,7 @@ def test_gate_check_allow(tmp_path: Path) -> None:
 
 
 def test_gate_check_block_exit_2(tmp_path: Path) -> None:
-    _write_state(
-        tmp_path,
-        {"c1": ChangeState(change_id="c1", current_state="INTENT_DECLARED")},
-    )
+    seed(tmp_path, "c1", "INTENT_DECLARED")
     r = CliRunner().invoke(
         main,
         ["--workspace", str(tmp_path), "gate", "check", "pre-tool-use",
@@ -80,10 +63,7 @@ def test_gate_check_block_exit_2(tmp_path: Path) -> None:
 
 
 def test_gate_check_json_block_schema(tmp_path: Path) -> None:
-    _write_state(
-        tmp_path,
-        {"c1": ChangeState(change_id="c1", current_state="INTENT_DECLARED")},
-    )
+    seed(tmp_path, "c1", "INTENT_DECLARED")
     r = CliRunner().invoke(
         main,
         ["--workspace", str(tmp_path), "--json", "gate", "check", "pre-tool-use",
@@ -98,10 +78,13 @@ def test_gate_check_json_block_schema(tmp_path: Path) -> None:
     assert set(data) == {
         "gate_name",
         "decision",
+        "change_id",
         "current_state",
         "reason",
         "suggested_action",
+        "notice",
     }
+    assert data["change_id"] == "c1"
     assert data["gate_name"] == "pre-tool-use"
     assert data["decision"] == "block"
     assert data["current_state"] == "INTENT_DECLARED"
@@ -110,10 +93,7 @@ def test_gate_check_json_block_schema(tmp_path: Path) -> None:
 
 
 def test_gate_check_json_allow_schema(tmp_path: Path) -> None:
-    _write_state(
-        tmp_path,
-        {"c1": ChangeState(change_id="c1", current_state="PLAN_APPROVED")},
-    )
+    seed(tmp_path, "c1", "PLAN_APPROVED")
     r = CliRunner().invoke(
         main,
         ["--workspace", str(tmp_path), "--json", "gate", "check", "pre-tool-use"],
@@ -125,19 +105,19 @@ def test_gate_check_json_allow_schema(tmp_path: Path) -> None:
     assert set(data) == {
         "gate_name",
         "decision",
+        "change_id",
         "current_state",
         "reason",
         "suggested_action",
+        "notice",
     }
+    assert data["change_id"] == "c1"
     assert data["decision"] == "allow"
     assert data["current_state"] == "PLAN_APPROVED"
 
 
 def test_gate_check_quiet_suppresses_human_output(tmp_path: Path) -> None:
-    _write_state(
-        tmp_path,
-        {"c1": ChangeState(change_id="c1", current_state="PLAN_APPROVED")},
-    )
+    seed(tmp_path, "c1", "PLAN_APPROVED")
     r = CliRunner().invoke(
         main,
         ["--workspace", str(tmp_path), "--quiet", "gate", "check", "pre-tool-use"],
@@ -167,11 +147,8 @@ def test_gate_check_when_no_harness(tmp_path: Path) -> None:
 
 
 def test_gate_check_no_active_change_allows(tmp_path: Path) -> None:
-    # state.yaml exists but holds no non-terminal change → "no active change" → ALLOW.
-    _write_state(
-        tmp_path,
-        {"c1": ChangeState(change_id="c1", current_state="ARCHIVED")},
-    )
+    # Only a finished Change → "no active change" → ALLOW.
+    seed(tmp_path, "c1", "ARCHIVED")
     r = CliRunner().invoke(
         main, ["--workspace", str(tmp_path), "gate", "check", "pre-tool-use"]
     )
@@ -179,10 +156,7 @@ def test_gate_check_no_active_change_allows(tmp_path: Path) -> None:
     assert "allow:" in r.output
 
 
-def test_gate_check_missing_state_yaml_allows(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # `.harness/` present but no state.yaml → treat as no active change → ALLOW.
+def test_gate_check_workspace_without_changes_allows(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir()
     r = CliRunner().invoke(
         main, ["--workspace", str(tmp_path), "gate", "check", "pre-tool-use"]
@@ -191,19 +165,44 @@ def test_gate_check_missing_state_yaml_allows(
     assert "allow:" in r.output
 
 
+def test_gate_check_blocks_when_the_change_cannot_be_read(tmp_path: Path) -> None:
+    """Like the hook: not "no active change", but a block naming the Change."""
+    log = seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.refresh(tmp_path)
+    log.unlink()
+    argv = ["gate", "check", "pre-tool-use", "--tool", "Edit", "--file", "a.py"]
+    r = CliRunner().invoke(main, ["--workspace", str(tmp_path), *argv])
+    assert r.exit_code == EXIT_VALIDATION
+    assert "block:" in r.output and "'c1'" in r.output and "Restore the log" in r.output
+    r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", *argv])
+    data = json.loads(r.output)["data"]
+    assert (data["decision"], data["change_id"], data["current_state"]) == ("block", "c1", None)
+
+
+def test_gate_check_change_id_names_the_change(tmp_path: Path,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Change on the command line wins over the environment, and a finished or
+    unknown one counts as not named."""
+    seed(tmp_path, "working", "IMPLEMENTATION_IN_PROGRESS", at="2026-07-02T00:00:00Z")
+    seed(tmp_path, "frozen", "READY_TO_MERGE", at="2026-07-01T00:00:00Z")
+    seed(tmp_path, "done", "ARCHIVED", at="2026-07-03T00:00:00Z")
+    monkeypatch.setenv("KEEPSAIL_CHANGE_ID", "working")
+
+    def decided_on(*named: str) -> str:
+        r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "gate", "check",
+                                      "pre-tool-use", "--file", "a.py", *named])
+        return str(json.loads(r.output)["data"]["change_id"])
+
+    assert decided_on() == "working"
+    assert decided_on("--change-id", "frozen") == "frozen"
+    assert decided_on("--change-id", "done") == "working"
+    assert decided_on("--change-id", "nope") == "working"
+
+
 def test_gate_check_allows_recorded_plan_artifact(tmp_path: Path) -> None:
     """HG-PLAN-AUTHORING: gate_check wires resolved_path, so PLAN_REJECTED + a
     recorded marked-.md artifact ALLOWs; a source file BLOCKs."""
-    _write_state(
-        tmp_path,
-        {
-            "c1": ChangeState(
-                change_id="c1",
-                current_state="PLAN_REJECTED",
-                plan_artifacts=["docs/plans/c.md"],
-            )
-        },
-    )
+    seed(tmp_path, "c1", "PLAN_REJECTED", plan_artifacts=["docs/plans/c.md"])
     allow = CliRunner().invoke(
         main,
         ["--workspace", str(tmp_path), "gate", "check", "pre-tool-use",

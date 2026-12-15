@@ -788,7 +788,7 @@ def _rich_lines() -> list[str]:
 
 
 def test_report_summaries_reproduce_the_report_over_full_logs(tmp_path):
-    """Plan C1.2: report reads per-Change summaries kept in state.yaml; they carry
+    """Plan C1.2: report reads per-Change summaries; they carry
     exactly the facts the report needs, so the result equals the full-log one."""
     from dataclasses import asdict
 

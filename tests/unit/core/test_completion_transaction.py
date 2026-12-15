@@ -126,12 +126,11 @@ def test_bare_no_review_is_rejected_and_derived_pair_is_rewrapped(tmp_path: Path
 
 
 def test_event_log_and_state_cache_include_transaction_events(tmp_path: Path):
-    harness = tmp_path / ".harness"
     (tmp_path / _LOG).parent.mkdir(parents=True)
     (tmp_path / _LOG).write_bytes(_prefix() + encode_completion(pair()))
+    summary = (tmp_path / _LOG).with_name("summary.json")
     changes.refresh(tmp_path)
-    state = yaml.safe_load((harness / "state.yaml").read_text())
-    assert state["last_reduced_event_id"] == "two"
+    assert json.loads(summary.read_text())["state"]["last_event_id"] == "two"
     runner = CliRunner()
     result = runner.invoke(main, ["--workspace", str(tmp_path), "--json", "event", "log"])
     assert result.exit_code == 0, result.output
@@ -140,8 +139,7 @@ def test_event_log_and_state_cache_include_transaction_events(tmp_path: Path):
     ]
     rebuilt = runner.invoke(main, ["--workspace", str(tmp_path), "state", "rebuild"])
     assert rebuilt.exit_code == 0, rebuilt.output
-    state = yaml.safe_load((harness / "state.yaml").read_text())
-    assert state["last_reduced_event_id"] == "two"
+    assert json.loads(summary.read_text())["state"]["last_event_id"] == "two"
 
 
 def test_failed_validation_does_not_create_a_completion_journal(tmp_path: Path, monkeypatch):

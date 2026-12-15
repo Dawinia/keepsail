@@ -1,4 +1,4 @@
-"""Change records: the one owner of every Change's log, summary and the state index.
+"""Change records: the one owner of every Change's log and of what is derived from it.
 
 Callers name a Change by id and get values:
 
@@ -7,8 +7,10 @@ Callers name a Change by id and get values:
   derived from it without reading again);
 - `append(root, events)` — validates under the Change's lock against what it
   reads there, appends, and returns the log value after the append;
-- `refresh(root, change, after=...)` — brings that Change's summary and the
-  state index up to date from the value an append returned;
+- `governing_change(root)` — which unfinished Change governs the work, and its state
+  (`keepsail.store.governing`, which the PreToolUse hook loads on its own);
+- `refresh(root, change, after=...)` — brings that Change's derived caches up to
+  date from the value an append returned;
 - listing (`change_ids`, `read_all`, `load_summaries`, ...) and the one-time
   switch from the former single log.
 
@@ -27,14 +29,9 @@ from keepsail.core.change_log import ChangeLog
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Event
 from keepsail.core.state import ChangeState
-from keepsail.store import _index, _layout, _writer
-from keepsail.store._index import (
-    SUMMARY_FIELDS,
-    index_state,
-    load_summaries,
-    refresh,
-    state_record,
-)
+from keepsail.store import _index, _layout, _writer, governing
+from keepsail.store._index import index_state, load_summaries, refresh, state_record
+from keepsail.store._summary import SUMMARY_FIELDS
 from keepsail.store._switch import (
     SWITCH_VERSION,
     LogSwitchError,
@@ -44,6 +41,8 @@ from keepsail.store._switch import (
     switch_abandoning,
     switch_recorded,
 )
+from keepsail.store._writer import AppendUncertain
+from keepsail.store.governing import NotEstablished
 from keepsail.store.runtime_area import has_runtime_area, init_runtime_area
 
 if TYPE_CHECKING:
@@ -52,13 +51,16 @@ if TYPE_CHECKING:
 __all__ = [
     "SUMMARY_FIELDS",
     "SWITCH_VERSION",
+    "AppendUncertain",
     "ChangeLog",
     "EmitPreconditionError",
     "LogSwitchError",
+    "NotEstablished",
     "append",
     "change_ids",
     "emit",
     "ensure_switched",
+    "governing_change",
     "has_log",
     "has_runtime_area",
     "index_state",
@@ -91,6 +93,14 @@ def read(root: Path, change_id: str) -> ChangeLog:
     ensure_switched(root)
     content = _writer.read_log_value(path)
     return ChangeLog(root, change_id, content or b"", present=content is not None)
+
+
+def governing_change(root: Path) -> ChangeState | None:
+    """The unfinished Change that governs the work, with its state; None when there is
+    none; `NotEstablished` when that cannot be told. For a command that was not told
+    which Change it is about: like any first use, it decides the one-time switch."""
+    ensure_switched(root)
+    return governing.governing_change(root)
 
 
 def has_log(root: Path, change_id: str) -> bool:

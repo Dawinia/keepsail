@@ -1,7 +1,7 @@
 """The workspace's runtime area at `init`: whether it exists, and creating it.
 
 This is the light face of the Change records' owner for `init` (the former single
-log and the state index are Change-record files); the other stores create their own
+log is a Change-record file); the other stores create their own
 areas (`verification_results.ensure_area`, `operation_log.ensure_area`). It imports
 only light modules: `init` and its plan load it without the Change writer, the index
 or the file locks.
@@ -31,19 +31,13 @@ def init_runtime_area(root: Path) -> None:
     operation_log.ensure_area(root)
 
 
-def init_display_texts() -> tuple[str, str]:
-    """For `init`'s plan display: the former log and the state index as
-    workspace-relative display text."""
-    here = Path(".")
-    return (_layout.legacy_log(here).as_posix(), _layout.state_index(here).as_posix())
+def init_display_text() -> str:
+    """For `init`'s plan display: the former log as workspace-relative display text."""
+    return _layout.legacy_log(Path(".")).as_posix()
 
 
 def init_preview(root: Path) -> dict[str, bytes]:
-    """The current bytes of the files `init_display_texts` names, keyed by that
-    text; an absent file is left out."""
-    found: dict[str, bytes] = {}
-    for text, path in zip(init_display_texts(),
-                          (_layout.legacy_log(root), _layout.state_index(root)), strict=True):
-        if path.is_file():
-            found[text] = path.read_bytes()
-    return found
+    """The current bytes of the file `init_display_text` names, keyed by that text;
+    empty when the file is absent."""
+    path = _layout.legacy_log(root)
+    return {init_display_text(): path.read_bytes()} if path.is_file() else {}

@@ -96,7 +96,7 @@ SUGGESTIONS: dict[str, str] = {
     # Both name `implementation reopen`, because both are states an agent reaches with
     # working code and a reason to touch it again — a finding to fold in, or something it
     # spotted while the reviewer was out. Before the verb existed the only route back was
-    # `plan redeclare` into a full plan cycle, and this repository's own state.yaml
+    # `plan redeclare` into a full plan cycle, and this repository's own history
     # carries two redeclares whose recorded reason is that there was nothing else.
     "AWAITING_CODE_REVIEW": (
         "Code is frozen during review; address feedback once it lands. To edit before "

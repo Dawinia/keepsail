@@ -21,7 +21,7 @@ Scope deltas baked in per spec §3.5:
 - **DELTA 2026-05-28 (Phase 5)**: no ``.sh`` script is written — the hook
   ``command`` is the resolved binary path directly.
 - **SessionStart wired (Phase 7)**: powered by ``change resume``'s no-arg
-  "resolve active change" mode (``store.state_index.read_active_change_id``).
+  "resolve active change" mode (``store.changes.governing_change``).
 
 This module only returns the AGENTS.md subsection CONTENT
 (``agents_md_subsection``); the actual injection is wired in ``cli/init.py``

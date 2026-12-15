@@ -2,9 +2,8 @@
 
 Per cli-command-surface §3.2:
 - `change start <slug>` — emits `intent_declared` (the very first event in any
-  change's history). This is also the FIRST emit site that wires the Phase 1
-  `post_emit_refresh` helper (Task 1.9 / B-3 fix): every emit must keep
-  state.yaml current so downstream gate decisions never see a lagged cache.
+  change's history). Like every emit it refreshes that Change's derived caches,
+  so the next reader need not fold the log again.
 - `change abandon <slug>` — emits `intent_abandoned`. Same post-emit refresh.
 - `change list` — replays events.jsonl through the reducer (no disk write) and
   prints per-change current_state. Supports `--state`, `--active`, `--archived`,
@@ -64,8 +63,7 @@ from keepsail.core.state import STATES, ChangeState
 from keepsail.core.ulid import new_event_id
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 from keepsail.store import changes
-from keepsail.store.changes import ChangeLog
-from keepsail.store.state_index import read_active_change_id
+from keepsail.store.changes import ChangeLog, LogSwitchError, NotEstablished
 
 # v0.1 default recent-event window for `change resume`. The number 20 mirrors
 # adapter-architecture §3.5 `read_recent_events(change_id, limit=20)` so the
@@ -164,7 +162,7 @@ def start(
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    # B-3 wiring (Task 1.9): keep state.yaml current after every emit so
+    # B-3 wiring (Task 1.9): keep the derived caches current after every emit so
     # downstream gate decisions don't read a lagged cache.
     changes.refresh(root, slug, after=after)
     click.echo(f"started change {slug}")
@@ -267,8 +265,6 @@ def list_cmd(
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    # v0.1: always recompute from events.jsonl for read-after-write consistency.
-    # Phase 8 daemon hot path should consume state.yaml instead (O(1) vs O(N)).
     derived = changes.load_change_index(root)
     rows = []
     for _cid, cs in derived.items():
@@ -473,7 +469,21 @@ def _queue_line(root: Path) -> str | None:
         return None
 
 
-def _emit_global_knowledge(ctx: click.Context, root: Path) -> None:
+def _emit_not_established(ctx: click.Context, exc: NotEstablished | LogSwitchError) -> None:
+    """Say on stdout, which a session-start hook delivers, that the active Change is
+    unknown: the session must not take silence for "there is none"."""
+    if ctx.obj.get("json"):
+        click.echo(json_envelope(command="change resume", status="fail", exit_code=EXIT_OK,
+                                 errors=[{"code": "not_established", "message": exc.message,
+                                          "hint": exc.hint}]))
+        return
+    click.echo(f"# keepsail: the active Change is unknown\n\n{exc.message}. {exc.hint}\n\n"
+               "This does not mean there is none: product edits are blocked until it can be "
+               "established. Tell the human.\n")
+
+
+def _emit_global_knowledge(ctx: click.Context, root: Path, *,
+                           about: str = "no active Change") -> None:
     """Best-effort: a session-start hook must never fail the session."""
     if ctx.obj.get("json"):
         return
@@ -496,7 +506,7 @@ def _emit_global_knowledge(ctx: click.Context, root: Path) -> None:
         return
     view = {"constraints": [v for v in versions if v["authority"] == "constraint"],
             "guidance": [v for v in versions if v["authority"] != "constraint"]}
-    text = render_knowledge(view, heading="Global knowledge (no active Change)")
+    text = render_knowledge(view, heading=f"Global knowledge ({about})")
     click.echo(text + ("\n" + line if line else ""))
 
 
@@ -513,13 +523,13 @@ def resume(ctx: click.Context, slug: str | None) -> None:
     Two modes:
     - **Explicit `<slug>`**: dump context for that change. An unknown slug is a
       user error (exit 2) — see below.
-    - **No slug**: resolve the *active* change (most recently active non-terminal
-      change, via `store.state_index.read_active_change_id`) and dump it. This powers the
-      Claude Code SessionStart hook, which can't know the change_id at install
-      time. Best-effort context injection: if there is no active change (or the
-      resolved id has skewed out of derived state), print NOTHING and exit 0 —
-      it does NOT trigger the explicit-slug unknown-slug exit-2 guard. This
-      mirrors `ClaudeCodeAdapter.inject_context`'s empty-on-unknown contract.
+    - **No slug**: dump the Change that governs the work here
+      (`changes.governing_change`). This powers the Claude Code SessionStart hook,
+      which can't know the change_id at install time. Best-effort context injection:
+      if there is no unfinished Change, print nothing about one and exit 0 — it does
+      NOT trigger the explicit-slug unknown-slug exit-2 guard. When which Change
+      governs cannot be established, the output says so and why (exit 0 too, so the
+      hook delivers it): it is never shown as "no active Change".
       Note: this no-active-change path emits EMPTY stdout (NOT a JSON envelope)
       even under ``--json``, because its consumer — the Claude Code SessionStart
       hook — runs plain `change resume` and wants empty output to inject nothing.
@@ -538,7 +548,7 @@ def resume(ctx: click.Context, slug: str | None) -> None:
     # Symmetric with `change start` / `change abandon`: validate an explicit slug
     # BEFORE find_harness_root so users get a fast, actionable error on a bad
     # slug regardless of cwd. (No slug → skip; the no-arg path resolves a real,
-    # already-valid change id from state.yaml.)
+    # already-valid change id.)
     if slug is not None:
         try:
             validate_slug(slug)
@@ -563,20 +573,20 @@ def resume(ctx: click.Context, slug: str | None) -> None:
 
     if slug is None:
         # No-arg active-change mode (best-effort, used by SessionStart hook).
-        active = read_active_change_id(root)
-        if active is None:
+        try:
+            governing = changes.governing_change(root)
+        except (NotEstablished, LogSwitchError) as exc:
+            _emit_not_established(ctx, exc)
+            _emit_global_knowledge(ctx, root, about="the active Change could not be established")
+            sys.exit(EXIT_OK)
+        if governing is None:
             # No active change: with an activated knowledge policy, the global records
             # still bind any work this session starts; otherwise nothing to inject.
             _emit_global_knowledge(ctx, root)
             sys.exit(EXIT_OK)
+        active = governing.change_id
         inputs, derived, failure, log = _resume_inputs(root, active)
-        cs = derived.get(active)
-        if cs is None:
-            # state.yaml named an active change that derived state no longer
-            # knows (state/events skew) — stay best-effort: print nothing,
-            # exit 0. MUST NOT fall through to the explicit-slug exit-2 guard.
-            sys.exit(EXIT_OK)
-        _emit_resume(ctx, root, active, cs, log, inputs, failure)
+        _emit_resume(ctx, root, active, derived.get(active, governing), log, inputs, failure)
         sys.exit(EXIT_OK)
 
     inputs, derived, failure, log = _resume_inputs(root, slug)

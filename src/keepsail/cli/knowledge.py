@@ -557,7 +557,6 @@ def new_record(ctx: click.Context, record_id: str, text: str, authority: str, is
         validate_revisit,
         write_decision,
     )
-    from keepsail.store.state_index import read_active_change_id
 
     def action(root: Path) -> dict[str, Any]:
         if not is_valid_id(record_id):
@@ -574,7 +573,10 @@ def new_record(ctx: click.Context, record_id: str, text: str, authority: str, is
         revisit = (validate_revisit({"after": revisit_after,
                                      **({"when": revisit_when} if revisit_when else {})})
                    if revisit_after else None)
-        change = change_id or read_active_change_id(root)
+        change = change_id
+        if change is None:
+            governing = changes.governing_change(root)
+            change = governing.change_id if governing is not None else None
         path = directory / f"{record_id}.md"
         record = Decision(id=record_id, status="proposed", body=text, path=path,
                           authority=authority, applies_to=applies_to,  # type: ignore[arg-type]

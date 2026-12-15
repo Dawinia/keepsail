@@ -467,7 +467,7 @@ def test_session_start_without_an_active_change_lists_global_records(use_workspa
     from keepsail.cli import change
 
     w = use_workspace
-    monkeypatch.setattr(change, "read_active_change_id", lambda root: None)
+    monkeypatch.setattr(change.changes, "governing_change", lambda root: None)
     out = resume(w)
     assert "## Global knowledge (no active Change)" in out
     assert "### database-choice (constraint)" in out
@@ -479,5 +479,5 @@ def test_session_start_without_a_policy_prints_nothing(use_workspace, monkeypatc
 
     w = use_workspace
     (w.root / ".harness/knowledge-recognition.yaml").unlink()
-    monkeypatch.setattr(change, "read_active_change_id", lambda root: None)
+    monkeypatch.setattr(change.changes, "governing_change", lambda root: None)
     assert resume(w).strip() == ""

@@ -59,6 +59,11 @@ def completion_journal(root: Path, change_id: str) -> Path:
     return change_dir(root, change_id) / "operation-logs" / "completion-transaction-pending.json"
 
 
+def finished_changes(root: Path) -> Path:
+    """The derived list of finished Changes (a cache: `_summary.read_finished`)."""
+    return changes_dir(root) / ".finished.json"
+
+
 def switch_record(root: Path) -> Path:
     return changes_dir(root) / ".switch.json"
 
@@ -72,12 +77,8 @@ def legacy_log(root: Path) -> Path:
     return harness(root) / LOG_FILE
 
 
-def state_index(root: Path) -> Path:
-    """`.harness/state.yaml` — the derived index of unfinished Changes."""
-    return harness(root) / "state.yaml"
-
-
 def state_lock(root: Path) -> Path:
+    """The lock every writer of the derived caches holds."""
     return harness(root) / ".state.lock"
 
 

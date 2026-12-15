@@ -127,7 +127,7 @@ def test_start_json_envelope(tmp_path: Path) -> None:
 # `implementation reopen` — the route back for a code-only fix
 #
 # Before it existed, `plan redeclare` into a full plan cycle was the only way out of
-# a frozen state. This repository's own state.yaml carries two redeclares whose
+# a frozen state. This repository's own Change logs carry two redeclares whose
 # recorded reason is exactly that, and an adopter livelocked on the same route.
 # --------------------------------------------------------------------------- #
 _FROZEN = (

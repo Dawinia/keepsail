@@ -18,7 +18,7 @@ from keepsail.adapters.agent._settings_merge import (
 from keepsail.core.paths import adapters_yaml_path
 
 # Leading comment written when CREATING adapters.yaml so users know the file is
-# tool-managed (mirrors state.yaml's AUTO-GENERATED header convention).
+# tool-managed (hence the AUTO-GENERATED header).
 _ADAPTERS_YAML_HEADER = (
     "# .harness/adapters.yaml\n"
     "# AUTO-MANAGED by keepsail adapter install/uninstall. Do not edit.\n"

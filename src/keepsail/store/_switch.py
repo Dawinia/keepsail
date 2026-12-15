@@ -110,37 +110,6 @@ def _write_record(root: Path, record: dict[str, Any]) -> None:
         raise
 
 
-def _drop_unlogged_index_entries(root: Path) -> None:
-    """Drop every state.yaml Change entry that has no per-Change log.
-
-    Run while holding the switch lock and BEFORE the switch record is published:
-    the former index's entries (including Changes the owner abandoned with the
-    former log) must never reach the PreToolUse hook or the active-Change pick, and
-    a crash between the two steps leaves no record, so the next run decides (and
-    drops) again. Lock order is switch -> state; no state-lock holder waits for
-    the switch lock (post_emit decides the switch before taking the state lock).
-    """
-    from keepsail.store._index import read_entries, write_entries
-
-    path = _layout.state_index(root)
-    if not path.exists():
-        return
-    with exclusive_file_lock(_layout.state_lock(root)):
-        if not path.exists():
-            return
-        entries = read_entries(path)
-        kept = {cid: record for cid, record in entries.items()
-                if isinstance(cid, str) and _has_log(root, cid)}
-        write_entries(path, kept)
-
-
-def _has_log(root: Path, change_id: str) -> bool:
-    try:
-        return _layout.change_log(root, change_id).is_file()
-    except ValueError:
-        return False
-
-
 def ensure_switched(root: Path) -> None:
     """Return when per-Change logs are in use; raise LogSwitchError otherwise.
 
@@ -164,7 +133,6 @@ def _decide(root: Path) -> None:
             "Finish or abandon them with the previous keepsail release, or, as the owner, "
             "run `keepsail state switch --abandon-open` to leave them behind.",
             open_changes)
-    _drop_unlogged_index_entries(root)
     _write_record(root, {"version": SWITCH_VERSION, "decided_at": utc_now_iso(),
                          "legacy_sha256": digest, "abandoned": [], "owner_confirmation": None})
 
@@ -200,6 +168,5 @@ def _decide_abandoning(root: Path, confirmed: list[str],
     record = {"version": SWITCH_VERSION, "decided_at": utc_now_iso(), "legacy_sha256": digest,
               "abandoned": open_changes, "owner_confirmation": confirmation if open_changes
               else None}
-    _drop_unlogged_index_entries(root)
     _write_record(root, record)
     return record

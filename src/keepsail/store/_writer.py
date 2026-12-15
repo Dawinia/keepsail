@@ -62,8 +62,12 @@ from keepsail.core.events import (
 from keepsail.store import _layout
 from keepsail.store._lock import exclusive_file_lock
 
-__all__ = ["ChangeWriter", "EmitPreconditionError", "read_log_bytes"]
+__all__ = ["AppendUncertain", "ChangeWriter", "EmitPreconditionError", "read_log_bytes"]
 _BINARY = getattr(os, "O_BINARY", 0)
+
+
+class AppendUncertain(OSError):
+    """Writing an event failed part-way: whether it reached the log is not known."""
 
 
 def _remove_staged(path: Path) -> None:
@@ -218,12 +222,15 @@ class ChangeWriter:
                     return prefix.appended(data)
                 fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _BINARY, 0o644)
                 try:
-                    # Every byte is written before the value after the append is
-                    # returned: a short write continues, no progress raises.
-                    _write_all(fd, memoryview(data), "append")
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
+                    try:
+                        # Every byte is written before the value after the append is
+                        # returned: a short write continues, no progress raises.
+                        _write_all(fd, memoryview(data), "append")
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                except OSError as exc:
+                    raise AppendUncertain(str(exc)) from exc
                 return prefix.appended(data)
 
     @staticmethod

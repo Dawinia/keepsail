@@ -114,7 +114,7 @@ def _queue_summary(root: Path) -> dict[str, Any] | None:
 def run_context_hook(event: str, cli: str | None) -> None:
     """Explicit opt-in dispatch; read/diagnostic hooks never block the whole turn."""
     from keepsail.core.paths import find_harness_root
-    from keepsail.daemon.hook_entry import _decide, _format_block
+    from keepsail.daemon.hook_entry import _decide, _format_block, tell_claude
     from keepsail.gates.decisions import CONTEXT_EDIT_TOOLS
 
     names = {"session-start": "SessionStart", "user-prompt-submit": "UserPromptSubmit",
@@ -141,12 +141,14 @@ def run_context_hook(event: str, cli: str | None) -> None:
             file = tool_input.get("file_path", tool_input.get("notebook_path"))
             if not isinstance(file, str):
                 raise KnowledgeError("selected edit path unavailable")
-            decision, reason, next_step = _decide(
+            verdict = _decide(
                 tool, file, context_session=payload.get("session_id", ""), context_change=change,
             )
-            if decision == "block":
-                sys.stderr.write(_format_block(reason, next_step) + "\n")
+            if verdict.decision == "block":
+                sys.stderr.write(_format_block(verdict.reason, verdict.suggested) + "\n")
                 raise SystemExit(2)
+            if verdict.notice:
+                tell_claude(verdict.notice)
             return
         if event == "post-tool-use":
             result = observe_return(root, payload)

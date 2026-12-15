@@ -286,7 +286,7 @@ keepsail change start [OPTIONS] SLUG
 - `1` generic error
 - `2` slug invalid or duplicate
 - `3` no `.harness/` (run `init` first)
-- `5` `state.yaml` lock contention
+- `5` state lock contention
 
 ## keepsail checks
 
@@ -952,7 +952,7 @@ keepsail plan ready [OPTIONS] SLUG
 - `1` generic error
 - `2` illegal lifecycle transition or malformed `--scope`
 - `3` no `.harness/`
-- `5` `state.yaml` lock contention
+- `5` state lock contention
 
 ## keepsail plan redeclare
 
@@ -1393,7 +1393,7 @@ keepsail sensor list [OPTIONS]
 
 ## keepsail state
 
-Inspect / rebuild the derived state.yaml.
+Inspect / rebuild the state derived from the Change logs.
 
 ```
 keepsail state COMMAND [ARGS...]
@@ -1401,7 +1401,7 @@ keepsail state COMMAND [ARGS...]
 
 ## keepsail state rebuild
 
-Re-derive state.yaml from events.jsonl.
+Rebuild every Change's summary and the list of finished Changes from the logs.
 
 ```
 keepsail state rebuild [OPTIONS]
@@ -1452,7 +1452,7 @@ keepsail state verify [OPTIONS]
 
 ## keepsail status
 
-Show current state for one change, all changes, or the most recently active change.
+Show current state for one change, all changes, or the change that governs the work.
 
 ```
 keepsail status [OPTIONS] [SLUG]

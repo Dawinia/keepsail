@@ -1,0 +1,99 @@
+"""The `--context` modes decide on, and record a bypass in, the Change their session is
+bound to: never the one that happens to be most recently active (#179)."""
+from __future__ import annotations
+
+import io
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from keepsail.store import changes
+from tests.change_logs import append_raw, event_line, seed, value
+
+SESSION = "bound-session"
+MODES = ["claude-code", "codex"]
+Run = Callable[..., "tuple[int, str, str]"]
+
+
+@pytest.fixture(params=MODES)
+def bound(request: pytest.FixtureRequest, tmp_path: Path, context_workspace: object,
+          monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> tuple[str, Run]:
+    """A session of one agent bound to change-a, beside a later, editable Change."""
+    mode: str = request.param
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("KEEPSAIL_CHANGE_ID", "change-a")
+    identity = {"session_id": SESSION, "cwd": str(tmp_path), "turn_id": "root"}
+    if mode == "codex":
+        from keepsail.daemon.codex_context_hook import record_prompt, start_session
+
+        start = start_session(tmp_path, {**identity, "hook_event_name": "SessionStart",
+                                         "source": "startup"}, cli_executable="/tools/keepsail")
+        record_prompt(tmp_path, {**identity, "hook_event_name": "UserPromptSubmit"})
+        context_workspace.cli(  # type: ignore[attr-defined]
+            "change", "context", "change-a", "--bind-startup", start["startup_id"])
+    else:
+        from keepsail.daemon.context_hook import start_session as start_claude
+
+        start_claude(tmp_path, {**identity, "hook_event_name": "SessionStart",
+                                "source": "startup"},
+                     cli_executable="/tools/keepsail", change="change-a")
+    seed(tmp_path, "later", "IMPLEMENTATION_IN_PROGRESS", at="2999-01-01T00:00:00Z")
+    capsys.readouterr()
+
+    def run(session: str = SESSION) -> tuple[int, str, str]:
+        from keepsail.daemon import hook_entry
+
+        payload = {**identity, "session_id": session, "hook_event_name": "PreToolUse",
+                   "tool_name": "Edit",
+                   "tool_input": {"file_path": str(tmp_path / "src" / "db.py")}}
+        monkeypatch.setattr("sys.argv", ["keepsail-hook", "--agent", mode, "--context"])
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        code = 0
+        try:
+            hook_entry.main()
+        except SystemExit as exc:
+            code = int(exc.code or 0)
+        out, err = capsys.readouterr()
+        return code, out, err
+
+    return mode, run
+
+
+def _bypasses(root: Path, change_id: str) -> int:
+    return sum('"gate_bypassed"' in line for line in value(root, change_id).lines)
+
+
+def _blocked(mode: str, result: tuple[int, str, str]) -> bool:
+    code, out, _err = result
+    if mode == "claude-code":
+        return code == 2
+    return bool(out) and json.loads(out).get(
+        "hookSpecificOutput", {}).get("permissionDecision") == "deny"
+
+
+def test_a_bypass_is_recorded_in_the_bound_change(tmp_path: Path, bound: tuple[str, Run]) -> None:
+    _mode, run = bound
+    (tmp_path / ".harness" / "gate-disabled").touch()
+    assert run() == (0, "", "")  # recorded, also in a Change with an approval: nothing to tell
+    assert (_bypasses(tmp_path, "change-a"), _bypasses(tmp_path, "later")) == (1, 0)
+
+
+def test_a_bypass_of_an_unknown_session_is_told_not_recorded(
+        tmp_path: Path, bound: tuple[str, Run]) -> None:
+    mode, run = bound
+    (tmp_path / ".harness" / "gate-disabled").touch()
+    result = run(session="never-started")
+    assert not _blocked(mode, result)
+    assert "NOT recorded" in json.loads(result[1])["systemMessage"]
+    assert (_bypasses(tmp_path, "change-a"), _bypasses(tmp_path, "later")) == (0, 0)
+
+
+def test_a_bound_change_that_finished_still_governs_its_session(
+        tmp_path: Path, bound: tuple[str, Run]) -> None:
+    """The edit is blocked on the finished Change; the later one is not chosen instead."""
+    mode, run = bound
+    append_raw(tmp_path, "change-a", event_line("change-a", "intent_abandoned"))
+    changes.refresh(tmp_path)
+    assert _blocked(mode, run())

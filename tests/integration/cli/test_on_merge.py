@@ -32,7 +32,6 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-import yaml
 from click.testing import CliRunner
 
 from keepsail.cli import main
@@ -246,12 +245,12 @@ def test_unresolved_exits_1_with_actionable_stderr(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 4. Wiring — emits merged then refreshes state.yaml
+# 4. Wiring — emits merged then refreshes the derived caches
 # --------------------------------------------------------------------------- #
 
 
 def test_emits_merged_event_then_refreshes_state(tmp_path: Path) -> None:
-    """Happy path emits a ``merged`` event AND refreshes ``state.yaml`` to ARCHIVED."""
+    """Happy path emits a ``merged`` event AND refreshes the Change's caches."""
     _drive_to_ready_to_merge(tmp_path, CHANGE_ID)
 
     r = CliRunner().invoke(
@@ -276,10 +275,10 @@ def test_emits_merged_event_then_refreshes_state(tmp_path: Path) -> None:
     assert ev["payload"].get("merge_commit_sha") == "deadbeef"
     assert ev["actor"]["type"] == "ci"
 
-    # The refresh reflects the merge: the Change's derived summary is ARCHIVED and
-    # state.yaml (unfinished Changes only, plan C1.2) no longer carries it.
-    state_doc = yaml.safe_load(_layout.state_index(tmp_path).read_text())
-    assert CHANGE_ID not in state_doc.get("changes", {})
+    # The refresh reflects the merge: the Change's derived summary is ARCHIVED and the
+    # list of finished Changes names it.
+    finished = json.loads(_layout.finished_changes(tmp_path).read_text(encoding="utf-8"))
+    assert finished["changes"] == [CHANGE_ID]
     summary = json.loads(_layout.change_summary(tmp_path, CHANGE_ID).read_text(encoding="utf-8"))
     assert summary["state"]["current_state"] == "ARCHIVED"
 

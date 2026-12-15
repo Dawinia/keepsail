@@ -294,7 +294,6 @@ def test_file_actions_are_ordered_before_any_apply_boundary(tmp_path: Path) -> N
     paths = [action.path.as_posix() for action in plan.file_actions]
     assert paths == [
         ".harness/events.jsonl",
-        ".harness/state.yaml",
         ".harness/adapters.yaml",
         ".harness/review-recognition.yaml",
         ".harness/sensors.yaml",
@@ -315,7 +314,6 @@ def test_file_actions_are_ordered_before_any_apply_boundary(tmp_path: Path) -> N
     ]
     by_path = {action.path.as_posix(): action for action in plan.file_actions}
     assert by_path[".harness/events.jsonl"].action is FileAction.CREATE
-    assert by_path[".harness/state.yaml"].action is FileAction.SKIP
     assert by_path[".harness/adapters.yaml"].action is FileAction.CREATE
     assert by_path[".harness/verification.yaml"].action is FileAction.CREATE
     assert by_path[".harness/review-recognition.yaml"].action is FileAction.CREATE
@@ -331,17 +329,18 @@ def test_file_actions_are_ordered_before_any_apply_boundary(tmp_path: Path) -> N
 
 
 def test_plan_marks_derived_and_optional_runtime_files_truthfully(tmp_path: Path) -> None:
-    state = tmp_path / ".harness" / "state.yaml"
-    state.parent.mkdir()
-    state.write_text("derived: existing\n")
+    events = tmp_path / ".harness" / "events.jsonl"
+    events.parent.mkdir()
+    events.write_text("existing\n")
+    (tmp_path / ".harness" / "state.yaml").write_text("left by an older release\n")
     request = _request(tmp_path, force=True)
     preflight = inspect_workspace(request, executable_lookup=_lookup())
 
     plan = build_init_plan(request, preflight, InitChoices())
 
     by_path = {action.path.as_posix(): action for action in plan.file_actions}
-    assert by_path[".harness/events.jsonl"].action is FileAction.CREATE
-    assert by_path[".harness/state.yaml"].action is FileAction.PRESERVE
+    assert by_path[".harness/events.jsonl"].action is FileAction.PRESERVE
+    assert ".harness/state.yaml" not in by_path
     assert by_path[".harness/adapters.yaml"].action is FileAction.SKIP
 
 

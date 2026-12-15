@@ -11,7 +11,6 @@ from click.testing import CliRunner
 from keepsail.cli import main
 from keepsail.core.events import Event, serialize_event
 from keepsail.store import _layout, changes
-from keepsail.store._index import read_state_yaml, write_state_index
 from keepsail.store._switch import (
     LogSwitchError,
     ensure_switched,
@@ -23,7 +22,6 @@ from tests.change_logs import log as change_events_path
 from tests.unit.store.test_writer import _make_event
 
 switch_record_path = _layout.switch_record
-state_path = _layout.state_index
 
 
 def _append_legacy(path: Path, event: Event) -> None:
@@ -216,8 +214,7 @@ def _logs_opened_while_working_on(root: Path, monkeypatch: pytest.MonkeyPatch) -
     finally:
         monkeypatch.setattr(io, "open", real_open)
         monkeypatch.setattr(Path, "open", real_path_open)
-    assert (read_state_yaml(state_path(root))["changes"]["x"]["current_state"]
-            == "AWAITING_PLAN_REVIEW")
+    assert load_change_index(root)["x"].current_state == "AWAITING_PLAN_REVIEW"
     return opened
 
 
@@ -375,63 +372,25 @@ def test_switch_record_uses_its_own_temporary_file(tmp_path: Path) -> None:
             if p.name.endswith(".tmp") and p.is_file()] == []
 
 
-# --- state.yaml entries of the former single log ---
+# --- The state.yaml older releases kept ---
 
-def test_refresh_drops_index_entries_without_a_change_log(tmp_path: Path) -> None:
-    from dataclasses import asdict
-
-    from keepsail.core.state import ChangeState
-
-    (tmp_path / ".harness").mkdir()
-    ghost = asdict(ChangeState(change_id="ghost", current_state="IMPLEMENTATION_IN_PROGRESS",
-                               last_event_at="2999-01-01T00:00:00Z"))
-    write_state_index(state_path(tmp_path), {"ghost": ghost}, last_reduced_event_id="")
+def test_a_former_state_yaml_is_neither_read_nor_changed(tmp_path: Path) -> None:
+    """Older releases derived state.yaml; nothing reads or repairs it any more, so what
+    it names (here a Change that has no log) cannot appear."""
+    _legacy(tmp_path, ("old", "intent_declared"), ("old", "intent_abandoned"))
+    state = tmp_path / ".harness" / "state.yaml"
+    state.write_text("last_reduced_event_id: ''\nchanges:\n  ghost:\n"
+                     "    change_id: ghost\n    current_state: IMPLEMENTATION_IN_PROGRESS\n"
+                     "    last_event_at: '2999-01-01T00:00:00Z'\n", encoding="utf-8")
+    before = state.read_bytes()
+    ensure_switched(tmp_path)
     changes.emit(tmp_path, _make_event("x"))
     changes.refresh(tmp_path)
     assert set(load_change_index(tmp_path)) == {"x"}
     result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "status"])
     assert result.exit_code == 0, result.output
     assert [c["change_id"] for c in json.loads(result.output)["data"]["changes"]] == ["x"]
-
-
-def _index_with(root: Path, *change_ids: str) -> None:
-    from dataclasses import asdict
-
-    from keepsail.core.state import ChangeState
-
-    entries = {cid: asdict(ChangeState(change_id=cid, current_state="IMPLEMENTATION_IN_PROGRESS",
-                                       last_event_at="2999-01-01T00:00:00Z"))
-               for cid in change_ids}
-    write_state_index(state_path(root), entries, last_reduced_event_id="")
-
-
-def _indexed(root: Path) -> set[str]:
-    return set(read_state_yaml(state_path(root))["changes"])
-
-
-def test_switch_drops_former_index_entries(tmp_path: Path) -> None:
-    """Plan C1.4: once the switch record is written, state.yaml holds no Change
-    without a per-Change log, so the hook and the active pick never see one."""
-    _legacy(tmp_path, ("old", "intent_declared"), ("old", "intent_abandoned"))
-    _index_with(tmp_path, "old", "ghost")
-    ensure_switched(tmp_path)
-    assert _indexed(tmp_path) == set()
-    changes.emit(tmp_path, _make_event("x"))
-    changes.refresh(tmp_path, "x")  # a per-Change refresh
-    assert _indexed(tmp_path) == {"x"}
-
-
-def test_abandon_open_drops_the_abandoned_index_entries(tmp_path: Path) -> None:
-    _legacy(tmp_path, ("open-one", "intent_declared"))
-    _index_with(tmp_path, "open-one")
-    switch_abandoning(tmp_path, confirmed=["open-one"], confirmation="interactive 'abandon 1'")
-    assert _indexed(tmp_path) == set()
-    changes.emit(tmp_path, _make_event("x"))
-    changes.refresh(tmp_path, "x")
-    assert _indexed(tmp_path) == {"x"}
-    from keepsail.store.state_index import load_state_snapshot
-
-    assert load_state_snapshot(tmp_path).change_id == "x"
+    assert state.read_bytes() == before
 
 
 def test_former_log_that_cannot_be_opened_refuses_the_switch(
@@ -457,14 +416,15 @@ def test_former_log_that_cannot_be_opened_refuses_the_switch(
 
 def test_status_of_one_change_reads_only_its_own_log(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Plan C1.2: a command about one Change refreshes only that Change's index
-    entry, even when state.yaml is missing and other logs are unindexed."""
+    """Plan C1.2: a command about one Change refreshes only that Change's caches, even
+    when the list of finished Changes is missing and other logs have no summary."""
     (tmp_path / ".harness").mkdir()
     for n in range(5):
         changes.emit(tmp_path, _make_event(f"old-{n}"))
     changes.emit(tmp_path, _make_event("x"))
     changes.refresh(tmp_path)
-    state_path(tmp_path).unlink()
+    _layout.finished_changes(tmp_path).unlink()
+    _layout.change_summary(tmp_path, "old-0").unlink()
     opened: set[str] = set()
     real_open = io.open
 
@@ -509,13 +469,11 @@ def test_emitting_for_one_change_does_not_fold_other_changes(
 
 
 def test_first_listing_in_an_old_workspace_switches_without_deadlock(tmp_path: Path) -> None:
-    """A former state.yaml + finished former log: the first listing command switches,
-    drops the former index entries and returns (the state lock is not re-entered)."""
+    """A finished former log: the first listing command switches and returns (the state
+    lock is not re-entered)."""
     import threading
 
     _legacy(tmp_path, ("old", "intent_declared"), ("old", "intent_abandoned"))
-    (tmp_path / ".harness" / "state.yaml").write_text(
-        "last_reduced_event_id: ''\nchanges: {}\n", encoding="utf-8")
     done: list[int] = []
     worker = threading.Thread(target=lambda: done.append(
         CliRunner().invoke(main, ["--workspace", str(tmp_path), "change", "list"]).exit_code),
@@ -523,31 +481,6 @@ def test_first_listing_in_an_old_workspace_switches_without_deadlock(tmp_path: P
     worker.start()
     worker.join(timeout=30)
     assert done == [0]
-    assert switch_record_path(tmp_path).is_file()
-
-
-def test_former_index_entries_are_dropped_before_the_record_is_published(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A crash after the cleanup and before the record leaves no record: the next run
-    decides again; a crash can never leave a record beside former index entries."""
-    import keepsail.store._switch as log_switch
-
-    _legacy(tmp_path, ("old", "intent_declared"), ("old", "intent_abandoned"))
-    state = tmp_path / ".harness" / "state.yaml"
-    state.write_text("last_reduced_event_id: ''\nchanges:\n  ghost:\n"
-                     "    change_id: ghost\n    current_state: IMPLEMENTATION_IN_PROGRESS\n",
-                     encoding="utf-8")
-
-    def crash(root: Path, record: dict) -> None:
-        raise RuntimeError("crash before publishing")
-
-    monkeypatch.setattr(log_switch, "_write_record", crash)
-    with pytest.raises(RuntimeError):
-        ensure_switched(tmp_path)
-    assert not switch_record_path(tmp_path).exists()
-    assert "ghost" not in state.read_text(encoding="utf-8")
-    monkeypatch.undo()
-    ensure_switched(tmp_path)
     assert switch_record_path(tmp_path).is_file()
 
 
@@ -572,28 +505,3 @@ def test_former_log_that_is_not_a_regular_file_refuses(tmp_path: Path) -> None:
     with pytest.raises(LogSwitchError, match="not a regular file"):
         ensure_switched(tmp_path)
     assert not switch_record_path(tmp_path).exists()
-
-
-def test_single_change_refresh_repairs_a_missing_index_completely(tmp_path: Path) -> None:
-    (tmp_path / ".harness").mkdir()
-    for cid in ("a", "b"):
-        changes.emit(tmp_path, _make_event(cid))
-    changes.refresh(tmp_path)
-    state = tmp_path / ".harness" / "state.yaml"
-    state.unlink()
-    changes.emit(tmp_path, _make_event("a", "plan_ready"))
-    changes.refresh(tmp_path, "a")
-    text = state.read_text(encoding="utf-8")
-    assert "\n  a:" in text and "\n  b:" in text
-
-
-def test_malformed_state_index_is_repaired_from_summaries(tmp_path: Path) -> None:
-    (tmp_path / ".harness").mkdir()
-    for cid in ("a", "b"):
-        changes.emit(tmp_path, _make_event(cid))
-    changes.refresh(tmp_path)
-    state = tmp_path / ".harness" / "state.yaml"
-    state.write_text("changes: [unclosed\n", encoding="utf-8")
-    changes.refresh(tmp_path, "a")
-    text = state.read_text(encoding="utf-8")
-    assert "\n  a:" in text and "\n  b:" in text

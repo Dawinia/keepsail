@@ -3,11 +3,10 @@
 The active change is the **most recently active** non-terminal change (by
 `last_event_at`; was previously the first/oldest, a v0.1 placeholder that let a
 stale merged-but-not-archived change hijack the gate — HG-STALE-MERGED-CHANGE).
-state.yaml is reducer-generated and carries NO top-level `active_change_id` field
-— "active" is a derived notion computed at read time. `pick_active_change` is the
-single definition, shared with `keepsail status` so the two never drift.
+"Active" is a derived notion computed at read time; no record carries it.
+`pick_active_change` is the single definition.
 
-Reading the state index is `store.state_index.read_active_change_id`'s job.
+Establishing the states it picks from is `store.governing`'s job.
 """
 from __future__ import annotations
 
@@ -26,10 +25,8 @@ def pick_active_change(candidates: Iterable[tuple[str, str, object]]) -> str | N
     current_state, last_event_at)`` triples, return the non-terminal change with
     the latest (parsed) ``last_event_at``, ties broken by ``change_id``. None if
     there is no non-terminal change. PURE — no I/O, no git. The ``last_event_at``
-    slot is typed ``object`` because a state.yaml value may be a ``str`` OR a
-    ``datetime`` (PyYAML loads an unquoted ISO timestamp as a ``datetime``);
-    ``parse_ts`` handles both and never raises, and ``or _TS_MIN`` turns its
-    ``None`` (unparseable/absent) into the lowest-sorting sentinel."""
+    slot is typed ``object`` because ``parse_ts`` takes anything and never raises,
+    and ``or _TS_MIN`` turns its ``None`` (unparseable/absent) into the lowest-sorting sentinel."""
     from keepsail.core.state import TERMINAL_STATES
 
     live = [(cid, at) for cid, st, at in candidates if st not in TERMINAL_STATES]

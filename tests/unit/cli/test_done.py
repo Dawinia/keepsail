@@ -162,10 +162,8 @@ def _event_types(ws: Path) -> list[str]:
 
 
 def _state_of(ws: Path, slug: str) -> str:
-    import yaml
-
-    data = yaml.safe_load(_layout.state_index(ws).read_text())
-    return data["changes"][slug]["current_state"]
+    summary = json.loads(_layout.change_summary(ws, slug).read_text(encoding="utf-8"))
+    return summary["state"]["current_state"]
 
 
 def test_done_happy_path(tmp_path: Path) -> None:

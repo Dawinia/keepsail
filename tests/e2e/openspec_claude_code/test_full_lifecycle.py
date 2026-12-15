@@ -99,7 +99,7 @@ def test_full_openspec_claude_lifecycle(demo_repo: Path, mock_gh: MockGh) -> Non
     assert _last_event_type(demo_repo) == "intent_declared"
 
     # In INTENT_DECLARED state the gate BLOCKs Edit (positional → exit 1).
-    # The gate decides in-process (reads state.yaml on each invocation), so the
+    # The gate decides in-process (reads the Change records on each invocation), so the
     # block is deterministic. `_wait_for_completed_process` returns the full
     # CompletedProcess so we can also assert on the human-readable stderr.
     proc = _wait_for_completed_process(

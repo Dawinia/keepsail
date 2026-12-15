@@ -52,7 +52,7 @@ OWNERS = ("store/", "core/paths.py")
 RUNTIME_SEGMENTS = frozenset({
     "changes", "events.jsonl", "state.yaml", "summary.json", "operation-logs",
     "gate-blocks.jsonl", "verification-results", "daemon.pid", "daemon.log",
-    "sensor-results", "pending-reviews", "context", ".switch.json",
+    "sensor-results", "pending-reviews", "context", ".switch.json", ".finished.json",
     "completion-transaction-pending.json",
 })
 

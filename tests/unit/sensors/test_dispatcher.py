@@ -3,7 +3,7 @@
 Covers happy path, parallel execution, batch wall-clock timeout with
 `sensor_timeout_exceeded` auto-emit, crash with `sensor_crashed` auto-emit,
 trigger matching (events + activities), extension event stamping (actor),
-EmitPreconditionError tolerance, empty sensor list, and state.yaml refresh
+EmitPreconditionError tolerance, empty sensor list, and cache refresh
 wiring (B-3).
 """
 
@@ -49,7 +49,7 @@ def _mk_event(etype: str = "plan_ready", change_id: str = "c1") -> Event:
 
 
 def _setup_harness(tmp_path: Path) -> tuple[WorkspaceContext, Path]:
-    """Create `.harness/` so the store's refresh can write state.yaml."""
+    """Create `.harness/` for the store."""
     harness = tmp_path / ".harness"
     harness.mkdir()
     events_file = _layout.change_log(tmp_path, "c1")
@@ -408,7 +408,7 @@ def test_dispatcher_with_empty_sensors_list(tmp_path: Path) -> None:
 
 
 def test_dispatcher_refreshes_state_after_emit(tmp_path: Path) -> None:
-    """A successful sensor emit must trigger state.yaml refresh (B-3 wiring)."""
+    """A successful sensor emit must refresh the Change's caches (B-3 wiring)."""
     ctx, _events_file = _setup_harness(tmp_path)
     changes.emit(
         tmp_path,
@@ -436,13 +436,13 @@ def test_dispatcher_refreshes_state_after_emit(tmp_path: Path) -> None:
     d = SensorDispatcher([_Emits()], change_id="c1", context=ctx)
     d.on_event_emit(_mk_event(etype="plan_ready", change_id="c1"))
 
-    state_file = _layout.state_index(tmp_path)
-    assert state_file.exists(), "changes.refresh was not called"
+    summary = _layout.change_summary(tmp_path, "c1")
+    assert summary.exists(), "changes.refresh was not called"
     # After plan_approved, state must be PLAN_APPROVED.
-    from keepsail.store._index import read_state_yaml
+    import json
 
-    data = read_state_yaml(state_file)
-    assert data["changes"]["c1"]["current_state"] == "PLAN_APPROVED"
+    data = json.loads(summary.read_text(encoding="utf-8"))
+    assert data["state"]["current_state"] == "PLAN_APPROVED"
 
 
 def test_dispatcher_rejects_events_for_another_change(

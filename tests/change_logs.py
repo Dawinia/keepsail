@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from keepsail.core.change_log import ChangeLog
-from keepsail.core.events import Event
+from keepsail.core.events import Actor, Event, serialize_event
 from keepsail.core.reducer import derive_state
+from keepsail.core.ulid import new_event_id
 from keepsail.store import _layout, changes
 from keepsail.store._switch import ensure_switched
 
@@ -39,6 +40,53 @@ def emit(root: Path, *events: Event, **kwargs: Any) -> None:
     """Append each event to its own Change's log, in order."""
     for event in events:
         changes.emit(root, event, **kwargs)
+
+
+# One event path into every lifecycle state (core.transitions).
+_TO_REVIEW = ("intent_declared", "plan_ready")
+_TO_WORK = (*_TO_REVIEW, "plan_approved", "implementation_started")
+EVENTS_TO: dict[str, tuple[str, ...]] = {
+    "INTENT_DECLARED": ("intent_declared",),
+    "AWAITING_PLAN_REVIEW": _TO_REVIEW,
+    "PLAN_REJECTED": (*_TO_REVIEW, "plan_rejected"),
+    "PLAN_APPROVED": (*_TO_REVIEW, "plan_approved"),
+    "IMPLEMENTATION_IN_PROGRESS": _TO_WORK,
+    "AWAITING_CODE_REVIEW": (*_TO_WORK, "implementation_complete"),
+    "CODE_REVIEW_REJECTED": (*_TO_WORK, "implementation_complete", "code_review_failed"),
+    "READY_TO_MERGE": (*_TO_WORK, "implementation_complete", "code_review_passed"),
+    "ARCHIVED": (*_TO_WORK, "implementation_complete", "code_review_passed", "merged"),
+    "ABANDONED": ("intent_declared", "intent_abandoned"),
+}
+
+
+def event_line(change_id: str, event_type: str, *, at: str = "2026-07-02T00:00:00Z",
+               payload: dict[str, Any] | None = None) -> str:
+    """One complete log line."""
+    return serialize_event(Event(
+        event_id=new_event_id(), type=event_type, change_id=change_id, timestamp=at,
+        actor=Actor(type="human", identifier="seed"), framework="plain",
+        payload=payload or {})) + "\n"
+
+
+def append_raw(root: Path, change_id: str, text: str) -> Path:
+    """Append raw text to the Change's log file, without the store (no lock, no cache)."""
+    path = _layout.change_log(root, change_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="") as handle:
+        handle.write(text)
+    return path
+
+
+def seed(root: Path, change_id: str, state: str, *, at: str = "2026-07-02T00:00:00Z",
+         plan_artifacts: Iterable[str] = ()) -> Path:
+    """A Change whose log folds to STATE, written straight to its log: no derived cache
+    exists yet (`changes.refresh` writes it)."""
+    artifacts = list(plan_artifacts)
+    return append_raw(root, change_id, "".join(
+        event_line(change_id, event_type, at=at,
+                   payload={"plan_artifacts": artifacts}
+                   if event_type == "plan_ready" and artifacts else None)
+        for event_type in EVENTS_TO[state]))
 
 
 def write_lines(root: Path, lines: Iterable[str]) -> None:

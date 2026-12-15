@@ -1,61 +1,52 @@
-"""Tests for the store's index refresh (`keepsail.store.changes.refresh`,
-formerly `post_emit_refresh`) (Task 1.9 / B-3 fix).
+"""Tests for the store's cache refresh (`keepsail.store.changes.refresh`): each Change's
+summary and the list of finished Changes.
 
-Per keepsail v0.1 Phase 1 plan: every emit site (CLI commands, dispatcher
-result handler, adapter observe loop) must call `refresh_state_after_emit`
-synchronously after writing to a Change's events.jsonl, so state.yaml never lags the event
-stream. v0.1 = full rebuild per lifecycle-event-model §3.8.2.
+Every emit site (CLI commands, dispatcher result handler, adapter observe loop) calls
+it after writing to a Change's log, so the next reader need not fold that log again.
+Listing commands bring every Change's caches up to date.
 """
 
+import builtins
+import io
+import json
 from pathlib import Path
 
+import pytest
+from click.testing import CliRunner
+
+from keepsail.cli import main
 from keepsail.store import _layout, changes
-from keepsail.store._index import read_state_yaml
 from tests.unit.store.test_writer import _make_event
 
+finished_path = _layout.finished_changes
+summary_path = _layout.change_summary
+change_events_path = _layout.change_log
 
-def test_refresh_writes_state_yaml(tmp_path: Path):
-    harness = tmp_path / ".harness"
-    harness.mkdir()
-    state = harness / "state.yaml"
+
+def _state(root: Path, change_id: str) -> dict:
+    return json.loads(summary_path(root, change_id).read_text(encoding="utf-8"))["state"]
+
+
+def _finished(root: Path) -> list[str]:
+    return json.loads(finished_path(root).read_text(encoding="utf-8"))["changes"]
+
+
+def test_refresh_writes_the_summary(tmp_path: Path):
+    (tmp_path / ".harness").mkdir()
     changes.emit(tmp_path, _make_event("c1"))
     changes.refresh(tmp_path)
-    assert state.exists()
-    data = read_state_yaml(state)
-    assert "c1" in data["changes"]
-    assert data["changes"]["c1"]["current_state"] == "INTENT_DECLARED"
+    assert _state(tmp_path, "c1")["current_state"] == "INTENT_DECLARED"
+    assert _finished(tmp_path) == []
+    assert not (tmp_path / ".harness" / "state.yaml").exists()
 
 
-def test_refresh_with_no_events_file(tmp_path: Path):
-    """refresh_state_after_emit must not crash if no Change log exists yet.
-
-    Edge case: first emit fails before writer creates the file, but caller still
-    calls refresh. Should be a no-op that produces an empty state.yaml.
-    """
-    harness = tmp_path / ".harness"
-    harness.mkdir()
+def test_refresh_without_any_change(tmp_path: Path):
+    """A refresh must not fail when no Change log exists yet (a refused first emit)."""
+    (tmp_path / ".harness").mkdir()
     changes.refresh(tmp_path)
-    state = harness / "state.yaml"
-    assert state.exists()
-    data = read_state_yaml(state)
-    assert data["changes"] == {}
-    assert data["last_reduced_event_id"] == ""
-
-
-
-def test_an_unreadable_index_is_rewritten_even_when_no_change_is_unfinished(
-    tmp_path: Path,
-) -> None:
-    """Code review 11 (inherited from main; fixed by owner decision 2026-12-11): an
-    existing state.yaml whose entries cannot be read is rewritten as a readable index
-    even when no entries are due, instead of being compared as empty and kept."""
-    harness = tmp_path / ".harness"
-    harness.mkdir()
-    state = harness / "state.yaml"
-    changes.refresh(tmp_path)  # the one-time switch is behind us
-    state.write_text("changes: [not a mapping\n", encoding="utf-8")
-    changes.refresh(tmp_path)
-    assert read_state_yaml(state)["changes"] == {}
+    changes.refresh(tmp_path, "c1")
+    assert _finished(tmp_path) == []
+    assert not summary_path(tmp_path, "c1").exists()
 
 
 def test_refresh_serializes_multiple_calls(tmp_path: Path):
@@ -64,31 +55,50 @@ def test_refresh_serializes_multiple_calls(tmp_path: Path):
     No real concurrency test here (covered through the shared lock module); this
     verifies the lock acquire/release cycle works repeatedly in one process.
     """
-    harness = tmp_path / ".harness"
-    harness.mkdir()
+    (tmp_path / ".harness").mkdir()
     for t in ("intent_declared", "plan_ready", "plan_approved"):
         changes.emit(tmp_path, _make_event("c1", t))
-    changes.refresh(tmp_path)
-    changes.refresh(tmp_path)  # second call same result
-    changes.refresh(tmp_path)  # third too
-    data = read_state_yaml(harness / "state.yaml")
-    assert data["changes"]["c1"]["current_state"] == "PLAN_APPROVED"
+    for _ in range(3):
+        changes.refresh(tmp_path)
+    assert _state(tmp_path, "c1")["current_state"] == "PLAN_APPROVED"
 
 
-# --- plan C1.2: per-Change summaries, the small state.yaml, listing commands ---
+# --- The list of finished Changes ---
 
-import builtins  # noqa: E402
-import io  # noqa: E402
-import json  # noqa: E402
+def test_finishing_a_change_adds_it_to_the_list(tmp_path: Path) -> None:
+    (tmp_path / ".harness").mkdir()
+    for cid in ("a", "b"):
+        changes.emit(tmp_path, _make_event(cid))
+        changes.refresh(tmp_path, cid)
+    changes.emit(tmp_path, _make_event("a", "intent_abandoned"))
+    changes.refresh(tmp_path, "a")
+    assert _finished(tmp_path) == ["a"]
 
-import pytest  # noqa: E402
-from click.testing import CliRunner  # noqa: E402
 
-from keepsail.cli import main  # noqa: E402
+@pytest.mark.parametrize("damage", [None, b"", b"[]", b"\xff", b'{"version": "other"}',
+                                    b'{"version": "finished-changes/v1", "changes": [1]}'])
+def test_a_listing_command_completes_a_lost_or_damaged_list(
+        tmp_path: Path, damage: bytes | None) -> None:
+    _workspace(tmp_path, 3)
+    if damage is None:
+        finished_path(tmp_path).unlink()
+    else:
+        finished_path(tmp_path).write_bytes(damage)
+    result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "change", "list"])
+    assert result.exit_code == 0, result.output
+    assert _finished(tmp_path) == ["old-0", "old-1", "old-2"]
 
-state_path = _layout.state_index
-summary_path = _layout.change_summary
-change_events_path = _layout.change_log
+
+def test_a_command_about_one_change_notes_only_that_change(tmp_path: Path) -> None:
+    """After the list is lost it fills again one Change at a time, without folding the
+    others; what it does not name is simply looked at."""
+    _workspace(tmp_path, 3)
+    finished_path(tmp_path).unlink()
+    changes.refresh(tmp_path, "old-1")
+    assert _finished(tmp_path) == ["old-1"]
+
+
+# --- plan C1.2: per-Change summaries and listing commands ---
 
 
 def _track_opens(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[set[str], object]:
@@ -134,7 +144,7 @@ def _workspace(root: Path, finished: int) -> None:
     changes.refresh(root)  # a listing refresh: every summary is current
 
 
-def _work_on_x(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[set[str], int]:
+def _work_on_x(root: Path, monkeypatch: pytest.MonkeyPatch) -> set[str]:
     opened, stop = _track_opens(root, monkeypatch)
     try:
         changes.emit(root, _make_event("x", "plan_ready"))
@@ -143,29 +153,25 @@ def _work_on_x(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[set[str], i
     finally:
         stop()  # type: ignore[operator]
     assert result.exit_code == 0, result.output
-    return opened, state_path(root).stat().st_size
+    return opened
 
 
 def test_emit_and_status_of_one_change_do_not_grow_with_terminal_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Plan C1.2: with 0 or 50 terminal Changes, emit + refresh + `status x` open
-    the same files (x's log and summary, state.yaml) and state.yaml has the same size."""
+    the same files: x's log and summary, and the list of finished Changes."""
     _workspace(tmp_path / "zero", 0)
     _workspace(tmp_path / "fifty", 50)
-    zero, zero_size = _work_on_x(tmp_path / "zero", monkeypatch)
-    fifty, fifty_size = _work_on_x(tmp_path / "fifty", monkeypatch)
-    assert zero_size == fifty_size
+    zero = _work_on_x(tmp_path / "zero", monkeypatch)
+    fifty = _work_on_x(tmp_path / "fifty", monkeypatch)
     assert zero == fifty
     assert {
         ".harness/changes/x/events.jsonl",
         ".harness/changes/x/summary.json",
-        ".harness/state.yaml",
+        ".harness/changes/.finished.json",
     } <= fifty
     assert not any("old-" in path for path in fifty)
-    data = read_state_yaml(state_path(tmp_path / "fifty"))
-    assert set(data) == {"last_reduced_event_id", "last_reduced_at", "changes"}
-    assert set(data["changes"]) == {"x"}  # terminal Changes are not in state.yaml
     summary = json.loads(summary_path(tmp_path / "fifty", "old-0").read_text(encoding="utf-8"))
     assert summary["state"]["current_state"] == "ABANDONED"
     assert summary["log_size"] == change_events_path(tmp_path / "fifty", "old-0").stat().st_size
@@ -176,22 +182,32 @@ def _logs_opened(opened: set[str]) -> set[str]:
 
 
 def _listing(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[set[str], list[str]]:
-    opened, stop = _track_opens(root, monkeypatch)
+    """The logs opened by the listing commands, and their outputs.
+
+    `status` without a Change first asks which Change governs: that opens the log of
+    every unfinished Change (a summary never stands in for a log that cannot be read),
+    never a finished one's; its openings are checked here and not returned."""
+    logs: set[str] = set()
     outputs = []
-    try:
-        for argv in (
-            ["change", "list"],
-            ["status"],
-            ["--json", "status"],
-            ["status", "--all"],
-            ["--json", "report"],
-        ):
+    for argv in (
+        ["change", "list"],
+        ["status"],
+        ["--json", "status"],
+        ["status", "--all"],
+        ["--json", "report"],
+    ):
+        opened, stop = _track_opens(root, monkeypatch)
+        try:
             result = CliRunner().invoke(main, ["--workspace", str(root), *argv])
-            assert result.exit_code == 0, (argv, result.output)
-            outputs.append(result.output)
-    finally:
-        stop()  # type: ignore[operator]
-    return _logs_opened(opened), outputs
+        finally:
+            stop()  # type: ignore[operator]
+        assert result.exit_code == 0, (argv, result.output)
+        outputs.append(result.output)
+        if argv[-1] == "status":
+            assert not any(name.startswith("old-") for name in _logs_opened(opened))
+        else:
+            logs |= _logs_opened(opened)
+    return logs, outputs
 
 
 def test_listing_commands_read_no_change_log_while_summaries_are_current(
@@ -249,23 +265,21 @@ def test_a_deleted_or_stale_summary_is_rebuilt_from_its_log_once(
     opened, _ = _listing(tmp_path, monkeypatch)
     assert opened == {"old-1", "x"}
     assert summary_path(tmp_path, "old-1").is_file()
-    assert read_state_yaml(state_path(tmp_path))["changes"]["x"]["current_state"] == (
-        "AWAITING_PLAN_REVIEW"
-    )
+    assert _state(tmp_path, "x")["current_state"] == "AWAITING_PLAN_REVIEW"
     again, after = _listing(tmp_path, monkeypatch)
     assert again == set()
     assert after[0] != before[0]  # `change list` shows x's new state
 
 
-def test_state_rebuild_rebuilds_every_summary_and_state_yaml(tmp_path: Path) -> None:
+def test_state_rebuild_rebuilds_every_summary_and_the_list(tmp_path: Path) -> None:
     _workspace(tmp_path, 2)
     for cid in ("old-0", "old-1", "x"):
         summary_path(tmp_path, cid).unlink()
-    state_path(tmp_path).unlink()
+    finished_path(tmp_path).unlink()
     result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "state", "rebuild"])
     assert result.exit_code == 0, result.output
     assert all(summary_path(tmp_path, cid).is_file() for cid in ("old-0", "old-1", "x"))
-    assert set(read_state_yaml(state_path(tmp_path))["changes"]) == {"x"}
+    assert _finished(tmp_path) == ["old-0", "old-1"]
 
 
 def test_summary_keeps_the_latest_check_conclusions_per_tree(tmp_path: Path) -> None:

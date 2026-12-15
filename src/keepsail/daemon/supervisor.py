@@ -1,7 +1,7 @@
 """Lifecycle for the OPTIONAL framework-observer host (design 2026-07-03).
 
 Post-demotion the resident process is no longer on the gate hot path (the
-PreToolUse gate decides in-process via store.state_index + gates.pre_tool_use).
+PreToolUse gate decides in-process via store.governing + gates.pre_tool_use).
 This module manages only the observer host:
 
 - spawn by ABSOLUTE path resolved from the running interpreter's scripts dir

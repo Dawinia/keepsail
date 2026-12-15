@@ -1,8 +1,8 @@
-"""`state` subgroup — inspect / rebuild the derived state.yaml.
+"""`state` subgroup — inspect / rebuild what is derived from the Change logs.
 
 Per cli-command-surface §3.6:
-- `state rebuild` — re-runs the reducer (Task 1.6) and rewrites state.yaml
-  (Task 1.7) atomically. `--dry-run` prints derived state to stdout without
+- `state rebuild` — folds every Change's log again and rewrites its summary and the
+  list of finished Changes. `--dry-run` prints derived state to stdout without
   touching disk; `--verify` is a forward-compat no-op in v0.1 (the wiring of
   rebuild-then-verify-in-one-shot is deferred — operators chain the commands).
 - `state verify` — invariant checker. Replays events.jsonl through the
@@ -41,7 +41,7 @@ from keepsail.store import changes
 
 @click.group("state")
 def state_group() -> None:
-    """Inspect / rebuild the derived state.yaml."""
+    """Inspect / rebuild the state derived from the Change logs."""
 
 
 @state_group.command("rebuild")
@@ -54,7 +54,7 @@ def state_group() -> None:
 )
 @click.pass_context
 def state_rebuild(ctx: click.Context, dry_run: bool, verify_flag: bool) -> None:
-    """Re-derive state.yaml from events.jsonl."""
+    """Rebuild every Change's summary and the list of finished Changes from the logs."""
     # `verify_flag` is intentionally unread in v0.1 — kept for forward-compat
     # so operators can pre-write `state rebuild --verify` muscle-memory.
     # v0.2 will wire it through to invoke state_verify after the write.

@@ -102,8 +102,8 @@ _HARD_PREREQ_EVENTS: dict[str, list[str]] = {
 def _current_state(lines: Sequence[str], change_id: str) -> str | None:
     """Compute the current state for a single change by replaying its events.
 
-    Cheap because each `emit` only needs the latest state; we don't build full
-    state.yaml here. Mirrors reducer-time tolerant semantics (§3.8.1): illegal
+    Cheap because each `emit` only needs the latest state; we don't build the
+    full state here. Mirrors reducer-time tolerant semantics (§3.8.1): illegal
     events on disk are skipped, not raised — emit-time strictness applies to
     the NEW event we're about to write, not to history.
     """

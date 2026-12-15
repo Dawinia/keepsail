@@ -1,28 +1,24 @@
-"""Unit tests for the in-process PreToolUse decision core (design 2026-07-03).
+"""Unit tests for the in-process PreToolUse decision core (design 2026-07-03, #179).
 
 No daemon, no socket, no timeout knob: `_decide` resolves the workspace, honours
-the kill switch, loads ONE state snapshot, and runs the pure PreToolUseGate. The
-block message now carries the state's `suggested_action` (F8).
+the kill switch, asks which unfinished Change governs, and runs the pure
+PreToolUseGate. Whatever keeps it from an answer is a BLOCK in every invocation mode,
+and a bypass that could not be recorded is told to the caller.
 """
 from __future__ import annotations
 
+import io
+import json
 from pathlib import Path
 
 import pytest
 
 from keepsail.daemon import hook_entry
 from keepsail.gates.decisions import SUGGESTIONS
+from keepsail.store import _layout, changes
+from tests.change_logs import append_raw, seed, value
 
-
-def _init_state(root: Path, change_id: str, state: str, at: str = "2026-07-02T00:00:00Z") -> None:
-    harness = root / ".harness"
-    harness.mkdir(parents=True, exist_ok=True)
-    (harness / "state.yaml").write_text(
-        "changes:\n"
-        f"  {change_id}:\n    change_id: {change_id}\n"
-        f"    current_state: {state}\n    last_event_at: '{at}'\n",
-        encoding="utf-8",
-    )
+ISSUE_179_SOURCE = "src/x.py"
 
 
 @pytest.fixture()
@@ -32,67 +28,303 @@ def in_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+def _run(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mode: str,
+         file: str = ISSUE_179_SOURCE) -> tuple[int, str, str]:
+    """One hook invocation in MODE: (exit code, stdout, stderr)."""
+    argv = ["keepsail-hook"]
+    stdin = ""
+    if mode == "positional":
+        argv += ["Edit", file]
+    else:
+        argv += ["--agent", mode]
+        tool_input = {"file_path": file} if mode == "claude-code" else {"command": "patch"}
+        stdin = json.dumps({"tool_name": "Edit", "tool_input": tool_input})
+    monkeypatch.setattr("sys.argv", argv)
+    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+    code = 0
+    try:
+        hook_entry.main()
+    except SystemExit as exc:
+        code = int(exc.code or 0)
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def _blocked(mode: str, result: tuple[int, str, str]) -> str:
+    """The block reason, after checking the mode signalled a block its agent honours."""
+    code, out, err = result
+    if mode == "codex":
+        assert code == 0
+        output = json.loads(out)["hookSpecificOutput"]
+        assert output["permissionDecision"] == "deny"
+        return str(output["permissionDecisionReason"])
+    assert code == (2 if mode == "claude-code" else 1)
+    return err
+
+
+MODES = ["positional", "claude-code", "codex"]
+
+
 def test_no_harness_allows(in_workspace: Path) -> None:
-    decision, _reason, suggested = hook_entry._decide("Edit", "f.py")
-    assert decision == "allow"
-    assert suggested is None
+    verdict = hook_entry._decide("Edit", "f.py")
+    assert verdict.decision == "allow"
+    assert verdict.suggested is None
+
+
+def test_no_unfinished_change_allows(in_workspace: Path) -> None:
+    (in_workspace / ".harness").mkdir()
+    assert hook_entry._decide("Edit", "f.py").decision == "allow"
+    seed(in_workspace, "done", "ARCHIVED")
+    assert hook_entry._decide("Edit", "f.py").decision == "allow"
 
 
 def test_blocking_state_returns_suggestion(in_workspace: Path) -> None:
-    _init_state(in_workspace, "c1", "INTENT_DECLARED")
-    decision, reason, suggested = hook_entry._decide("Edit", "f.py")
-    assert decision == "block"
-    assert "INTENT_DECLARED" in reason
-    assert suggested == SUGGESTIONS["INTENT_DECLARED"]
+    seed(in_workspace, "c1", "INTENT_DECLARED")
+    verdict = hook_entry._decide("Edit", "f.py")
+    assert verdict.decision == "block"
+    assert "INTENT_DECLARED" in verdict.reason
+    assert verdict.suggested == SUGGESTIONS["INTENT_DECLARED"]
 
 
 def test_allowing_state_allows(in_workspace: Path) -> None:
-    _init_state(in_workspace, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    decision, _reason, _suggested = hook_entry._decide("Edit", "f.py")
-    assert decision == "allow"
+    seed(in_workspace, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    assert hook_entry._decide("Edit", "f.py").decision == "allow"
 
 
 def test_env_override_selects_change(in_workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    harness = in_workspace / ".harness"
-    harness.mkdir(parents=True, exist_ok=True)
-    (harness / "state.yaml").write_text(
-        "changes:\n"
-        "  live:\n    change_id: live\n    current_state: PLAN_APPROVED\n"
-        "    last_event_at: '2026-07-02T00:00:00Z'\n"
-        "  frozen:\n    change_id: frozen\n    current_state: READY_TO_MERGE\n"
-        "    last_event_at: '2026-07-01T00:00:00Z'\n",
-        encoding="utf-8",
-    )
+    seed(in_workspace, "live", "PLAN_APPROVED", at="2026-07-02T00:00:00Z")
+    seed(in_workspace, "frozen", "READY_TO_MERGE", at="2026-07-01T00:00:00Z")
     monkeypatch.setenv("KEEPSAIL_CHANGE_ID", "frozen")
-    decision, _reason, suggested = hook_entry._decide("Edit", "f.py")
-    assert decision == "block"
-    assert suggested.startswith("Open/merge the PR; do not edit further.")
+    verdict = hook_entry._decide("Edit", "f.py")
+    assert verdict.decision == "block"
+    assert verdict.suggested is not None
+    assert verdict.suggested.startswith("Open/merge the PR; do not edit further.")
     # The suggestion must name the way back, not only the prohibition: this state used
     # to send the reader to `plan redeclare` and a whole plan cycle for a one-line fix.
-    assert "implementation reopen" in suggested
+    assert "implementation reopen" in verdict.suggested
 
 
+@pytest.mark.parametrize("named", ["done", "never-existed"])
+def test_env_naming_a_finished_or_unknown_change_does_not_allow(
+        in_workspace: Path, monkeypatch: pytest.MonkeyPatch, named: str) -> None:
+    seed(in_workspace, "done", "ARCHIVED", at="2026-07-03T00:00:00Z")
+    seed(in_workspace, "c1", "INTENT_DECLARED")
+    monkeypatch.setenv("KEEPSAIL_CHANGE_ID", named)
+    assert hook_entry._decide("Edit", "f.py").decision == "block"
+
+
+# --- What cannot be established, or goes wrong on the way: a block in every mode ---------
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_change_whose_state_cannot_be_established_blocks(
+        in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str], mode: str) -> None:
+    log = seed(in_workspace, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.refresh(in_workspace)
+    log.unlink()  # its summary still says it exists
+    reason = _blocked(mode, _run(monkeypatch, capsys, mode))
+    assert "'c1'" in reason and "cannot be established" in reason
+    assert "Restore the log" in reason
+    assert ".harness/gate-disabled" in reason  # the human's way out
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("where", [
+    "keepsail.store.governing.governing_change",
+    "keepsail.gates.pre_tool_use.PreToolUseGate.decide",
+    "keepsail.core.plan_paths.patterns_for_state",
+])
+def test_an_error_on_the_way_to_a_decision_blocks(
+        in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str], mode: str, where: str) -> None:
+    seed(in_workspace, "c1", "IMPLEMENTATION_IN_PROGRESS")
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("broken on purpose")
+
+    monkeypatch.setattr(where, boom)
+    reason = _blocked(mode, _run(monkeypatch, capsys, mode))
+    assert "could not reach a decision" in reason and "broken on purpose" in reason
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_former_log_not_switched_from_blocks(
+        in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str], mode: str) -> None:
+    former = _layout.legacy_log(in_workspace)
+    former.parent.mkdir()
+    former.write_text("{}\n", encoding="utf-8")
+    reason = _blocked(mode, _run(monkeypatch, capsys, mode))
+    assert "keepsail state switch" in reason
+
+
+def test_scratch_of_the_unreadable_change_stays_writable(in_workspace: Path) -> None:
+    log = seed(in_workspace, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.refresh(in_workspace)
+    log.unlink()
+    scratch = in_workspace / ".harness" / "scratch"
+    (scratch / "c1").mkdir(parents=True)
+
+    def decision(path: str) -> str:
+        return hook_entry._decide("Write", str(in_workspace / path)).decision
+
+    assert decision(".harness/scratch/c1/notes.md") == "allow"
+    assert decision(".harness/scratch/c1-evil/notes.md") == "block"
+    assert decision(".harness/scratch/c1/../../../src/x.py") == "block"
+    assert decision("src/x.py") == "block"
+
+
+@pytest.mark.parametrize("argv, stdin", [
+    ([], ""),
+    (["--agent", "claude-code"], "not json"),
+    (["--agent", "claude-code"], "[]"),
+    (["--agent", "codex"], "{}"),
+    (["--agent", "some-other-agent"], "{}"),
+])
+def test_call_shapes_the_hook_does_not_understand_still_allow(
+        in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str], argv: list[str], stdin: str) -> None:
+    seed(in_workspace, "c1", "INTENT_DECLARED")
+    monkeypatch.setattr("sys.argv", ["keepsail-hook", *argv])
+    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+    code = 0
+    try:
+        hook_entry.main()
+    except SystemExit as exc:
+        code = int(exc.code or 0)
+    assert code == 0
+    assert capsys.readouterr().out == ""
+
+
+# --- The human override ------------------------------------------------------------------
+
+def _bypasses(root: Path, change_id: str) -> int:
+    return sum('"gate_bypassed"' in line for line in value(root, change_id).lines)
+
+
+def _disable(root: Path) -> None:
+    (root / ".harness" / "gate-disabled").touch()
+
+
+def _told(mode: str, result: tuple[int, str, str]) -> str:
+    """What an allowed call told its caller, through the channel that caller reads."""
+    code, out, err = result
+    assert code == 0
+    if mode == "positional":
+        assert out == ""
+        return err
+    assert err == ""
+    if not out:
+        return ""
+    said = json.loads(out)
+    assert "permissionDecision" not in said.get("hookSpecificOutput", {})
+    if mode == "claude-code":
+        assert said["hookSpecificOutput"]["additionalContext"] == said["systemMessage"]
+    return str(said["systemMessage"])
+
+
+@pytest.mark.parametrize("mode", MODES)
 def test_kill_switch_allows_and_records_bypass(
-    in_workspace: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _init_state(in_workspace, "c1", "INTENT_DECLARED")  # would block
-    (in_workspace / ".harness" / "gate-disabled").touch()
-    recorded: list[tuple[str, str | None]] = []
-    monkeypatch.setattr(
-        hook_entry, "_record_bypass",
-        lambda root, *, tool, file: recorded.append((tool, file)),
-    )
-    decision, _reason, _suggested = hook_entry._decide("Edit", "f.py")
-    assert decision == "allow"
-    assert recorded == [("Edit", "f.py")]
+        in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str], mode: str) -> None:
+    seed(in_workspace, "c1", "INTENT_DECLARED")  # would block
+    _disable(in_workspace)
+    assert _told(mode, _run(monkeypatch, capsys, mode)) == ""
+    assert _bypasses(in_workspace, "c1") == 1
 
 
-def test_corrupt_state_fails_open(in_workspace: Path) -> None:
-    harness = in_workspace / ".harness"
-    harness.mkdir(parents=True, exist_ok=True)
-    (harness / "state.yaml").write_text("changes: {oops\n", encoding="utf-8")
-    decision, _reason, _suggested = hook_entry._decide("Edit", "f.py")
-    assert decision == "allow"
+def test_a_bypass_with_no_unfinished_change_bypasses_nothing(
+        in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    seed(in_workspace, "done", "ARCHIVED")
+    _disable(in_workspace)
+    assert _told("claude-code", _run(monkeypatch, capsys, "claude-code")) == ""
+    assert _bypasses(in_workspace, "done") == 0
+
+
+def _target_unknown(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    changes.refresh(root)
+    _layout.change_log(root, "c1").unlink()
+    return "NOT recorded"
+
+
+def _log_unreadable(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Its summary is current, so it is the governing Change, but validating the append
+    needs the content of its log."""
+    changes.refresh(root)
+
+    def denied(self: object) -> bytes:
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr("keepsail.store._writer.read_log_bytes", denied)
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    return "NOT recorded"
+
+
+def _finished_meanwhile(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Finished between the choice of the Change and the append: refused under its lock."""
+    real = changes.emit
+
+    def racing(where: Path, event: object) -> object:
+        seed_finished = "".join(line for line in _abandon_lines())
+        append_raw(where, "c1", seed_finished)
+        return real(where, event)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(changes, "emit", racing)
+    return "NOT recorded"
+
+
+def _abandon_lines() -> list[str]:
+    from tests.change_logs import event_line
+
+    return [event_line("c1", "intent_abandoned", at="2026-07-03T00:00:00Z")]
+
+
+def _sync_fails(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    def failing(_fd: int) -> None:
+        raise OSError("device error")
+
+    monkeypatch.setattr("keepsail.store._writer.os.fsync", failing)
+    return "cannot be confirmed"
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("fault", [_target_unknown, _log_unreadable, _finished_meanwhile,
+                                   _sync_fails])
+def test_a_bypass_that_is_not_recorded_is_told_to_the_caller(
+        in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str], mode: str, fault: object) -> None:
+    seed(in_workspace, "c1", "INTENT_DECLARED")
+    changes.ensure_switched(in_workspace)
+    expected = fault(in_workspace, monkeypatch)  # type: ignore[operator]
+    _disable(in_workspace)
+    assert expected in _told(mode, _run(monkeypatch, capsys, mode))
+
+
+def test_a_recorded_bypass_whose_cache_refresh_fails_is_recorded(
+        in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    seed(in_workspace, "c1", "INTENT_DECLARED")
+    _disable(in_workspace)
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(changes, "refresh", boom)
+    assert _told("claude-code", _run(monkeypatch, capsys, "claude-code")) == ""
+    assert _bypasses(in_workspace, "c1") == 1
+
+
+def test_the_bypass_is_not_written_to_another_change(
+        in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    seed(in_workspace, "other", "IMPLEMENTATION_IN_PROGRESS")
+    broken = seed(in_workspace, "c1", "INTENT_DECLARED", at="2026-07-03T00:00:00Z")
+    changes.refresh(in_workspace)
+    broken.unlink()
+    _disable(in_workspace)
+    assert "NOT recorded" in _told("claude-code", _run(monkeypatch, capsys, "claude-code"))
+    assert _bypasses(in_workspace, "other") == 0
 
 
 def test_format_block_includes_suggestion_and_halt_hint() -> None:

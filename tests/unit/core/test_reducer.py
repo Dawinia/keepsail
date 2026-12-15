@@ -2,7 +2,7 @@
 
 Pins the 5 invariants from §3.8.5:
 1. Idempotent (same input → same output)
-2. Rebuildable (state.yaml round-trip — Task 1.7 territory; here we test idempotence)
+2. Rebuildable (the caches' round-trip is in tests/unit/store/; here we test idempotence)
 3. Prefix consistency (state at N = derive(events[:N]))
 4. Tolerant of truncated last line
 5. event_counts excludes unknown event types
@@ -181,7 +181,7 @@ def test_reducer_preserves_framework_across_non_declaration_events(tmp_path: Pat
     Bug context: CLI `change abandon` and sensor-emitted events default framework='plain'
     because their actor has no framework context. The reducer previously assigned
     cs.framework = ev.framework unconditionally, erasing the original framework choice
-    from state.yaml even though events.jsonl preserved it.
+    from the derived state even though events.jsonl preserved it.
     """
     changes.emit(tmp_path, _ev("c1", "intent_declared", "openspec"))
     changes.emit(tmp_path, _ev("c1", "plan_ready", "plain"))       # sensor-emitted default

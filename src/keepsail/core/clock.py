@@ -2,9 +2,8 @@
 
 lifecycle-event-model §2 stamps events as ISO 8601 UTC with a trailing ``Z``
 (not ``+00:00``). Several emit sites need that EXACT format — the CLI
-``change`` / ``done`` commands, the sensor dispatcher + verification runner, and
-the ``state.yaml`` reducer stamp. Keeping the one true formatter here stops those
-copies from drifting (they were five identical inline expressions before).
+``change`` / ``done`` commands and the sensor dispatcher + verification runner.
+Keeping the one true formatter here stops those copies from drifting.
 """
 
 from __future__ import annotations

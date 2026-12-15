@@ -81,6 +81,8 @@ class GateResult:
     blocked_action: str | None = None
     suggested_action: str | None = None
     related_events: list[str] = field(default_factory=list)
+    notice: str | None = None
+    """Something the caller must be told although the action is allowed."""
 
 
 class Gate(ABC):

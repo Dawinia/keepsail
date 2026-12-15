@@ -10,12 +10,12 @@ underlying VerificationRunner sensor DOES emit a `verification_passed` /
 Wiring: `verify` builds a one-shot `SensorDispatcher` holding only the builtin
 `VerificationRunner`, injects a `cli_verify` `Activity`, and reads the single
 `SensorResult` back. The dispatcher emits the verification event + refreshes
-state.yaml internally, so `verify` itself neither emits nor refreshes.
+the derived caches internally, so `verify` itself neither emits nor refreshes.
 
 Slug resolution (cli-command-surface convention, NOT git-branch parsing):
 explicit `<slug>` argument wins; else `--pr <num>` fetches the PR body, parses
 the §2.5 metadata block, and uses its ``Change`` field (Phase 14 Task 14.3);
-else the most recently active non-terminal change via `read_active_change_id`. Neither →
+else the unfinished Change that governs the work (`changes.governing_change`). Neither →
 EXIT_VALIDATION.
 
 ``--pr`` resolution failures are classified into exit codes by
@@ -97,7 +97,6 @@ from keepsail.sensors.verification_runner import (
     collectable_check_ids,
 )
 from keepsail.store import changes
-from keepsail.store.state_index import read_active_change_id
 
 
 @click.command("verify")
@@ -204,7 +203,8 @@ def verify_cmd(
             )
             sys.exit(e.exit_code)
     else:
-        resolved = read_active_change_id(root)
+        governing = changes.governing_change(root)
+        resolved = governing.change_id if governing is not None else None
     if resolved is None:
         click.echo(
             format_error(
@@ -326,7 +326,7 @@ def verify_cmd(
             if spec.ci is not None:
                 click.echo(f"keepsail: check {spec.id!r} comes from CI: run "
                            f"`keepsail checks import {resolved}`", err=True)
-    # The dispatcher emits verification_passed/failed + refreshes state.yaml
+    # The dispatcher emits verification_passed/failed + refreshes the caches
     # internally; verify neither emits nor refreshes.
     results = dispatcher.on_activity(activity)
 

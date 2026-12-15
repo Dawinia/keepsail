@@ -33,16 +33,24 @@ parsing + the block signalling differ:
      gives a `command`, not a `file_path`, so the gate decides on lifecycle
      state with `file=None`.
 
-env KEEPSAIL_CHANGE_ID  optional override (all modes); default derives
-                              the active (most recently active non-terminal) change
-                              from the `changes` map in .harness/state.yaml.
+env KEEPSAIL_CHANGE_ID  optional (all modes): the Change to decide on while it
+                              is unfinished; otherwise the most recently active
+                              unfinished one (`keepsail.store.governing`).
 
-Legacy modes fail open (Axiom 1: prevent, don't punish — never block on a call
-shape we don't understand): empty argv, no .harness/, malformed stdin, corrupt
-state, and an unknown --agent ALL ALLOW. The decision is pure and in-process
-(design 2026-07-03): one state.yaml snapshot → the pure PreToolUseGate; there is
-no daemon on the decision path. The explicit Claude `--context` mode instead
-reports unavailable selected edit prerequisites as exit 2; read/diagnostic events
+The decision is pure and in-process (design 2026-07-03): one answer to "which
+unfinished Change governs, in what state", then the pure PreToolUseGate; there is no
+daemon on the decision path.
+
+- No unfinished Change: ALLOW. One: the decision table. An answer that cannot be
+  established, or any error on the way to it: BLOCK, in every mode, saying why and
+  the way out (a missing answer is not "no constraint").
+- A call shape we don't understand still ALLOWs (Axiom 1: prevent, don't punish):
+  empty argv, no .harness/, malformed stdin and an unknown --agent.
+- With `.harness/gate-disabled` everything is allowed and the bypass is recorded in
+  the governing Change; when it could not be recorded, the caller is told.
+
+The explicit `--context` modes decide on the Change their session is bound to and
+report unavailable selected edit prerequisites as a block; read/diagnostic events
 remain nonblocking. Host-skipped hooks or host-enforced timeouts are outside the
 process's control and require separate activation/latency evidence.
 """
@@ -50,7 +58,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 if TYPE_CHECKING:
     from keepsail.adapters import AgentAdapter
@@ -63,12 +71,21 @@ from keepsail.core.paths import (
     find_harness_root,
     gate_disabled_path,
 )
-from keepsail.store.state_index import read_active_change_id
 
 _HALT_HINT = (
     "Stop and tell the human — run `keepsail status` for the next valid step. "
     "Do NOT bypass the gate yourself."
 )
+_OVERRIDE_HINT = "A human may override with .harness/gate-disabled (recorded)."
+
+
+class Verdict(NamedTuple):
+    """One decision, as the invocation modes signal it."""
+
+    decision: Literal["allow", "block"]
+    reason: str
+    suggested: str | None = None
+    notice: str | None = None  # something the caller must be told although it is allowed
 
 
 def _format_block(reason: str, suggested: str | None) -> str:
@@ -138,11 +155,30 @@ def _run_positional(argv: list[str]) -> None:
     tool = argv[0]
     file = argv[1] if len(argv) > 1 else None
 
-    decision, reason, suggested = _decide(tool, file)
-    if decision == "block":
-        sys.stderr.write(_format_block(reason, suggested) + "\n")
+    verdict = _decide(tool, file)
+    if verdict.decision == "block":
+        sys.stderr.write(_format_block(verdict.reason, verdict.suggested) + "\n")
         sys.exit(1)
+    if verdict.notice:
+        sys.stderr.write(verdict.notice + "\n")
     sys.exit(0)
+
+
+def tell_claude(notice: str) -> None:
+    """Tell the user and the model something about a call that goes ahead: Claude Code
+    reads this from stdout on exit 0 and shows stderr to neither."""
+    import json
+
+    json.dump({"systemMessage": notice,
+               "hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                      "additionalContext": notice}}, sys.stdout)
+
+
+def tell_codex(notice: str) -> None:
+    """The same for Codex, whose versions all show a PreToolUse `systemMessage`."""
+    import json
+
+    json.dump({"systemMessage": notice}, sys.stdout)
 
 
 def _run_claude_code_shim() -> None:
@@ -165,10 +201,12 @@ def _run_claude_code_shim() -> None:
     tool_input = data.get("tool_input")
     file = tool_input.get("file_path") if isinstance(tool_input, dict) else None
 
-    decision, reason, suggested = _decide(tool, file)
-    if decision == "block":
-        sys.stderr.write(_format_block(reason, suggested) + "\n")
+    verdict = _decide(tool, file)
+    if verdict.decision == "block":
+        sys.stderr.write(_format_block(verdict.reason, verdict.suggested) + "\n")
         sys.exit(2)  # Claude Code: exit 2 = block + stderr → model
+    if verdict.notice:
+        tell_claude(verdict.notice)
     sys.exit(0)
 
 
@@ -194,19 +232,21 @@ def _run_codex_shim() -> None:
     if not tool:
         sys.exit(0)
 
-    decision, reason, suggested = _decide(tool, None)
-    if decision == "block":
+    verdict = _decide(tool, None)
+    if verdict.decision == "block":
         json.dump(
             {
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "deny",
-                    "permissionDecisionReason": _format_block(reason, suggested),
+                    "permissionDecisionReason": _format_block(
+                        verdict.reason, verdict.suggested),
                 }
             },
             sys.stdout,
         )
-        sys.exit(0)
+    elif verdict.notice:
+        tell_codex(verdict.notice)
     sys.exit(0)
 
 
@@ -235,8 +275,9 @@ def decide_codex_edit(root: Path, session: str, turn: str, tool: str,
         if tool not in {"apply_patch", "Edit", "Write"}:
             raise ValueError("selected edit tool unavailable")
         if gate_disabled_path(root).exists():
-            _record_bypass(root, tool=tool, file=None)
-            return GateResult(decision=GateDecision.ALLOW, reason="gate disabled (disclosed)"), None
+            notice = _record_bypass(root, tool=tool, file=None, session=session)
+            return GateResult(decision=GateDecision.ALLOW, reason="gate disabled (disclosed)",
+                              notice=notice), None
         entry = session_entry(root, session)
         if entry.get("harness") != "codex" or (change and entry["change_id"] != change):
             raise ValueError("selected Codex Change/session mismatch")
@@ -253,14 +294,15 @@ def decide_codex_edit(root: Path, session: str, turn: str, tool: str,
             paths = [path]
         state, readiness = context_gate_inputs(root, entry["change_id"], session, paths)
         patterns = patterns_for_state(root, state, PLAN_PATH_ALLOW_STATES)
-        gate = PreToolUseGate(plan_path_patterns=patterns, entry_context=readiness)
+        gate = PreToolUseGate(plan_path_patterns=patterns, entry_context=readiness,
+                              bound_change=entry["change_id"])
         for path in paths:
             result = gate.decide(ProposedAction(kind="edit", file=path, resolved_path=path),
                                  state, [])
             if result.decision is GateDecision.BLOCK:
                 return result, state
         return result, state
-    except (ValueError, KeyError, TypeError, OSError) as exc:
+    except Exception as exc:  # no failure on the way to a decision may allow the edit
         return GateResult(
             decision=GateDecision.BLOCK, reason="Codex context unavailable: " + str(exc),
             suggested_action="Retrieve the current explicitly bound task context.",
@@ -303,72 +345,96 @@ def _run_stop(adapter: AgentAdapter) -> None:
     sys.exit(0)
 
 
+def decide_edit(
+    root: Path, file: str | None, *, designated: str | None = None,
+    context_session: str | None = None, context_change: str | None = None,
+) -> tuple[GateResult, str | None, ChangeState | None]:
+    """The decision on one edited path, shared by the hook and `gate check`: (result,
+    the Change it was made on, that Change's state).
+
+    Without a session the governing Change is asked for (DESIGNATED: one named on a
+    command line); with one, the session's Change is used. Whatever goes wrong on the
+    way to the answer blocks.
+    """
+    # Function-local: keeps the `keepsail-hook` cold start light when no decision is
+    # reached (empty argv / unknown --agent return before this point).
+    from keepsail.core.plan_paths import patterns_for_state
+    from keepsail.gates import GateDecision, GateResult, ProposedAction
+    from keepsail.gates.decisions import PLAN_PATH_ALLOW_STATES
+    from keepsail.gates.pre_tool_use import PreToolUseGate
+    from keepsail.store.governing import NotEstablished, governing_change
+
+    change_id, state, entry_context = context_change, None, None
+    try:
+        resolved = canonical_relpath(root, file)
+        action = ProposedAction(kind="edit", file=file, resolved_path=resolved)
+        if context_session is None:
+            try:
+                state = governing_change(root, designated=designated)
+            except NotEstablished as exc:
+                return PreToolUseGate(bound_change=exc.change_id).decide_unestablished(
+                    action, exc.message, f"{exc.hint} {_OVERRIDE_HINT}"), exc.change_id, None
+            change_id = state.change_id if state is not None else None
+        else:
+            from keepsail.store.context import context_gate_inputs
+
+            state, entry_context = context_gate_inputs(
+                root, context_change or "", context_session, resolved)
+        # Deferral (design 2026-07-29) lives inside `patterns_for_state` — see its
+        # docstring in `core/plan_paths.py`.
+        patterns = patterns_for_state(root, state, PLAN_PATH_ALLOW_STATES)
+        result = PreToolUseGate(plan_path_patterns=patterns, entry_context=entry_context,
+                                bound_change=context_change).decide(action, state, [])
+        return result, change_id, state
+    except Exception as exc:
+        return GateResult(decision=GateDecision.BLOCK, reason=_failure_reason(exc),
+                          suggested_action=_OVERRIDE_HINT), change_id, state
+
+
+def _failure_reason(exc: Exception) -> str:
+    return f"the gate could not reach a decision: {type(exc).__name__}: {exc}"
+
+
 def _decide(
     tool: str, file: str | None, *, context_session: str | None = None,
     context_change: str | None = None,
-) -> tuple[Literal["allow", "block"], str, str | None]:
+) -> Verdict:
     """Shared in-process decision core for all invocation modes (design 2026-07-03).
 
     Resolves the workspace root (ALLOW if no .harness/), short-circuits the kill
-    switch (ALLOW + audit), loads ONE state snapshot (the single I/O seam), and
-    runs the pure `PreToolUseGate`. Returns `(decision, reason, suggested_action)`;
-    callers map the block onto the exit code / envelope their agent expects. No
-    daemon, no socket — the failure set is closed and deterministic.
+    switch (ALLOW + audit), and decides (`decide_edit`). Callers map the verdict onto
+    the exit code / envelope their agent expects. No daemon, no socket. No exception
+    leaves this function: for some agents a crashed hook is a non-blocking error, so
+    an error must become the block it means.
     """
     try:
-        root = find_harness_root(Path.cwd())
-    except HarnessNotInitialized:
-        return "allow", "no .harness in workspace", None
+        try:
+            root = find_harness_root(Path.cwd())
+        except HarnessNotInitialized:
+            return Verdict("allow", "no .harness in workspace")
 
-    if gate_disabled_path(root).exists():
-        _record_bypass(root, tool=tool, file=file)
-        return "allow", "gate disabled (.harness/gate-disabled present)", None
+        if gate_disabled_path(root).exists():
+            notice = _record_bypass(root, tool=tool, file=file, session=context_session)
+            return Verdict("allow", "gate disabled (.harness/gate-disabled present)",
+                           notice=notice)
 
-    import os
+        from keepsail.gates import GateDecision
 
-    # Function-local (matches every other import in this function): keeps the
-    # `keepsail-hook` cold-start light when `_decide` is never reached
-    # (empty argv / unknown --agent return before this point).
-    from keepsail.core.plan_paths import patterns_for_state
-    from keepsail.gates import GateDecision, ProposedAction
-    from keepsail.gates.decisions import PLAN_PATH_ALLOW_STATES
-    from keepsail.gates.pre_tool_use import PreToolUseGate
-    from keepsail.store.state_index import load_state_snapshot
-
-    override = os.environ.get("KEEPSAIL_CHANGE_ID")
-    entry_context = None
-    if context_session is None:
-        snapshot = load_state_snapshot(root, change_id_override=override)
-    else:
-        from keepsail.store.context import context_gate_inputs
-        from keepsail.store.state_index import StateSnapshot
-
-        state, entry_context = context_gate_inputs(
-            root, context_change or "", context_session, canonical_relpath(root, file),
-        )
-        snapshot = StateSnapshot(change_id=context_change, state=state)
-    # Deferral (design 2026-07-29) lives inside `patterns_for_state` — see its
-    # docstring in `core/plan_paths.py` for the rationale and for why `cli/gate.py`
-    # calls the same helper (one policy, all readers).
-    patterns = patterns_for_state(root, snapshot.state, PLAN_PATH_ALLOW_STATES)
-    result = PreToolUseGate(plan_path_patterns=patterns, entry_context=entry_context).decide(
-        ProposedAction(
-            kind="edit", file=file, resolved_path=canonical_relpath(root, file)
-        ),
-        snapshot.state,
-        [],
-    )
-    if result.decision is GateDecision.BLOCK:
-        _record_block(
-            root,
-            change_id=snapshot.change_id,
-            state=snapshot.state.current_state if snapshot.state else "",
-            tool=tool,
-            file=file,
-            reason=result.reason,
-        )
-        return "block", result.reason, result.suggested_action
-    return "allow", result.reason, result.suggested_action
+        result, change_id, state = decide_edit(
+            root, file, context_session=context_session, context_change=context_change)
+        if result.decision is GateDecision.BLOCK:
+            _record_block(
+                root,
+                change_id=change_id,
+                state=state.current_state if state else "",
+                tool=tool,
+                file=file,
+                reason=result.reason,
+            )
+            return Verdict("block", result.reason, result.suggested_action)
+        return Verdict("allow", result.reason, result.suggested_action)
+    except Exception as exc:
+        return Verdict("block", _failure_reason(exc), _OVERRIDE_HINT)
 
 
 def _record_block(
@@ -392,21 +458,32 @@ def _record_block(
         pass
 
 
-def _record_bypass(root: Path, *, tool: str, file: str | None) -> None:
-    """Best-effort record a `gate_bypassed` audit event. NEVER raises — recording
-    must not break the safety path. Skips when no active change (a bypass with no
-    change has no merge gate to disclose at; design §4)."""
-    try:
-        import os
+def _record_bypass(root: Path, *, tool: str, file: str | None,
+                   session: str | None = None) -> str | None:
+    """Record a `gate_bypassed` audit event in the Change that governs the work: the
+    one SESSION is bound to in a `--context` mode, else the governing one.
 
+    Returns None when it was recorded, or when there verifiably is no unfinished
+    Change (no constraint was bypassed); otherwise what the caller must be told.
+    NEVER raises, and never records in another Change instead: the bypass is the
+    human's and goes ahead."""
+    try:
         from keepsail.core.clock import utc_now_iso
         from keepsail.core.events import Actor, Event
         from keepsail.core.ulid import new_event_id
         from keepsail.store import changes
 
-        change_id = os.environ.get("KEEPSAIL_CHANGE_ID") or _read_active_change_id(root)
-        if not change_id:
-            return
+        if session is None:
+            from keepsail.store.governing import governing_change
+
+            state = governing_change(root)
+            if state is None:
+                return None
+            change_id = state.change_id
+        else:
+            from keepsail.store.context import session_entry
+
+            change_id = session_entry(root, session)["change_id"]
         ev = Event(
             event_id=new_event_id(),
             type="gate_bypassed",
@@ -416,20 +493,19 @@ def _record_bypass(root: Path, *, tool: str, file: str | None) -> None:
             framework="plain",
             payload={"tool": tool, "file": file or ""},
         )
-        changes.emit(root, ev, skip_validation=True)
+        try:
+            log = changes.emit(root, ev)
+        except changes.AppendUncertain as exc:
+            return ("keepsail: the gate is disabled, and whether this bypass was recorded in "
+                    f"Change {change_id!r} cannot be confirmed ({exc}).")
+    except Exception as exc:
+        return f"keepsail: the gate is disabled, and this bypass was NOT recorded: {exc}"
+    try:
+        # Only a cache: without it the next decision folds the log again.
+        changes.refresh(root, change_id, after=log)
     except Exception:
         pass
-
-
-def _read_active_change_id(root: Path) -> str | None:
-    """Thin delegating alias for `store.state_index.read_active_change_id`.
-
-    Kept as a live callable (the hook's state-resolution is exercised through
-    this name by `tests/integration/daemon/test_hook_entry.py`). The shared
-    logic lives in `store.state_index` so the `gate check` CLI resolves
-    the same active change.
-    """
-    return read_active_change_id(root)
+    return None
 
 
 if __name__ == "__main__":  # pragma: no cover
