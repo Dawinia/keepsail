@@ -65,21 +65,21 @@ def test_damage_at_any_depth_makes_a_summary_unusable(tmp_path: Path) -> None:
     assert accepted == []
 
 
-@pytest.mark.parametrize("state, used", [("IMPLEMENTATION_IN_PROGRESS", False),
-                                         ("ARCHIVED", True), ("ABANDONED", True)])
-def test_a_summary_from_before_checksums(tmp_path: Path, state: str, used: bool) -> None:
-    """Every field a finished Change's state has is checked on its own."""
+@pytest.mark.parametrize("state", ["IMPLEMENTATION_IN_PROGRESS", "ARCHIVED", "ABANDONED"])
+@pytest.mark.parametrize("version", ["change-summary/v1", "change-summary/v3"])
+def test_a_summary_of_another_version_is_folded_again(
+        tmp_path: Path, state: str, version: str) -> None:
+    """Whatever it says, and whether or not it has a checksum (v1 had none)."""
     seed(tmp_path, "c1", state)
     changes.refresh(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
     data = json.loads(path.read_text())
-    older = {k: v for k, v in data.items() if k != "checksum"} | {"version": "change-summary/v1"}
-    path.write_text(json.dumps(older))
-    assert (_summary.read_summary(tmp_path, "c1") is not None) == used
-    for change in ({"checksum": data["checksum"]}, {"version": data["version"]},
-                   {"state": {**data["state"], "current_state": ["ARCHIVED"]}}):
-        path.write_text(json.dumps(older | change))
+    other = {k: v for k, v in data.items() if k != "checksum"} | {"version": version}
+    for stored in (other, _summary.sealed(other)):
+        path.write_text(json.dumps(stored))
         assert _summary.read_summary(tmp_path, "c1") is None
+        assert changes.refresh(tmp_path, "c1") == 1
+        assert json.loads(path.read_text()) == data
 
 
 @pytest.mark.parametrize("depth", [100, 300, 500, 900, 5000, 100_000])

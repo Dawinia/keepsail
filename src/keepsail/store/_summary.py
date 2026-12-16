@@ -32,7 +32,6 @@ from keepsail.store import _layout
 # Raise it whenever what a summary holds changes, at any depth: an older one is then
 # folded again instead of being read as the current form.
 SUMMARY_VERSION = "change-summary/v2"
-_UNSEALED_VERSION = "change-summary/v1"  # before summaries had a checksum
 FINISHED_VERSION = "finished-changes/v1"
 
 # The fields a terminal Change keeps in its summary (and `status --all` shows for it).
@@ -181,17 +180,6 @@ def sealed(summary: dict[str, Any]) -> dict[str, Any]:
     return {**summary, "checksum": _checksum(summary)}
 
 
-def _whole(data: dict[str, Any]) -> bool:
-    """Whether DATA is undamaged. Without a checksum only a finished Change's summary
-    can tell: each field of its state has a form, which is checked. Refusing those too
-    would have the hook fold every past Change's log after an upgrade."""
-    if data["version"] == _UNSEALED_VERSION and "checksum" not in data:
-        return isinstance(data["state"], dict) and data["state"].get("current_state") in [
-            *TERMINAL_STATES]
-    return (data["version"] == SUMMARY_VERSION and type(data.get("checksum")) is int
-            and data["checksum"] == _checksum(data))
-
-
 def _load(path: Path) -> object:
     """The JSON value of a cache file, or None when it cannot be read or parsed."""
     try:
@@ -208,8 +196,9 @@ def read_summary(root: Path, change_id: str) -> dict[str, Any] | None:
     of the log it stands for."""
     data = _load(_layout.change_summary(root, change_id))
     if (not isinstance(data, dict)
-            or set(data) - {"checksum"} != {"version", "log_size", "state", "report", "checks"}
-            or not _whole(data)
+            or set(data) != {"version", "log_size", "state", "report", "checks", "checksum"}
+            or data["version"] != SUMMARY_VERSION
+            or type(data["checksum"]) is not int or data["checksum"] != _checksum(data)
             or type(data["log_size"]) is not int
             or not (data["state"] is None or decode_state(change_id, data["state"]))
             or not _report(data["report"]) or not _checks(data["checks"])
