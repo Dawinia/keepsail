@@ -279,7 +279,7 @@ def test_added_fixture_completes_real_verification_under_same_approval(
         ("conclusion-evidence", "retained evidence digest does not match"),
         ("code", "code subject does not match"),
         ("missing-evidence", "code review evidence is not retained"),
-        ("malformed-evidence", "review evidence must retain original evidence"),
+        ("malformed-evidence", "review evidence needs provenance"),
         ("unrecognized-evidence", "code recognition invalid"),
         ("wrong-subject-evidence", "not backed by recognized code evidence"),
         ("wrong-policy-evidence", "code recognition invalid"),

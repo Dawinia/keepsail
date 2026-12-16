@@ -196,7 +196,8 @@ by exact marker match. Re-run `adapter install claude-code` if it drifts.
   PLAN_APPROVED` advances through imported recognized plan approval. Follow
   `.harness/review-recognition.yaml` and obtain an explicit external conclusion
   for the frozen subject with its provenance; review transcripts, session logs
-  and local locations are not copied into the evidence. Import with
+  and local locations are not copied into the evidence (guidance; keepsail does
+  not check it). Import with
   `review import <change> --evidence <path>`. Execution and retries belong to that
   external process; failed/empty output and skips cannot approve implementation.
   Wait for pending review before editing. Code fixes use `implementation reopen`
