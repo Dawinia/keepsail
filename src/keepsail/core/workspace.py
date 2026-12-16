@@ -10,6 +10,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from keepsail.core.change_log import ChangeLog
 
 
 @dataclass(frozen=True)
@@ -27,3 +31,6 @@ class WorkspaceContext:
     # None → those vars stay empty. Defaulted so every existing construction site
     # (and sensors that don't need it) keep working unchanged.
     framework: str | None = None
+    # The command's one view of the active Change's log, when the caller holds it
+    # (`verify` reads once and the runner derives from the same value).
+    change_log: ChangeLog | None = None

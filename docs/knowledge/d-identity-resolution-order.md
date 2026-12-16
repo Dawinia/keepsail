@@ -1,0 +1,18 @@
+---
+id: d-identity-resolution-order
+status: superseded
+ratified_by: dawinialo@163.com
+ratified_at: '2026-06-26T09:45:28.587373Z'
+superseded_by: d-keepsail-identity-resolution-order
+ratified_text_hash: sha256:383d6b73759791371ded3c9f039e6e5d5ada1f50d0bdb0148e814a4fb1f61951
+---
+Identity resolution order is fixed: --as > env > git config > "cli".
+
+```review
+`resolve_identity` resolves in the fixed precedence override(--as) > env
+SUPER_HARNESS_ACTOR > git config user.email > "cli"; first non-empty value (after
+strip) wins and the result is always non-empty. On any change to identity.py, confirm
+this order is unchanged and no source is added or reordered. Still holds -> `decision
+reconcile d-identity-resolution-order`; broken -> `decision betray
+d-identity-resolution-order` with a justification.
+```

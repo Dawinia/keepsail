@@ -9,12 +9,11 @@ observation while the daemon is up.
 
 Design contract (mirrors `cli/adapter.py::adapter_scan_once`'s emit idiom):
 - `_observe_and_emit(adapter, workspace_root)` is the shared scan-and-emit core:
-  one `EventWriter`, emit each yielded event in YIELDED order (observe yields
+  append each yielded event to its Change's log in YIELDED order (observe yields
   `intent_declared` before `plan_ready` so the plan_ready emit precondition —
-  a preceding intent_declared — holds), then `refresh_state_after_emit` so the
-  decision plane's next `state.yaml` read observes the update (the gate decides
-  in-process — no shared memory needed; the two planes meet only through the
-  files on disk).
+  a preceding intent_declared — holds), then refresh that Change's derived caches
+  (the gate decides in-process from the Change records — no shared memory needed;
+  the two planes meet only through the files on disk).
 - CRITICAL difference from `scan-once`: `scan-once` is a one-shot CLI that EXITS
   on an `EmitPreconditionError` (e.g. a malformed change with `tasks.md` but no
   `proposal.md` → a lone `plan_ready`). The daemon is LONG-RUNNING — a single
@@ -44,9 +43,8 @@ from watchdog.observers import Observer
 from watchdog.observers.api import BaseObserver
 
 from keepsail.adapters import FrameworkAdapter
-from keepsail.core.paths import events_path
-from keepsail.core.post_emit import refresh_state_after_emit
-from keepsail.core.writer import EmitPreconditionError, EventWriter
+from keepsail.core.emit_validation import EmitPreconditionError
+from keepsail.store import changes
 
 __all__ = ["FrameworkObserverManager", "build_manager_failsafe"]
 
@@ -64,19 +62,28 @@ def _observe_and_emit(adapter: FrameworkAdapter, workspace_root: Path) -> None:
     """Run ONE read-only `observe()` pass for `adapter`, emitting unseen events.
 
     Shared scan-and-emit core for every watcher thread. Mirrors
-    `cli/adapter.py::adapter_scan_once`'s `EventWriter` + `refresh_state_after_emit`
-    idiom, with ONE behavioural difference (see module docstring): a per-event
+    `cli/adapter.py::adapter_scan_once`'s append + refresh idiom, with ONE behavioural
+    difference (see module docstring): a per-event
     `EmitPreconditionError` is LOGGED and swallowed (the daemon is long-running)
     instead of exiting. Emits in YIELDED order so `plan_ready`'s precondition
     (a preceding `intent_declared`) holds.
 
     Never raises on a malformed change: the precondition error is contained so a
     single bad change cannot crash the watcher thread.
+
+    One pass is one operation: it reuses immutable Git facts and resolves the
+    trusted base once, exactly as a CLI command or hook invocation does.
     """
-    writer = EventWriter(events_path(workspace_root))
+    from keepsail.core.git_facts import git_fact_scope
+
+    with git_fact_scope():
+        _observe_and_emit_once(adapter, workspace_root)
+
+
+def _observe_and_emit_once(adapter: FrameworkAdapter, workspace_root: Path) -> None:
     for ev in adapter.observe(workspace_root):
         try:
-            writer.emit(ev)
+            after = changes.emit(workspace_root, ev)
         except EmitPreconditionError as exc:
             # Long-running daemon: a malformed change (e.g. a lone plan_ready) must
             # NOT take the watcher thread down. Log (JSON-line) + continue scanning.
@@ -91,10 +98,9 @@ def _observe_and_emit(adapter: FrameworkAdapter, workspace_root: Path) -> None:
                 },
             )
             continue
-        # Keep state.yaml current after every emit so the decision plane's next
-        # in-process state.yaml read serves an up-to-date gate decision (mirrors
-        # scan-once).
-        refresh_state_after_emit(workspace_root)
+        # Keep the derived caches current after every emit, so the decision plane's
+        # next read need not fold the log (mirrors scan-once).
+        changes.refresh(workspace_root, ev.change_id, after=after)
 
 
 class _ObserveHandler(FileSystemEventHandler):
@@ -105,7 +111,7 @@ class _ObserveHandler(FileSystemEventHandler):
     event — created / modified / moved / deleted — is both correct and simplest.
     A per-handler `threading.Lock` serializes concurrent dispatches from the same
     Observer's worker so two near-simultaneous FSEvents don't race the
-    scan-and-emit (EventWriter + refresh are themselves locked, but serializing
+    scan-and-emit (append + refresh are themselves locked, but serializing
     here avoids redundant duplicate scans interleaving).
     """
 

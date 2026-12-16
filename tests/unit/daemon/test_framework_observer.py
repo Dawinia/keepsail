@@ -4,7 +4,7 @@ Deterministic coverage (NO real Observer / FSEvents here — that lives in the
 integration test):
 
 - ``_observe_and_emit`` happy path: an openspec workspace with a proposal.md
-  gets ``intent_declared`` into events.jsonl + state.yaml refreshed.
+  gets ``intent_declared`` into the Change's log + its summary written.
 - ``_observe_and_emit`` resilience: a malformed change (a lone ``plan_ready``,
   i.e. tasks.md with no proposal.md) → the ``EmitPreconditionError`` is LOGGED
   and SWALLOWED (the helper does NOT raise) and the scan continues.
@@ -34,14 +34,12 @@ from keepsail.daemon.framework_observer import (
     _observe_and_emit,
     build_manager_failsafe,
 )
+from tests.change_logs import all_lines
 
 # --- helpers ---------------------------------------------------------------
 
 def _events(ws: Path) -> list[dict[str, Any]]:
-    path = ws / ".harness" / "events.jsonl"
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return [json.loads(line) for line in all_lines(ws)]
 
 
 def _make_openspec_workspace(ws: Path, *, with_proposal: bool = True) -> None:
@@ -61,7 +59,7 @@ class _LonePlanReadyAdapter(FrameworkAdapter):
 
     A ``plan_ready`` with no preceding ``intent_declared`` violates the emit
     precondition (transition table rejects plan_ready as a first event), so
-    ``EventWriter.emit`` raises ``EmitPreconditionError`` — exactly the malformed
+    ``keepsail.store.changes.emit`` raises ``EmitPreconditionError`` — exactly the malformed
     case the daemon must LOG + swallow rather than crash on.
     """
 
@@ -96,7 +94,7 @@ class _LonePlanReadyAdapter(FrameworkAdapter):
 # --- _observe_and_emit -----------------------------------------------------
 
 def test_observe_and_emit_writes_intent_and_refreshes_state(tmp_path: Path) -> None:
-    """A real proposal.md → intent_declared in events.jsonl + state.yaml refreshed."""
+    """A real proposal.md → intent_declared in its Change log + its summary written."""
     _make_openspec_workspace(tmp_path)
     adapter = OpenSpecAdapter()
 
@@ -109,12 +107,10 @@ def test_observe_and_emit_writes_intent_and_refreshes_state(tmp_path: Path) -> N
     assert len(intents) == 1, events
     assert intents[0]["framework"] == "openspec"
 
-    # state.yaml was refreshed after the emit (refresh_state_after_emit ran).
-    state_path = tmp_path / ".harness" / "state.yaml"
-    assert state_path.exists()
-    state = yaml.safe_load(state_path.read_text())
-    assert "foo" in state["changes"]
-    assert state["changes"]["foo"]["current_state"] == "INTENT_DECLARED"
+    # The derived caches were refreshed after the emit (changes.refresh ran).
+    summary = json.loads((tmp_path / ".harness" / "changes" / "foo" / "summary.json").read_text(
+        encoding="utf-8"))
+    assert summary["state"]["current_state"] == "INTENT_DECLARED"
 
 
 def test_observe_and_emit_swallows_and_logs_emit_precondition_error(

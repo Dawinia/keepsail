@@ -178,11 +178,11 @@ for that shell environment, not a runtime requirement.
 What `init --setup-github` applies after interactive confirmation (or
 immediately when stdin is not a TTY):
 
-1. Creates `.harness/` with `events.jsonl` (the append-only lifecycle log),
-   tracked skeleton configuration, and a `review-recognition.yaml` that stays
-   a disabled skeleton unless you adopt a policy (see
+1. Creates `.harness/` with an empty `events.jsonl` (the place of the former
+   single log; each change's own log comes with its first event), tracked
+   skeleton configuration, and a `review-recognition.yaml` that stays a disabled
+   skeleton unless you adopt a policy (see
    [Adopting, using and changing the delivery policy](#adopting-using-and-changing-the-delivery-policy)).
-   The derived `state.yaml` cache appears after the first lifecycle event, while
    `adapters.yaml` is created only when an integration is selected. Existing
    `review-governance.yaml` and `review-profiles.local.yaml` are preserved and
    inert for new Changes. Init never installs a third-party agent or reviewer
@@ -292,9 +292,9 @@ keepsail change start "2026-06-01-add-greeting"
 What happens:
 
 1. Slug is validated (kebab-case, 3-80 chars, ASCII).
-2. An `intent_declared` event is appended to `.harness/events.jsonl`.
-3. `state.yaml` updates: this slug is now in state
-   `INTENT_DECLARED`.
+2. An `intent_declared` event is appended to the change's own log,
+   `.harness/changes/<slug>/events.jsonl`.
+3. This slug is now in state `INTENT_DECLARED`, which is derived from that log.
 
 The recommended slug shape is `YYYY-MM-DD-<topic>` — it isn't enforced but
 keeps your change list time-sortable.
@@ -430,11 +430,33 @@ keepsail event log 2026-06-01-add-greeting    # see what's been emitted
 
 ---
 
-## 6. Verify locally
+## 6. Check conclusions and `done`
 
-Once your agent reports the implementation is done, run the verification
-runner to confirm the change passes all three layers — baseline checks,
-adapter-provided checks, and user checks:
+Every required check in `.harness/verification.yaml` names where its
+conclusion comes from:
+
+- **local** (a `command`, the default): `keepsail verify` runs it and records
+  the conclusion, bound to the committed product content and to the check's
+  exact definition. The worktree must be clean before and after the run. A check
+  that already passed for the same content and definition is not run again
+  (`--rerun` forces it).
+- **ci** (`source: {ci: {workflow: <path>, jobs: [<check-run name>, ...]}}`, no
+  command): the host CI runs it. `keepsail verify` reports it as coming from
+  CI; after CI has finished on the pushed candidate commit, record its
+  conclusion with
+
+  ```bash
+  keepsail checks import <slug>            # the check runs of HEAD (--commit <sha> for another)
+  ```
+
+  It reads the commit's GitHub check runs through `gh`; the check passes only
+  when every listed job succeeded. A missing, queued, skipped, cancelled or
+  failed job is recorded as such, never as a pass. Only GitHub is supported;
+  other hosts use local checks.
+
+`keepsail status <slug>` lists each required check for the current candidate
+as not checked, failed (with the reason, e.g. a timeout), no conclusion or
+passed. Run the local checks with:
 
 ```bash
 keepsail verify
@@ -450,15 +472,17 @@ Exit codes:
 
 See [`cli-reference.md`](./cli-reference.md) for the full semantics.
 
-`verify` is read-only — it doesn't advance the lifecycle. To advance the
-change from `IMPLEMENTATION_IN_PROGRESS` to `AWAITING_CODE_REVIEW`, use
-`done`:
+`verify` doesn't advance the lifecycle. To freeze the implementation as the
+code-review candidate, use `done`:
 
 ```bash
 keepsail done
 ```
 
-`done` runs `verify` internally. When code review applies it emits
+`done` runs only keepsail's own baseline checks, never the project's checks;
+check conclusions and the code review can be recorded in either order, and
+`attest write` requires every required check to have passed for the delivered
+content. When code review applies `done` emits
 `implementation_complete` and enters `AWAITING_CODE_REVIEW`. When an active v2
 policy does not require it, the completion and `code_review_not_required`
 events are recorded as one recoverable transaction and the Change reaches
@@ -503,8 +527,11 @@ yet to bypass. Trust starts from the first policy the owner writes (see
 required checks committed on the trusted base.
 
 **3. Change the rules.** Changing an enabled policy (another process, code
-review relaxed or strengthened, the policy disabled or removed, v1 → v2) or the
-required checks (`.harness/verification.yaml`) is a risk-boundary change:
+review relaxed or strengthened, the policy disabled or removed, v1 → v2) , the
+required checks (any change to the `.harness/verification.yaml` file, also
+one that leaves the required checks themselves unchanged) or a workflow file
+that a CI-sourced required check names is a risk-boundary change, whether or
+not the trusted base has an enabled policy:
 
 1. Declare it in the plan: `plan ready … --commitment "RISK-BOUNDARY=<what changes and why>"`,
    and obtain the plan approval as usual.
@@ -523,6 +550,10 @@ required checks (`.harness/verification.yaml`) is a risk-boundary change:
 4. `done`, `attest write` and the merge gate require the latest acceptance to
    match the recomputed change exactly. The Change making the change still
    delivers under the **old** policy and checks (code review, required checks).
+   A changed CI workflow cannot be checked under its old definition: CI runs the
+   candidate's workflow, so the gate accepts those CI conclusions only when the
+   owner explicitly accepts that with
+   `keepsail policy accept <change> --accept-candidate-workflows`.
 
 `status`, `report` and the PR metadata show the change, its itemized
 differences, who accepted it and when. The record is visible owner evidence,
@@ -563,8 +594,8 @@ longer verifies signatures:
 ## 7. Open a PR
 
 Create the PR with your normal git workflow (`gh pr create`, `git push`,
-etc.). The pull request template (installed in step 2) already contains the
-keepsail metadata block:
+etc.). You can use any branch naming convention. The pull request template
+(installed in step 2) has a Keepsail metadata placeholder.
 
 > **If your GitHub repo is brand-new (no commits on `main` yet)**: push an
 > initial commit to `main` before opening a feature-branch PR — `gh repo
@@ -572,36 +603,46 @@ keepsail metadata block:
 > the base branch the PR will target. Otherwise `gh pr create` fails with
 > "remote has no branches".
 
-```markdown
-<!-- keepsail:metadata
-Change: 2026-06-01-add-greeting
--->
+If the PR opens with an empty placeholder, include a new or updated plan
+in the PR, such as `docs/plans/2026-06-01-add-greeting.md`, with:
+
+```yaml
+---
+change: 2026-06-01-add-greeting
+stage: plan
+---
 ```
 
-Make sure the `Change:` line names your slug. The bundled CI workflow uses
-this to link the PR to the change.
+The plan must match a configured plan path. On opening, Keepsail fills the
+placeholder using the unique slug from eligible changed plans. An existing
+valid `Change:` field takes precedence. Missing identity, conflicting plan
+slugs, and invalid metadata fail the job.
 
 When the PR opens, the CI workflow runs eight jobs:
 
-1. **`pr-decorate`** — calls `keepsail pr emit-opened` to emit a
-   `pr_opened` event and inject the metadata block if missing.
+1. **`pr-decorate`** — on opening, resolves the slug and fills the metadata
+   block. With a local Change log, `keepsail pr emit-opened` also records
+   `pr_opened`. A fresh checkout uses the metadata-only bootstrap. The next
+   two jobs wait for decoration on opening.
 2. **`pr-validate`** — calls `keepsail pr validate <PR>` to check the
    metadata block + lifecycle position.
-3. **`verification`** — runs `keepsail verify <slug>` (same checks as
-   the local `verify` you ran in step 6).
+3. **`verification`** — runs `keepsail verify --pr <PR>` with the slug from
+   the PR metadata. This runs the local-source checks from step 6. Your own
+   CI jobs run CI-sourced checks, and `keepsail checks import` records their
+   conclusions.
 4. **`attest-verify`** — runs `keepsail attest verify --base ... --head ...`;
    from a verifier installed from the trusted `BASE_SHA`, and blocks unless
-   every changed file is covered by a complete, ordered lifecycle attestation
+   every changed file is covered by a verified attestation/v4 delivery record
    and matching new-contract subjects.
 5. **`candidate-acceptance`** — installs the candidate package separately and
    runs the new-contract acceptance tests; it cannot approve the candidate's
    own attestation.
-6. **`decision-check`** — runs `keepsail decision check` (referential
+6. **`decision-check`** — runs `keepsail knowledge check` (referential
    integrity + text-lock + executable checks; see §10).
 7. **`doc-check`** — runs `keepsail doc check`; blocks if a derivable doc
    drifted from its generator.
-8. **`on-merge`** — gated on the merge event; runs `keepsail on-merge`
-   after the PR lands.
+8. **`on-merge`** — on a push to `main`, finds the PR merged at the pushed
+   commit and runs `keepsail on-merge` with its metadata slug.
 
 If any non-`on-merge` job fails, the PR cannot be merged (assuming you've
 enabled branch protection). All jobs are visible as required checks on the PR.
@@ -614,7 +655,7 @@ After the applicable external code evidence is imported and all required checks
 pass, you (or auto-merge) squash-merge to `main`. The `on-merge` job fires:
 
 ```bash
-keepsail on-merge --commit ${{ github.sha }}
+keepsail on-merge --commit "$COMMIT_SHA" --change "$SLUG"
 ```
 
 What `on-merge` does:
@@ -623,9 +664,9 @@ What `on-merge` does:
 2. State advances directly to `ARCHIVED` — the merge is the terminal beat;
    there is no post-merge follow-up step.
 
-`on-merge` runs after the merge, so it never blocks the merged PR. It can still
-fail its own workflow run: `1` when it cannot resolve the change id (no
-`--change` and no parseable merge subject) and `3` when `.harness/` is missing.
+`on-merge` runs after the merge. A push with no matching merged PR is skipped.
+The workflow fails if GitHub lookup fails, more than one merged PR matches the
+commit, or the matching PR has unusable Keepsail metadata.
 
 ---
 
@@ -638,40 +679,54 @@ keepsail status                                  # all active changes
 keepsail status --all                            # include ARCHIVED + ABANDONED
 keepsail event log 2026-06-01-add-greeting      # this change's event history
 keepsail event log --type pr_opened --limit 20  # global filter
-keepsail decision list                           # all ratified decisions
-keepsail decision show d-some-decision           # one decision + its anchors
+keepsail knowledge list                          # all knowledge records
+keepsail knowledge show d-some-record            # one record
 keepsail state verify                            # invariant-check events.jsonl
 ```
 
 ---
 
-## 10. Bind decisions to code (optional)
+## 10. Bind knowledge to agents and code (optional)
 
-The lifecycle above governs *how a change moves*. A second, independent layer
-governs *whether the code honors the decisions a human ratified* — so a decision
-can't be silently overturned and the code can't silently violate it. It runs
-through one command, `keepsail decision check` (a local sensor your agent can
-call at any checkpoint, and the CI `decision-check` job as the un-bypassable
-backstop).
+The lifecycle above governs *how a change moves*. A second layer governs *whether
+the work honors the knowledge a human recognized*: constraints and guidance live as
+records in `docs/knowledge/`, every Change receives the ones that apply to it, and
+the code cannot silently violate or overturn them.
 
-**1. Record + ratify a decision.**
+**1. Propose a record; the owner recognizes it.** An agent (or anyone) proposes:
 
 ```bash
-keepsail decision new d-passwords --text "Passwords must be stored with bcrypt — never MD5."
-keepsail decision ratify d-passwords      # stamps who/when + freezes a body hash
+keepsail knowledge new d-passwords --authority constraint --global \
+  --text "Passwords must be stored with bcrypt — never MD5." \
+  --source "owner: security review 2026-06"
 ```
 
-**2. Anchor the code to it.** Drop a `# @decision:d-passwords` comment next to the
-code that implements it. Now `decision check` enforces **referential integrity**: an
-anchor naming no ratified decision blocks; a ratified decision with no anchor warns.
+A proposed record has no authority. The owner recognizes it in their own terminal
+(`keepsail knowledge recognize d-passwords --decision ratify --by <owner> --process
+<process> --change <slug>`); that is the only way a record gains, changes or loses
+authority, and it freezes a hash of the body. Agents never recognize.
 
-**3. (text-lock) The ratified text can't be silently rewritten.** `ratify` froze a
-hash of the body. If anyone edits a ratified decision's body without re-ratifying,
-`decision check` blocks — re-ratify (which re-stamps identity + time, all visible in
-the git diff) is the only unlock.
+**2. Every Change receives what applies to it.** Before `plan ready`, deliver the
+applicable set for the plan's scope estimate; the same delivery obligation holds at
+implementation start, completion, code review and merge:
 
-**4. (executable check) The code can't silently violate the decision.** Give the
-decision a runnable check + a counterexample, inline in its `.md` body:
+```bash
+keepsail knowledge deliver <slug> --operation-id <id> --expected-revision <rev> \
+  --scope "[src/auth, docs/plans/<slug>.md]"
+keepsail knowledge export <slug> --for plan   # the constraints for the reviewer's packet
+```
+
+`knowledge export` prints the constraints bound to the plan or code subject that is
+awaiting review, so the reviewer checks the work against them.
+
+**3. Anchor the code to it.** Drop a `# @knowledge:d-passwords` comment next to the
+code that implements it. `keepsail knowledge check` enforces **referential
+integrity**: an anchor naming no ratified record blocks; a ratified record with no
+anchor warns. It also blocks when a ratified record's body was edited without a new
+recognition (**text lock**).
+
+**4. (executable check) The code can't silently violate the record.** Give the
+record a runnable check + a counterexample, inline in its `.md` body:
 
 ````markdown
 ```check
@@ -683,22 +738,32 @@ pw = md5(user.password)
 ```
 ````
 
-At `ratify`, keepsail proves the check *bites* — it must pass on your current
-code **and** fail with the counterexample injected — or it refuses to ratify
-(no hollow checks). Then `decision check` runs it on every invocation; code that
-trips it is blocked (exit 2). Test a check before proposing it with
-`keepsail decision ratify <id> --dry-run`, and run only the checks whose
-anchored files changed with `keepsail decision check --changed` (CI runs the
-full set).
+Prove the check *bites* with `keepsail knowledge bite-test <id>` — it must pass on
+your current code **and** fail with the counterexample injected. Then `knowledge
+check` runs it on every invocation; code that trips it is blocked (exit 2).
 
 ```bash
-keepsail decision check            # referential + text-lock + executable, full
-keepsail decision check --changed  # local fast path: only touched anchors
+keepsail knowledge check            # referential + text-lock + executable, full
+keepsail knowledge check --changed  # local fast path: only touched anchors
 ```
 
-> Decisions you can't reduce to a runnable check are recorded as **context** — they
-> show up in the `hard:context` ratio `decision check` prints, but never gate. This
-> is deliberate: there is no ground truth to mechanically judge prose intent against.
+**5. (reviewable records) Changed anchored code is re-reviewed.** A record with a
+`review` block instead of a check cannot be judged mechanically. When a Change
+modifies code that anchors such a record, its author re-reviews the record against
+the change and states the result in the Change's own trace:
+
+```bash
+keepsail knowledge reconcile <slug> d-some-record --reason "why it still holds"
+```
+
+`done`, `knowledge check --change <slug>` and the merge gate refuse a Change whose
+changed anchored code has no current statement. If the record no longer holds, do not
+reconcile: ask the owner to revise or retire it.
+
+> Records you can't reduce to a runnable check or a review criterion are recorded as
+> **context** — they show up in the `hard:context` ratio `knowledge check` prints, but
+> never gate. This is deliberate: there is no ground truth to mechanically judge prose
+> intent against.
 
 > **Arming architecture rules.** The grep example above is a security rule; the
 > flagship use is dependency-direction / layering rules ("core must not import the
@@ -708,8 +773,8 @@ keepsail decision check --changed  # local fast path: only touched anchors
 > Rust / Java / C-C++).
 
 **Attestation trail.** When you open a PR, the CI `attest-verify` job requires every
-changed file to be covered by a complete, ordered lifecycle attestation
-(`keepsail attest write <slug>` snapshots it to `.harness/attestations/`). This
+changed file to be covered by a verified delivery record
+(`keepsail attest write <slug>` writes it to `.harness/attestations/v4/<slug>.jsonl`). This
 is what makes the merge gate refuse work that skipped a lifecycle step.
 
 ---
@@ -720,8 +785,9 @@ is what makes the merge gate refuse work that skipped a lifecycle step.
   `plain` framework adapter instead and define your own verification checks
   in `.harness/verification.yaml`.
 - **Add custom verification checks**: edit `.harness/verification.yaml` and
-  add entries under `user_checks`. They run alongside baseline + adapter
-  checks.
+  add entries under `checks`. A check with a `command` runs locally through
+  `keepsail verify`; a check with `source: {ci: {workflow, jobs}}` is concluded
+  by those CI jobs and recorded with `keepsail checks import`.
 - **Tier-tag your changes**: `Micro` / `Normal` / `Large` record an estimate on
   the change (`--tier-hint`). They do not change how checks fail; what fails a
   change is each check's own `must_pass` setting.
@@ -772,15 +838,16 @@ re-run `init --setup-github --force` to retry once gh is set up.
 
 **Hot-path gate is too strict — I want to disable it for one tool call**
 
-First check whether the gate is simply right: if it's blocking a legitimate
-action, the underlying cause is often a stale `state.yaml` — run
-`keepsail state rebuild` to regenerate from `events.jsonl`. If the gate is
-genuinely wrong, use the file-based kill switch: from the repo root, `touch
+First check whether the gate is simply right: `keepsail status` shows the
+change, its state and the next step. If the gate says that the governing Change
+"cannot be established", the message names the file it could not read: make it
+readable again and retry. If the gate is genuinely wrong, use the file-based kill switch: from the repo root, `touch
 .harness/gate-disabled` to disable enforcement immediately, and `rm
 .harness/gate-disabled` to re-enable. `Bash` is never gated, so this works even
 when edits are blocked. Do not hand-edit `.claude/settings.local.json` to
 disable it. Note: if you disable the gate while a change is in flight, the bypass
-is recorded and surfaced at the merge gate (`attest verify`).
+is recorded and surfaced at the merge gate (`attest verify`); if it could not be
+recorded, the hook tells you so.
 
 **Verify is failing but I don't see why**
 

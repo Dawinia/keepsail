@@ -11,6 +11,7 @@ unfiltered read of the file) — filtering must be honored in both modes.
 """
 from __future__ import annotations
 
+import heapq
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -19,13 +20,13 @@ import click
 
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
-from keepsail.core.events import Event, EventSchemaError, effective_event_lines, parse_event_line
+from keepsail.core.events import Event, EventSchemaError, parse_event_line
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
     find_harness_root,
 )
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK
+from keepsail.store import changes
 
 
 @click.group("event")
@@ -62,11 +63,13 @@ def event_log(
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    events: list[Event] = []
-    f = events_path(root)
-    if f.exists():
-        lines = f.read_bytes().decode("utf-8").splitlines(keepends=True)
-        for line in effective_event_lines(lines):
+    per_log: list[list[Event]] = []
+    # One Change: its own log. No slug: every Change log (an explicit inspection).
+    logs = [changes.read(root, slug)] if slug else changes.read_all(root)
+    for log in logs:
+        events: list[Event] = []
+        per_log.append(events)
+        for line in log.effective_lines:
             if not line.strip():
                 continue
             try:
@@ -80,6 +83,9 @@ def event_log(
             if event_type and ev.type != event_type:
                 continue
             events.append(ev)
+    # Interleave Changes by timestamp, but never reorder one Change's appends: its
+    # append order is its causal order even when its clock moved backwards.
+    events = list(heapq.merge(*per_log, key=lambda e: e.timestamp))
     events = events[-limit:]
     if ctx.obj.get("json"):
         click.echo(

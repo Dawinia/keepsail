@@ -23,7 +23,7 @@ def _run_stop(cwd: Path, payload: dict) -> subprocess.CompletedProcess:
 
 def _workspace_with_failing_opted_check(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir()
-    d = tmp_path / "docs" / "decisions"
+    d = tmp_path / "docs" / "knowledge"
     d.mkdir(parents=True)
     (d / "d-fail.md").write_text(
         "---\nid: d-fail\nstatus: ratified\nauthoring_time: true\n---\n"
@@ -65,7 +65,7 @@ def test_stop_kill_switch_allows(tmp_path: Path):
 def test_stop_clean_workspace_allows(tmp_path: Path):
     # opted-in decision whose check PASSES → clean → allow the stop silently
     (tmp_path / ".harness").mkdir()
-    d = tmp_path / "docs" / "decisions"
+    d = tmp_path / "docs" / "knowledge"
     d.mkdir(parents=True)
     (d / "d-ok.md").write_text(
         "---\nid: d-ok\nstatus: ratified\nauthoring_time: true\n---\n"

@@ -29,18 +29,17 @@ from keepsail.core.approval import (
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
+from keepsail.core.knowledge import read_inputs
 from keepsail.core.paths import (
     HarnessNotInitialized,
     canonical_relpath,
-    events_path,
     find_harness_root,
 )
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.reducer import derive_state
 from keepsail.core.state import ChangeState
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from keepsail.store import changes
 
 # tier_hint enum: Micro / Normal / Large. Kept as a literal Choice so a typo is
 # rejected at parse time rather than silently writing an unrecognised tier.
@@ -186,7 +185,8 @@ def ready(
         )
         sys.exit(EXIT_NO_CONFIG)
 
-    cs = derive_state(events_path(root)).get(slug)
+    log = changes.read(root, slug)
+    cs = derive_state(log).get(slug)
     try:
         active_recognition = recognition_contract_active(root)
     except ApprovalError as exc:
@@ -218,9 +218,11 @@ def ready(
     # also when a passed scope happens to contain no marked plan doc — the reducer
     # replaces the stored list either way, so both are the same revocation.
     recorded_artifacts: list[str] = []
+    scope_files: list[str] | None = None
     if scope_raw is not None:
         try:
             files = _resolve_scope_files(scope_raw)
+            scope_files = list(files)
         except _ScopeError as e:
             click.echo(
                 format_error(
@@ -278,6 +280,8 @@ def ready(
                 change_id=slug,
                 artifacts=adopted_artifacts,
                 commitments=commitment_records,
+                scope=scope_files,
+                knowledge_inputs=read_inputs(log),
             )
         except ApprovalError as exc:
             click.echo(
@@ -301,21 +305,22 @@ def ready(
         payload=payload,
     )
     try:
-        EventWriter(events_path(root)).emit(ev)
+        after = changes.emit(root, ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(
                 subcommand="plan ready",
                 message=str(e),
-                hint="`plan_ready` is only legal from INTENT_DECLARED or PLAN_REJECTED.",
+                hint=("`plan_ready` is only legal from INTENT_DECLARED or PLAN_REJECTED, "
+                      "after a current `keepsail knowledge deliver <change> --scope ...`."),
             ),
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root)
+    changes.refresh(root, ev.change_id, after=after)
     _warn_revoked_plan_artifacts(recorded_artifacts, cs)
 
-    new_cs = derive_state(events_path(root)).get(slug)
+    new_cs = derive_state(after).get(slug)
     new_state = new_cs.current_state if new_cs is not None else None
     if ctx.obj.get("json"):
         click.echo(
@@ -381,7 +386,8 @@ def redeclare(
         )
         sys.exit(EXIT_NO_CONFIG)
 
-    cs = derive_state(events_path(root)).get(slug)
+    log = changes.read(root, slug)
+    cs = derive_state(log).get(slug)
     framework = cs.framework if cs is not None else "plain"  # like the sibling emitter
     payload: dict[str, object] = {}
     if reason:
@@ -424,6 +430,7 @@ def redeclare(
                     if cs is not None and isinstance(cs.effective_approval, dict)
                     else None
                 ),
+                knowledge_inputs=read_inputs(log),
             )
             payload["plan_subject"] = subject
             payload["prior_approval"] = (
@@ -452,7 +459,7 @@ def redeclare(
         payload=payload,
     )
     try:
-        EventWriter(events_path(root)).emit(ev)
+        after = changes.emit(root, ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(
@@ -464,9 +471,9 @@ def redeclare(
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root)
+    changes.refresh(root, ev.change_id, after=after)
 
-    new_cs = derive_state(events_path(root)).get(slug)
+    new_cs = derive_state(after).get(slug)
     new_state = new_cs.current_state if new_cs is not None else None
     if ctx.obj.get("json"):
         click.echo(
@@ -501,7 +508,7 @@ def withdraw(ctx: click.Context, slug: str, candidate: str, reason: str) -> None
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    cs = derive_state(events_path(root)).get(slug)
+    cs = derive_state(changes.read(root, slug)).get(slug)
     pending = cs.pending_revision if cs is not None else None
     if not isinstance(pending, dict) or pending.get("candidate_id") != candidate:
         click.echo(
@@ -563,12 +570,12 @@ def withdraw(ctx: click.Context, slug: str, candidate: str, reason: str) -> None
         },
     )
     try:
-        EventWriter(events_path(root)).emit(ev)
+        after = changes.emit(root, ev)
     except EmitPreconditionError as exc:
         click.echo(format_error(subcommand="plan withdraw", message=str(exc)), err=True)
         sys.exit(EXIT_VALIDATION)
-    refresh_state_after_emit(root)
-    new_state = derive_state(events_path(root)).get(slug)
+    changes.refresh(root, ev.change_id, after=after)
+    new_state = derive_state(after).get(slug)
     state_name = new_state.current_state if new_state is not None else None
     if ctx.obj.get("json"):
         click.echo(

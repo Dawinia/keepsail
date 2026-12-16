@@ -8,7 +8,32 @@ Per cli-command-surface §3.1 (workspace resolution) + lifecycle-event-model
 §2 (canonical file locations under `.harness/`).
 """
 
+import os
+import stat
 from pathlib import Path
+
+
+def path_mode(path: Path, *, follow: bool = True) -> int | None:
+    """The `st_mode` of what is at PATH (of a link itself when not FOLLOW), None when
+    nothing is there. Any other failure raises: what cannot be looked at is not absent,
+    as `os.path.exists` and, depending on the Python version, `Path.exists` and
+    `Path.is_file` report it."""
+    try:
+        return os.stat(path, follow_symlinks=follow).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def file_at(path: Path) -> bool:
+    """`Path.is_file`, raising when that cannot be told (`path_mode`)."""
+    mode = path_mode(path)
+    return mode is not None and stat.S_ISREG(mode)
+
+
+def directory_at(path: Path) -> bool:
+    """`Path.is_dir`, raising when that cannot be told (`path_mode`)."""
+    mode = path_mode(path)
+    return mode is not None and stat.S_ISDIR(mode)
 
 
 class HarnessNotInitialized(RuntimeError):
@@ -40,6 +65,38 @@ class HarnessNotInitialized(RuntimeError):
         return f"{self.message}. {self.hint}"
 
 
+# keepsail's own per-checkout runtime files: never product content and always
+# gitignored (`keepsail init` / `keepsail sync --gitignore` write exactly these).
+RUNTIME_PATHS: tuple[str, ...] = (
+    ".harness/state.yaml",
+    ".harness/events.jsonl",
+    ".harness/changes/",
+    ".harness/gate-blocks.jsonl",
+    ".harness/sensor-results/",
+    ".harness/verification-results/",
+    ".harness/operation-logs/",
+    ".harness/pending-reviews/",
+    ".harness/scratch/",
+    ".harness/review-profiles.local.yaml",
+    ".harness/gate-disabled",
+    ".harness/daemon.pid",
+    ".harness/daemon.log",
+    ".harness/.*.lock",
+    ".claude/settings.local.json",
+    ".claude/*.keepsail-backup.*",
+    ".codex/hooks.json",
+    ".codex/*.keepsail-backup.*",
+)
+
+
+def is_runtime_path(path: str) -> bool:
+    """True when the repo-relative POSIX ``path`` is one of keepsail's runtime files."""
+    from fnmatch import fnmatchcase
+
+    return any(path.startswith(pattern) if pattern.endswith("/") else fnmatchcase(path, pattern)
+               for pattern in RUNTIME_PATHS)
+
+
 def find_harness_root(start: Path) -> Path:
     """Walk up from `start` looking for `.harness/`.
 
@@ -54,7 +111,7 @@ def find_harness_root(start: Path) -> Path:
     """
     current = start.resolve()
     while True:
-        if (current / ".harness").is_dir():
+        if directory_at(current / ".harness"):
             return current
         if current.parent == current:
             # Pass ONLY the one-line error portion — the remediation lives on
@@ -64,26 +121,59 @@ def find_harness_root(start: Path) -> Path:
         current = current.parent
 
 
-def events_path(root: Path) -> Path:
-    """`.harness/events.jsonl` — append-only event stream (lifecycle §2)."""
-    return root / ".harness" / "events.jsonl"
+def harness_dir(root: Path) -> Path:
+    """`.harness/` — the workspace's keepsail configuration area (owner input)."""
+    return root / ".harness"
 
 
-def gate_blocks_path(root: Path) -> Path:
-    """`.harness/gate-blocks.jsonl` — append-only, best-effort local telemetry of
-    pre-tool-use gate BLOCK decisions (Stage 2). Observability only: NOT part of
-    the event stream, never drives state (see core/gate_blocks.py)."""
-    return root / ".harness" / "gate-blocks.jsonl"
+def derived_docs_path(root: Path) -> Path:
+    """`.harness/derived-docs.yaml` — derived-document definitions (owner input)."""
+    return root / ".harness" / "derived-docs.yaml"
 
 
-def state_path(root: Path) -> Path:
-    """`.harness/state.yaml` — derived cache (lifecycle §3.8 reducer output)."""
-    return root / ".harness" / "state.yaml"
+def doc_paths_path(root: Path) -> Path:
+    """`.harness/doc-paths.yaml` — documentation path patterns (owner input)."""
+    return root / ".harness" / "doc-paths.yaml"
 
 
-def lock_path(root: Path, name: str) -> Path:
-    """`.harness/.<name>.lock` — cross-platform sentinels for serializing writes."""
-    return root / ".harness" / f".{name}.lock"
+def language_path(root: Path) -> Path:
+    """`.harness/language.yaml` — language profile (owner input)."""
+    return root / ".harness" / "language.yaml"
+
+
+def plan_paths_path(root: Path) -> Path:
+    """`.harness/plan-paths.yaml` — plan document path patterns (owner input)."""
+    return root / ".harness" / "plan-paths.yaml"
+
+
+def review_governance_path(root: Path) -> Path:
+    """`.harness/review-governance.yaml` — historical review governance data (owner input)."""
+    return root / ".harness" / "review-governance.yaml"
+
+
+def legacy_policy_path(root: Path) -> Path:
+    """`.harness/policy.yaml` — retired review policy (read only to refuse it)."""
+    return root / ".harness" / "policy.yaml"
+
+
+def review_checklists_path(root: Path) -> Path:
+    """`.harness/review-checklists.yaml` — review checklists (owner input)."""
+    return root / ".harness" / "review-checklists.yaml"
+
+
+def source_paths_path(root: Path) -> Path:
+    """`.harness/source-paths.yaml` — product source path patterns (owner input)."""
+    return root / ".harness" / "source-paths.yaml"
+
+
+def review_profiles_path(root: Path) -> Path:
+    """`.harness/review-profiles.local.yaml` — local review profiles (historical)."""
+    return root / ".harness" / "review-profiles.local.yaml"
+
+
+def gate_disabled_path(root: Path) -> Path:
+    """`.harness/gate-disabled` — the owner's disclosed gate kill switch (owner input)."""
+    return root / ".harness" / "gate-disabled"
 
 
 def sensors_yaml_path(root: Path) -> Path:
@@ -131,21 +221,29 @@ def review_recognition_path(root: Path) -> Path:
     return root / ".harness" / "review-recognition.yaml"
 
 
-def verification_results_dir(root: Path, change_id: str, ts: str) -> Path:
-    """`.harness/verification-results/<change_id>/<ts>` — per-run output archive.
-
-    The `VerificationRunner` sensor (Phase 8) writes captured check output and a
-    `summary.json` here. `ts` is an ISO-8601 UTC timestamp string (the run's
-    start time, produced by the runner) so concurrent / repeat runs for one
-    change never clobber each other.
-    """
-    return root / ".harness" / "verification-results" / change_id / ts
+def conventions_path(root: Path) -> Path:
+    """`.harness/conventions.md` — the project's conventions note (owner input)."""
+    return root / ".harness" / "conventions.md"
 
 
-def pending_reviews_dir(root: Path, change_id: str) -> Path:
-    """Per-change directory for transient review bundles (gitignored — input aid,
-    NOT the record of review; the record is the inlined verdict in the event)."""
-    return root / ".harness" / "pending-reviews" / change_id
+def knowledge_config_path(root: Path) -> Path:
+    """`.harness/knowledge.yaml` — where knowledge records live (owner input)."""
+    return root / ".harness" / "knowledge.yaml"
+
+
+def knowledge_recognition_path(root: Path) -> Path:
+    """`.harness/knowledge-recognition.yaml` — who may recognize knowledge (owner input)."""
+    return root / ".harness" / "knowledge-recognition.yaml"
+
+
+_LEGACY_TRUST_NAMES = ("policy-authority.yaml", "policy-initial-trust.json")
+
+
+def legacy_trust_files(root: Path) -> list[str]:
+    """The legacy signed-trust files (former owner input, now ignored) present in the
+    workspace, by their workspace-relative display names."""
+    return [f".harness/{name}" for name in _LEGACY_TRUST_NAMES
+            if (root / ".harness" / name).exists()]
 
 
 def canonical_relpath(root: Path, file: str | None) -> str | None:

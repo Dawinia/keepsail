@@ -15,6 +15,8 @@ from keepsail.core.policy_snapshot import PolicySnapshot as PolicySnapshot
 from keepsail.core.policy_snapshot import read_policy_snapshot as read_policy_snapshot
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.strict_yaml import parse_unique_yaml
+from keepsail.store import changes
+from keepsail.store.changes import ChangeLog
 
 
 def delivery_details(root: Path, state: Any) -> dict[str, Any] | None:
@@ -63,14 +65,23 @@ _ACTIVE_DELIVERY_STATES = frozenset({
 })
 
 
-def risk_boundary_details(root: Path, state: Any) -> dict[str, Any] | None:
-    """Show a committed risk-boundary change, its differences and the owner's record."""
+def risk_boundary_details(root: Path, state: Any, *,
+                          recorded_acceptance: dict[str, Any] | None | bool = False,
+                          log: ChangeLog | None = None,
+                          ) -> dict[str, Any] | None:
+    """Show a committed risk-boundary change, its differences and the owner's record.
+
+    `recorded_acceptance` is the Change's latest acceptance as kept in its
+    summary's report facts (None: none recorded) for listing commands that
+    must not read Change logs; the default (False) uses the Change's own log
+    (`log`, read when not given).
+    """
     from keepsail.core.approval import validate_approval
     from keepsail.core.review_verdict import read_change_events
     from keepsail.core.risk_boundary import (
         ACCEPTANCE_EVENT,
         RISK_BOUNDARY_COMMITMENT,
-        compare_risk_boundary,
+        delivery_risk_boundary,
     )
     from keepsail.core.scope_match import resolve_commit
 
@@ -82,25 +93,32 @@ def risk_boundary_details(root: Path, state: Any) -> dict[str, Any] | None:
         declared = any(item.get("id") == RISK_BOUNDARY_COMMITMENT
                        and isinstance(item.get("text"), str) and item["text"].strip()
                        for item in approval["subject"].get("commitments", []))
-        boundary = compare_risk_boundary(root, base=resolve_contract_base(root),
-                                         head=resolve_commit(root))
-        if boundary is None or not boundary.changed:
+        boundary = delivery_risk_boundary(root, base=resolve_contract_base(root),
+                                          head=resolve_commit(root))
+        if not boundary.changed:
             return ({"status": "declared-unchanged",
                      "reason": f"the plan declares {RISK_BOUNDARY_COMMITMENT} but the committed "
                                "HEAD changes neither the policy nor the required checks"}
                     if declared else None)
         expected = boundary.acceptance(change_id=state.change_id,
                                        plan_subject_id=approval["subject_id"])
-        accepted = [event for event in read_change_events(root / ".harness/events.jsonl",
-                                                          state.change_id)
-                    if event.type == ACCEPTANCE_EVENT]
         acceptance = None
-        if accepted:
-            latest = accepted[-1]
-            acceptance = {"event_id": latest.event_id,
-                          "actor": {"type": latest.actor.type,
-                                    "identifier": latest.actor.identifier},
-                          "ts": latest.timestamp, "matches": latest.payload == expected}
+        if recorded_acceptance is False:
+            if log is None or log.change_id != state.change_id:
+                log = changes.read(root, state.change_id)
+            accepted = [event for event in read_change_events(log, state.change_id)
+                        if event.type == ACCEPTANCE_EVENT]
+            if accepted:
+                latest = accepted[-1]
+                acceptance = {"event_id": latest.event_id,
+                              "actor": {"type": latest.actor.type,
+                                        "identifier": latest.actor.identifier},
+                              "ts": latest.timestamp, "matches": latest.payload == expected}
+        elif isinstance(recorded_acceptance, dict):
+            acceptance = {"event_id": recorded_acceptance["event_id"],
+                          "actor": dict(recorded_acceptance["actor"]),
+                          "ts": recorded_acceptance["ts"],
+                          "matches": recorded_acceptance["payload"] == expected}
         return {"status": "changed", "declared": declared, "labels": boundary.labels,
                 "obligation_changes": boundary.differences,
                 "predecessor_policy_digest": boundary.base.digest,
@@ -118,7 +136,7 @@ def approval_recognition(root: Path, state: Any) -> dict[str, Any] | None:
     if not isinstance(state.effective_approval, dict):
         return None
     try:
-        basis = validate_effective_plan_basis(root, root / ".harness/events.jsonl", state)
+        basis = validate_effective_plan_basis(root, state)
     except (ApprovalError, GitScopeError, OSError, ValueError, KeyError, TypeError) as exc:
         return {"recognized": False, "reason": str(exc)}
     return {"recognized": True, "policy_digest": basis["policy_digest"]}

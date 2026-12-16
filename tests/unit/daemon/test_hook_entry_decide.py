@@ -20,27 +20,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import yaml
 
 import keepsail.core.plan_paths as plan_paths
 from keepsail.daemon import hook_entry
-
-
-def _repo(tmp_path: Path, change_id: str, state: str) -> Path:
-    """Minimal workspace: .harness/ plus one change in the requested state."""
-    (tmp_path / ".harness").mkdir()
-    (tmp_path / ".harness" / "state.yaml").write_text(
-        yaml.safe_dump(
-            {"changes": {change_id: {
-                "change_id": change_id,
-                "current_state": state,
-                "last_event_at": "2026-07-29T00:00:00Z",
-                "plan_artifacts": [],
-            }}}
-        ),
-        encoding="utf-8",
-    )
-    return tmp_path
+from tests.change_logs import seed
 
 
 @pytest.mark.parametrize(
@@ -55,11 +38,11 @@ def test_plan_path_config_read_only_where_it_is_consulted(
     # leaking in from the ambient environment would resolve a different (or no)
     # change and silently invalidate the parametrisation. Same hazard #60 fixed.
     monkeypatch.delenv("KEEPSAIL_CHANGE_ID", raising=False)
-    root = _repo(tmp_path, "my-change", state)
+    seed(tmp_path, "my-change", state)
     calls: list = []
     monkeypatch.setattr(
         plan_paths, "load_plan_paths", lambda r: calls.append(r) or []
     )
-    monkeypatch.chdir(root)
+    monkeypatch.chdir(tmp_path)
     hook_entry._decide("Edit", "src/api.py")
     assert bool(calls) is expect_read

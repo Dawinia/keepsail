@@ -27,6 +27,8 @@ Refs: private/OPEN-ITEMS.md #6 S8-misleading.
 """
 from __future__ import annotations
 
+from typing import Any
+
 import click
 from click.exceptions import NoSuchOption, UsageError
 
@@ -72,6 +74,10 @@ def _redirect_hint(option_name: str, command_path: str) -> str:
     )
 
 
+_UNFOLDABLE_HINT = ("`keepsail state verify` shows which Change log this is about; an interrupted "
+                    "completion is resumed by `keepsail change recover-completion <change>`.")
+
+
 class GroupAwareCommand(click.Command):
     """A `click.Command` that detects mispositioned top-level flags.
 
@@ -80,6 +86,35 @@ class GroupAwareCommand(click.Command):
     propagate unchanged so Click's built-in "Did you mean" suggestions
     for typos still work.
     """
+
+    def invoke(self, ctx: click.Context) -> Any:
+        """Refusals any command that reads a Change can meet get one message each: the
+        workspace has not switched to per-Change logs, which unfinished Change
+        governs cannot be established, and a Change's log cannot be read or interpreted."""
+        import sys
+
+        try:
+            return super().invoke(ctx)
+        except Exception as exc:
+            # Not imported eagerly: the store pulls in the file lock (fcntl), which
+            # the lazy root/init path must not load. Each error can only have been
+            # raised if its module was imported.
+            kinds = [getattr(sys.modules[module], name) for module, name in (
+                ("keepsail.store._switch", "LogSwitchError"),
+                ("keepsail.store.governing", "NotEstablished"),
+                ("keepsail.store._writer", "LogUnreadable"),
+                ("keepsail.core.events", "EventSchemaError"),
+            ) if module in sys.modules]
+            if not isinstance(exc, tuple(kinds)):
+                raise
+
+            from keepsail.cli.errors import format_error
+            from keepsail.exit_codes import EXIT_VALIDATION
+
+            click.echo(format_error(subcommand=ctx.command_path.partition(" ")[2] or "keepsail",
+                                    message=getattr(exc, "message", str(exc)),
+                                    hint=getattr(exc, "hint", _UNFOLDABLE_HINT)), err=True)
+            sys.exit(EXIT_VALIDATION)
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         try:

@@ -3,6 +3,7 @@
 from keepsail.core.verification_config import (
     INTERPOLATION_ALLOWLIST,
     CheckSpec,
+    CiSource,
     Command,
     Defaults,
     Execution,
@@ -22,6 +23,7 @@ from keepsail.core.verification_config import (
 __all__ = [
     "INTERPOLATION_ALLOWLIST",
     "CheckSpec",
+    "CiSource",
     "Command",
     "Defaults",
     "Execution",

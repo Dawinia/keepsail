@@ -3,3 +3,9 @@ derived_docs:
     command: [python, -m, scripts.gen_cli_reference, --emit]
   - path: docs/state-machine.md
     command: [python, -m, scripts.gen_state_machine, --emit]
+# Prose docs whose `keepsail <command>` code must name a real command (doc check).
+command_docs:
+  - docs/getting-started.md
+  - docs/concepts.md
+  - docs/knowledge.md
+  - skills/discovering-architecture-norms/SKILL.md

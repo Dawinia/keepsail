@@ -31,6 +31,7 @@ from typing import Any
 
 import yaml
 
+from keepsail.core.paths import review_recognition_path
 from keepsail.core.scope_match import (
     GitScopeError,
     file_text_at_commit,
@@ -151,8 +152,15 @@ def make_plan_subject(
     commitments: Iterable[dict[str, Any]],
     prior_approval: str | None = None,
     ref: str | None = None,
+    scope: list[str] | None = None,
+    knowledge_inputs: Any,
 ) -> dict[str, Any]:
-    """Build an immutable plan subject from a finite adopted artifact set."""
+    """Build an immutable plan subject from a finite adopted artifact set.
+
+    scope is the estimate the plan_ready carrying this subject will leave in effect;
+    the knowledge basis is computed under it (it replaces the stored estimate) from
+    ``knowledge_inputs`` (the Change's knowledge inputs, `core.knowledge.read_inputs`).
+    """
     manifest = [
         _artifact_snapshot(root, path, role, ref)
         for path, role in sorted(artifacts, key=lambda pair: pair[0])
@@ -194,7 +202,7 @@ def make_plan_subject(
         "commitments": commitment_list,
     }
     from keepsail.core.knowledge import report
-    knowledge = report(root, change_id)
+    knowledge = report(root, change_id, scope=scope, inputs=knowledge_inputs)
     if knowledge["coverage"] != "not_recorded":
         subject["knowledge_basis"] = {
             "version": "knowledge-basis/v1", "digest": knowledge["basis_digest"]}
@@ -575,12 +583,12 @@ SIGNED_PLAN_MIGRATION = (
 )
 
 
-def _recognition_from_mapping(raw: object, *, historical: bool = False) -> Recognition:
+def _recognition_from_mapping(raw: object) -> Recognition:
     """Parse an enabled v1 policy.
 
     A policy listing ``signed-plan-decision`` is refused with migration guidance
     (never reinterpreted as an unsigned form), whether it is the trusted base or
-    a candidate.  ``historical`` keeps retained historical records readable.
+    a candidate.
     """
     if not isinstance(raw, dict) or raw.get("version") != RECOGNITION_VERSION:
         raise ApprovalError("unrecognized review recognition policy version")
@@ -610,7 +618,7 @@ def _recognition_from_mapping(raw: object, *, historical: bool = False) -> Recog
         raise ApprovalError("enabled review recognition needs a policy digest")
     if policy_digest != recognition_policy_digest(raw):
         raise ApprovalError("review recognition policy digest does not match its contents")
-    if SIGNED_PLAN_FORM in forms and not historical:
+    if SIGNED_PLAN_FORM in forms:
         raise ApprovalError(SIGNED_PLAN_MIGRATION)
     return Recognition(
         version=RECOGNITION_VERSION,
@@ -626,7 +634,7 @@ def _recognition_from_mapping(raw: object, *, historical: bool = False) -> Recog
 
 def load_recognition(root: Path, *, ref: str | None = None) -> Recognition:
     """Load the owner-recognized policy from the working tree or a Git ref."""
-    path = root / ".harness" / "review-recognition.yaml"
+    path = review_recognition_path(root)
     try:
         text = (
             path.read_text(encoding="utf-8")
@@ -664,7 +672,28 @@ def _git_metadata_present(root: Path) -> bool:
     return False
 
 
-def _contract_base_candidates(root: Path) -> tuple[tuple[str, str, str], ...]:
+def _contract_base_candidates(root: Path, *, fresh: bool = False
+                               ) -> tuple[tuple[str, str, str], ...]:
+    """The trusted refs and their object identities, resolved once per operation.
+
+    Within one CLI or hook operation (``git_fact_scope``) the first answer is
+    pinned and every later resolution in the same operation uses it, so one
+    command evaluates everything against one trusted base (plan C6.1).  A base
+    that moves during a command is seen by the next command
+    (docs/limitations.md).  ``fresh=True`` reads the refs again without
+    touching the pin: it is for the re-checks right before a write that refuse
+    a base that moved mid-operation.
+    """
+    from keepsail.core.git_facts import active_cache, root_key
+
+    cache = active_cache()
+    if cache is None or fresh:
+        return _read_contract_base_candidates(root)
+    return cache.pinned(("contract-base-candidates", root_key(root)),
+                        lambda: _read_contract_base_candidates(root))
+
+
+def _read_contract_base_candidates(root: Path) -> tuple[tuple[str, str, str], ...]:
     """Read current trusted refs and their object identities in one Git query."""
     try:
         if not _git_metadata_present(root):
@@ -697,10 +726,6 @@ def _contract_base_candidates(root: Path) -> tuple[tuple[str, str, str], ...]:
     return tuple((ref, records[ref][0], records[ref][1]) for ref in refs if ref in records)
 
 
-def _contract_base_refs(root: Path) -> tuple[str, ...]:
-    return tuple(ref for ref, _, _ in _contract_base_candidates(root))
-
-
 def recognition_contract_active(root: Path) -> bool:
     """Return whether the owner has enabled the new recognition contract.
 
@@ -712,9 +737,9 @@ def recognition_contract_active(root: Path) -> bool:
     # An enabled trusted base remains active even if the candidate replaces,
     # damages, or removes its own copy.  Evaluate it before the working tree so
     # a policy proposal cannot choose the authority for its own delivery.
-    for ref in _contract_base_refs(root):
+    for ref, oid, _kind in _contract_base_candidates(root):
         try:
-            commit = resolve_commit(root, ref)
+            commit = resolve_commit(root, oid)
             base_text = file_text_at_commit(
                 root, commit, ".harness/review-recognition.yaml"
             )
@@ -739,7 +764,7 @@ def recognition_contract_active(root: Path) -> bool:
     # Preserve the legacy structural check for workspaces without an active
     # trusted policy.  This signals that strict event checks are needed; it does
     # not make the candidate an authority for review evidence.
-    path = root / ".harness" / "review-recognition.yaml"
+    path = review_recognition_path(root)
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -921,22 +946,30 @@ def _git(root: Path, *args: str) -> str:
     return proc.stdout
 
 
-def resolve_contract_base(root: Path) -> str:
-    """Resolve the new contract's default base without old review policy."""
-    for ref, oid, kind in _contract_base_candidates(root):
+def resolve_contract_base(root: Path, *, fresh: bool = False) -> str:
+    """Resolve the new contract's default base without old review policy.
+
+    Pinned for the operation (see ``_contract_base_candidates``); ``fresh=True``
+    re-reads the refs for a re-check right before a write.
+    """
+    for _ref, oid, kind in _contract_base_candidates(root, fresh=fresh):
         if kind == "commit":
             return oid
         if kind == "tag":
             try:
-                return resolve_commit(root, ref)
+                return resolve_commit(root, oid)
             except GitScopeError:
                 continue
     raise ApprovalError("new-contract code subjects require a reachable trusted baseline")
 
 
 def load_trusted_recognition(root: Path, *, expected_base: str | None = None) -> Recognition:
-    """Use the same resolved target commit as the merge verifier, never a candidate."""
-    base = resolve_contract_base(root)
+    """Use the same resolved target commit as the merge verifier, never a candidate.
+
+    With ``expected_base`` this is the re-check before a write: the refs are read
+    again, so a base that moved since the command resolved it is refused.
+    """
+    base = resolve_contract_base(root, fresh=expected_base is not None)
     if expected_base is not None and expected_base != base:
         raise ApprovalError("trusted recognition baseline changed during review import")
     return load_recognition(root, ref=base)
@@ -948,7 +981,8 @@ def _tree_entries(root: Path, ref: str) -> dict[str, tuple[str, str]]:
     # The raw listing of a full commit id is an immutable fact reused within one
     # operation; parsing is redone on every call.
     raw = memoized(("ls-tree-r", root_key(root), ref),
-                   lambda: _git(root, "ls-tree", "-rz", ref), cacheable=is_object_id(ref))
+                   lambda: _git(root, "ls-tree", "-rz", ref), cacheable=is_object_id(ref),
+                   root=root)
     entries: dict[str, tuple[str, str]] = {}
     for line in raw.split("\0"):
         if "\t" not in line:
@@ -981,10 +1015,14 @@ def _name_status(raw: str) -> list[tuple[str, tuple[str, ...]]]:
 
 
 def is_attestation_path(path: str) -> bool:
-    """Match the flat and versioned evidence locations accepted by the reader."""
+    """Match the attestation evidence locations: v4 records and committed v1-v3 files.
+
+    Retired formats stay evidence (never product content) though the gate no
+    longer verifies them.
+    """
     parts = path.split("/")
     return (parts[:2] == [".harness", "attestations"]
-            and (len(parts) == 3 or (len(parts) == 4 and parts[2] in {"v2", "v3"}))
+            and (len(parts) == 3 or (len(parts) == 4 and parts[2] in {"v2", "v3", "v4"}))
             and ".." not in parts and posixpath.splitext(parts[-1])[1] == ".jsonl")
 
 
@@ -1003,7 +1041,7 @@ def git_change_manifest(root: Path, *, base: str, head: str,
         ("diff-name-status", root_key(root), base_sha, head_sha),
         lambda: _git(root, "diff", "--name-status", "-z", "--find-renames",
                      f"{base_sha}..{head_sha}"),
-        cacheable=True,  # both sides are resolved full object ids
+        cacheable=True, root=root,  # both sides are resolved full object ids
     )
     base_tree = _tree_entries(root, base_sha)
     head_tree = _tree_entries(root, head_sha)
@@ -1119,7 +1157,11 @@ def make_code_subject(
     legacy_paths: bool = False,
     knowledge_inputs: Any = None,
 ) -> dict[str, Any]:
-    """Build the code subject; ``knowledge_inputs`` reuses a held ledger snapshot."""
+    """Build the code subject.
+
+    Live preparation (``knowledge_basis`` omitted) computes the knowledge basis from
+    ``knowledge_inputs`` (the Change's knowledge inputs), which it then requires.
+    """
     requested_base = resolve_commit(root, base)
     resolved_head = resolve_commit(root, head)
     # The merge gate compares a PR with base...head (the merge-base tree to the
@@ -1149,6 +1191,8 @@ def make_code_subject(
     # had no knowledge basis. Git verification must not consult mutable state.
     if knowledge_basis is _AUTO_KNOWLEDGE_BASIS:
         from keepsail.core.knowledge import report
+        if knowledge_inputs is None:
+            raise ApprovalError("a live code subject needs the Change's knowledge inputs")
         knowledge = report(root, change_id, extra_paths=[str(row["path"]) for row in manifest],
                            inputs=knowledge_inputs)
         knowledge_basis = None

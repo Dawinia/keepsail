@@ -45,12 +45,12 @@ deployed protection must not be conflated.
 | C3: explicit/global constraint delivery | [Anchor scanner](../src/keepsail/core/anchor_scanner.py), [source scope](../src/keepsail/core/source_scope.py), [decision checks](../src/keepsail/core/decision_check.py). | Partial neighboring mechanisms, not complete delivery. Source anchors relate code to decisions; checks do not demonstrate an applicable Change constraint set was supplied to an executor. |
 | C3: recognized applicability judgments | [Recognition and evidence](../src/keepsail/core/approval.py) support plan/code kinds. | No complete knowledge-applicability recognition/import/relation/execution chain located. |
 | Knowledge authority independent of checkability | [Decision shape](../src/keepsail/core/decisions.py) has status and checkability tiers. [Technical architecture](implementation-architecture.md#7-decision-conformance--the-core-decisions-bind-code-subsystem) calls tier-3 context that never gates. | Missing independent guidance/constraint authority dimension; the quoted technical account conflicts with the product rule that lack of a mechanical check does not downgrade authority. Preserve product rule. |
-| C4: candidate, supersede, retire | [Decision CLI](../src/keepsail/cli/decision.py) supports lifecycle operations. | Partial: the decision subset exists, not a complete general product-knowledge model. |
+| C4: candidate, supersede, retire | [Knowledge CLI](../src/keepsail/cli/knowledge.py) supports lifecycle operations. | Partial: the decision subset exists, not a complete general product-knowledge model. |
 | C4: policy-recognized knowledge authority | Plan/code recognition; decision ratification stores identity/time/text hash. | Partial neighboring mechanisms. Command execution and an identity field do not establish completion of an authorized knowledge-recognition process. |
 | C4: challenge and historical grounds | Decision betray/reconcile, supersession and Git history. | Partial. No complete per-knowledge recognition/challenge/use-version history located; Git history alone does not bind a working version to a Change. |
 | C4: no knowledge-based authorization bypass | Plan approval is separate from knowledge files; active contract does not grant authority from skip. | Partial. No complete classification/judgment chain linking knowledge changes to changed acceptance obligations located. |
 | C5: control on declared surfaces | [Gate](../src/keepsail/gates/pre_tool_use.py), [runner](../src/keepsail/sensors/verification_runner.py), [attestation](../src/keepsail/engineering/attestation.py). | Partial and bounded: edit tools, CLI and CI have different coverage. Shell writes are outside live edit gating; configuration does not prove hook activation. See [Codex limits](adapters/codex.md). |
-| C5: explicit exceptional-state handling | [Snapshot loader](../src/keepsail/core/state_snapshot.py) maps several damaged-state cases to no state; gate permits no-active-change behavior. | Observed gap: damage is conflated with normal absence. This does not select blanket blocking as the replacement policy. Verification and empty/failed review have separate fail-closed behavior. |
+| C5: explicit exceptional-state handling | [Governing query](../src/keepsail/store/governing.py) reads the Changes' logs and keeps "no unfinished Change" apart from "cannot be established"; the [gate](../src/keepsail/gates/pre_tool_use.py) blocks on the latter ([tests](../tests/unit/store/test_governing.py)). A bypass that could not be recorded is told to the caller. | Covered for damaged, missing and stale caches, unreadable logs, single interruptions and concurrent keepsail processes (#179). Not covered: a hook that did not run or was terminated before answering, and the other cases in [limitations](limitations.md). Verification and empty/failed review have separate fail-closed behavior. |
 | C6: precise plan/code/check evidence | Plan snapshots, blob manifests, evidence IDs, original conclusions/provenance and attestation. | Covered on inspected object chains; no proof of substantive review quality or cryptographic producer identity. |
 | C6: supply/read/adoption/check distinction | Lifecycle/check/review/gate records; [observer](../src/keepsail/daemon/framework_observer.py) watches framework changes. | No complete knowledge-identity/version acquisition chain located. File-change observation is not retrieval observation; agent statements require a separate evidence category. |
 
@@ -95,8 +95,8 @@ implementation roadmap or permission to alter the normative architecture.
 
 The table above remains the dated bfcdb007 audit. The new
 [CLI contract](knowledge.md), [implementation plan](plans/2026-10-24-explicit-constraints-implementation.md)
-and [PostgreSQL lifecycle test](../tests/integration/lifecycle/test_knowledge_delivery.py)
-describe a later, bounded implementation. This section does not rewrite that
+and PostgreSQL lifecycle test (`tests/integration/lifecycle/test_knowledge_delivery.py`, removed on
+2026-12-01; see the dated section at the end) describe a later, bounded implementation. This section does not rewrite that
 historical verdict or assert full architectural acceptance.
 
 | Capability | New implementation and remaining limit |
@@ -186,3 +186,26 @@ visibility rules remain. The 2026-11-10 plan file itself is not rewritten.
 `d-policy-replay-offline-v3` supersedes `d-policy-replay-offline-v2` (no identity
 input). The acceptance record is not cryptographic identity; owner/agent
 distinction remains #158.
+
+## 2026-12-01 Git-resident knowledge records
+
+Change `2026-12-01-git-resident-knowledge` ([plan](plans/2026-12-01-git-resident-knowledge.md))
+replaces the per-checkout knowledge ledger. This section records the new implementation;
+earlier sections remain dated observations.
+
+| Capability | Current implementation and bounded evidence |
+|---|---|
+| C1 | Long-lived knowledge is records in Git ([records](../src/keepsail/core/decisions.py), [rules](../src/keepsail/core/knowledge_records.py)); every checkout, clone and CI job reads the same records at a commit. A Change's own lifecycle and trace stay in the log of its checkout; continuing one Change in another checkout is not supported. |
+| C3 | [Delivery](../src/keepsail/core/knowledge.py) supplies ratified records that are global or match a Change's paths, with text and recognition; the basis binds the applicable result, not raw paths. A fresh clone receives base constraints without seeding ([test](../tests/unit/core/test_knowledge.py)). |
+| C4 | Only issuers or processes named by the trusted recognition policy change a record's authority; changing or ending an effective constraint needs human authorization. Agents only propose candidates. Capture points and decay signals are later Changes. |
+| C5 | The [merge gate](../src/keepsail/core/attestation_replay.py) compares records at base and head (no deletion; recognized changes only) and replays only the Change's own knowledge events ([tests](../tests/integration/lifecycle/test_knowledge_gate.py)). A record changed in main makes an in-flight delivery stale; keeping an older version is an owner-authorized exemption. Challenges block dependent work until upheld, exempted or replaced. |
+| C6 | Deliveries retain the supplied record versions, text and recognition; the attestation carries the Change's own knowledge events and a `knowledge-trace/v1` reference. No checkpoint closure is retained or re-verified. |
+
+Delivery reaches plan authors (`plan_ready` needs a current delivery under the plan's
+scope), reviewers (`knowledge export` for the exact subject, required in the recognized
+review packet) and session start (readable applicable records). Reconcile of a tier-2
+record is a statement in the modifying Change's trace, checked by the merge gate from the
+base and head commits ([reconcile](../src/keepsail/core/reconcile.py),
+[tests](../tests/integration/lifecycle/test_knowledge_use.py)). Candidate capture and
+decay signals are the next Change.
+

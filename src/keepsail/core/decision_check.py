@@ -3,13 +3,13 @@
 
 Whole-repo invariant. Referential integrity only (design §4): blocks anchors
 that name no ratified decision; warns about ratified decisions with no anchor.
-``docs/decisions/**`` is ALWAYS excluded from anchor scanning so records never
+the records directory (``docs/knowledge/**`` by default) is ALWAYS excluded from
+anchor scanning so records never
 self-match.
 """
-# @decision:d-dangling-check
+# @knowledge:d-dangling-check
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,13 +17,19 @@ from keepsail.core.anchor_scanner import scan_sentinel_locations
 from keepsail.core.decisions import (
     RecordError,
     compute_body_hash,
-    decision_tier,
     load_decisions,
 )
 from keepsail.core.source_scope import load_source_scope
 
-ANCHOR_KEYWORD = "@decision:"
-ALWAYS_EXCLUDE = ["docs/decisions/**"]
+ANCHOR_KEYWORD = "@knowledge:"
+ALWAYS_EXCLUDE = ["docs/knowledge/**"]
+
+
+def always_exclude(workspace_root: Path) -> list[str]:
+    """The records directory is never scanned for anchors, so records never self-match."""
+    from keepsail.core.decisions import records_dir_name
+
+    return [records_dir_name(workspace_root).rstrip("/") + "/**"]
 
 
 @dataclass
@@ -40,28 +46,14 @@ class IntegrityViolation:
 
 
 @dataclass
-class SuspectDecision:
-    id: str
-    changed_files: list[str]
-
-
-def fingerprint_file(workspace_root: Path, rel: str) -> str:
-    """Hash anchored source independent of Git checkout line-ending conversion."""
-    content = (workspace_root / rel).read_bytes()
-    canonical = content.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    digest = hashlib.sha256(canonical).hexdigest()
-    return f"sha256:{digest}"
-
-
-@dataclass
 class CheckResult:
     dangling_up: list[DanglingUp]
     dangling_down: list[str]
     errors: list[RecordError]
     integrity_violations: list[IntegrityViolation] = field(default_factory=list)
     unhashed_ratified: list[str] = field(default_factory=list)
-    suspect_tier2: list[SuspectDecision] = field(default_factory=list)
-    unreconciled_tier2: list[str] = field(default_factory=list)
+    # Records still carrying the retired reconcile stamps (ignored; warn only).
+    legacy_stamped: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -72,15 +64,14 @@ def run_check(workspace_root: Path) -> CheckResult:
     decisions, errors = load_decisions(workspace_root)
     if errors:
         return CheckResult(dangling_up=[], dangling_down=[], errors=errors)
-    # This set is what makes a `proposed` record free to file: it drives dangling_down,
-    # effective_ratified, and the tier-2 suspect/unreconciled loops, so a record that is
-    # not ratified reaches none of them. That is what makes `proposed` the usable home
-    # for a trap you have hit but not yet turned into a rule. Admit `proposed` here and
-    # such a record — carrying a review block and no anchors — lands in
-    # unreconciled_tier2, which exits 2 under `--gate-reconcile`: the home becomes advice
-    # that breaks CI. (Filing stays free either way; anchoring never was — a sentinel
-    # naming a non-ratified id is dangling-up.)
-    # @decision:d-keepsail-pitfall-is-proposed-decision
+    # This set is what makes a `proposed` record free to file: it drives dangling_down
+    # and effective_ratified (and, outside this module, only ratified records carry a
+    # reconcile obligation), so a record that is not ratified reaches none of them. That
+    # is what makes `proposed` the usable home for a trap you have hit but not yet turned
+    # into a rule. Admit `proposed` here and such a record with no anchors is reported
+    # dangling-down: the home becomes noise in every run. (Filing stays free either way;
+    # anchoring never was — a sentinel naming a non-ratified id is dangling-up.)
+    # @knowledge:d-keepsail-pitfall-is-proposed-decision
     ratified = {d.id for d in decisions if d.status == "ratified"}
 
     integrity_violations: list[IntegrityViolation] = []
@@ -107,7 +98,7 @@ def run_check(workspace_root: Path) -> CheckResult:
         workspace_root,
         file_globs=include,
         keyword=ANCHOR_KEYWORD,
-        exclude_globs=exclude + ALWAYS_EXCLUDE,
+        exclude_globs=exclude + always_exclude(workspace_root),
     )
     anchored_ids = set(locations.keys())
 
@@ -120,29 +111,7 @@ def run_check(workspace_root: Path) -> CheckResult:
 
     dangling_down = sorted(ratified - anchored_ids)
 
-    # Standing tier-2 suspect invariant: a ratified reviewable decision whose
-    # anchored source files drifted from the recorded baseline is "suspect"
-    # (routing, not a gate — does NOT touch .ok).
-    suspect_tier2: list[SuspectDecision] = []
-    unreconciled_tier2: list[str] = []
-    by_id = {d.id: d for d in decisions}
-    for did in sorted(effective_ratified):
-        d = by_id[did]
-        if decision_tier(d) != 2:
-            continue
-        anchored = sorted({f for f, _ln in locations.get(did, [])})
-        if not anchored:
-            continue  # dangling-down already warned; nothing to reconcile
-        baseline = d.reconciled_anchors or {}
-        if not baseline:
-            unreconciled_tier2.append(did)
-            continue
-        changed = [
-            f for f in anchored
-            if fingerprint_file(workspace_root, f) != baseline.get(f)
-        ]
-        if changed:
-            suspect_tier2.append(SuspectDecision(id=did, changed_files=changed))
+    legacy_stamped = sorted(d.id for d in decisions if d.legacy_fields)
 
     return CheckResult(
         dangling_up=dangling_up,
@@ -150,6 +119,5 @@ def run_check(workspace_root: Path) -> CheckResult:
         errors=errors,
         integrity_violations=integrity_violations,
         unhashed_ratified=unhashed_ratified,
-        suspect_tier2=suspect_tier2,
-        unreconciled_tier2=unreconciled_tier2,
+        legacy_stamped=legacy_stamped,
     )

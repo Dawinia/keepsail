@@ -14,10 +14,8 @@ from typing import Any
 import pytest
 
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path
 from keepsail.core.scope_match import covered_by_scope as _covered_by_scope
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.engineering.verification_config import (
     CheckSpec,
     Defaults,
@@ -45,6 +43,8 @@ from keepsail.sensors.verification_runner import (
     verify_data_block,
     write_summary_json,
 )
+from keepsail.store import changes
+from keepsail.store.verification_results import RunArchive
 
 # subprocess.run(env=...) REPLACES the environment, so any command resolved via
 # PATH (sleep, ls, python …) needs PATH present. See run_check docstring.
@@ -67,7 +67,8 @@ def test_progress_follows_real_parallel_execution(tmp_path: Path) -> None:
         return run_check(
             _spec(check_id="second", command=[sys.executable, "-c", "import time; time.sleep(5)"],
                   timeout_seconds=1, capture="none"),
-            workdir=tmp_path, env=dict(os.environ), archive_dir=tmp_path / "archive", variables={},
+            workdir=tmp_path, env=dict(os.environ),
+            archive_dir=RunArchive(tmp_path / "archive"), variables={},
         )
 
     def progress(task: CheckTask, result: CheckResult | None) -> None:
@@ -117,7 +118,7 @@ def test_pass_zero_exit(tmp_path: Path) -> None:
         _spec(command="true", capture="none"),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=tmp_path / "arch",
+        archive_dir=RunArchive(tmp_path / "arch"),
         variables={},
     )
     assert res.status == "pass"
@@ -130,7 +131,7 @@ def test_fail_nonzero_exit(tmp_path: Path) -> None:
         _spec(command="false", capture="none", must_pass=False),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=tmp_path / "arch",
+        archive_dir=RunArchive(tmp_path / "arch"),
         variables={},
     )
     assert res.status == "fail"
@@ -143,7 +144,7 @@ def test_timeout(tmp_path: Path) -> None:
         _spec(command="sleep 5", timeout_seconds=1, capture="both"),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=tmp_path / "arch",
+        archive_dir=RunArchive(tmp_path / "arch"),
         variables={},
     )
     assert res.status == "timeout"
@@ -183,7 +184,7 @@ def test_timeout_kills_process_group(tmp_path: Path) -> None:
         _spec(command=cmd, timeout_seconds=1),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=tmp_path / "arch",
+        archive_dir=RunArchive(tmp_path / "arch"),
         variables={},
     )
     assert time.monotonic() - t0 < 10  # bounded return, external clock
@@ -204,7 +205,7 @@ def test_spawn_failure_maps_to_spawn_error_not_crash(tmp_path: Path) -> None:
         _spec(command="true", capture="both"),
         workdir=tmp_path / "missing",
         env=_ENV,
-        archive_dir=archive,
+        archive_dir=RunArchive(archive),
         variables={},
     )
     assert res.status == "spawn_error"
@@ -221,7 +222,7 @@ def test_invalid_utf8_output_is_replaced_not_raised(tmp_path: Path) -> None:
         _spec(command=r"printf '\377'", capture="stdout"),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=archive,
+        archive_dir=RunArchive(archive),
         variables={},
     )
     assert res.status == "pass"
@@ -234,7 +235,7 @@ def test_capture_stdout_only(tmp_path: Path) -> None:
         _spec(command="echo hello", capture="stdout"),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=archive,
+        archive_dir=RunArchive(archive),
         variables={},
     )
     assert res.status == "pass"
@@ -249,7 +250,7 @@ def test_capture_stderr_only(tmp_path: Path) -> None:
         _spec(command="echo oops 1>&2", capture="stderr"),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=archive,
+        archive_dir=RunArchive(archive),
         variables={},
     )
     assert (archive / "c.stderr").read_text() == "oops\n"
@@ -263,7 +264,7 @@ def test_capture_both(tmp_path: Path) -> None:
         _spec(command="echo out; echo err 1>&2", capture="both"),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=archive,
+        archive_dir=RunArchive(archive),
         variables={},
     )
     assert (archive / "c.stdout").read_text() == "out\n"
@@ -277,7 +278,7 @@ def test_capture_none(tmp_path: Path) -> None:
         _spec(command="echo hello", capture="none"),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=archive,
+        archive_dir=RunArchive(archive),
         variables={},
     )
     assert res.status == "pass"
@@ -292,7 +293,7 @@ def test_interpolation_applied(tmp_path: Path) -> None:
         _spec(command="echo ${SLUG}", capture="stdout"),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=archive,
+        archive_dir=RunArchive(archive),
         variables={"SLUG": "x"},
     )
     assert (archive / "c.stdout").read_text() == "x\n"
@@ -305,7 +306,7 @@ def test_duration_ms_is_nonneg_int(tmp_path: Path) -> None:
         _spec(command="true", capture="none"),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=tmp_path / "arch",
+        archive_dir=RunArchive(tmp_path / "arch"),
         variables={},
     )
     assert isinstance(res.duration_ms, int)
@@ -317,7 +318,7 @@ def test_command_field_holds_interpolated(tmp_path: Path) -> None:
         _spec(command="echo ${CHANGE_ID}", capture="none"),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=tmp_path / "arch",
+        archive_dir=RunArchive(tmp_path / "arch"),
         variables={"CHANGE_ID": "abc-123"},
     )
     assert res.command == "echo abc-123"
@@ -332,7 +333,7 @@ def test_workdir_is_used(tmp_path: Path) -> None:
         _spec(command="ls", capture="stdout"),
         workdir=sub,
         env=_ENV,
-        archive_dir=archive,
+        archive_dir=RunArchive(archive),
         variables={},
     )
     assert "marker.txt" in (archive / "c.stdout").read_text()
@@ -346,7 +347,7 @@ def test_archive_dir_created_when_missing(tmp_path: Path) -> None:
         _spec(command="echo hi", capture="stdout"),
         workdir=tmp_path,
         env=_ENV,
-        archive_dir=archive,
+        archive_dir=RunArchive(archive),
         variables={},
     )
     assert (archive / "c.stdout").exists()
@@ -371,7 +372,7 @@ def test_run_check_env_replaces_not_layers(tmp_path: Path) -> None:
             _spec(command=f'printf "%s" "${sentinel}"', capture="stdout"),
             workdir=tmp_path,
             env={"PATH": os.environ["PATH"]},  # sentinel deliberately omitted
-            archive_dir=archive,
+            archive_dir=RunArchive(archive),
             variables={},
         )
     finally:
@@ -472,7 +473,7 @@ def test_collect_checks_baseline_layer_yields_two_baselines(tmp_path: Path) -> N
     tasks = collect_checks(
         cfg,
         context=_ctx(tmp_path),
-        archive=tmp_path / "a",
+        archive=RunArchive(tmp_path / "a"),
         variables={"CHANGE_ID": "ch", "SLUG": "ch"},
         layer="baseline",
     )
@@ -480,7 +481,7 @@ def test_collect_checks_baseline_layer_yields_two_baselines(tmp_path: Path) -> N
         "lifecycle-ordering",
         "scope-vs-plan-final",
     ]
-    # No events.jsonl → clean stream / no scope → all pass.
+    # No Change log → clean stream / no scope → all pass.
     by_id = {t.id: t for t in tasks}
     assert by_id["lifecycle-ordering"].must_pass is True
     assert by_id["scope-vs-plan-final"].must_pass is False
@@ -493,7 +494,9 @@ def test_collect_checks_includes_adapter_and_user_in_order(tmp_path: Path) -> No
         adapter_provided=[_spec(check_id="adapter-c", command="true")],
         checks=[_spec(check_id="user-c", command="true")],
     )
-    tasks = collect_checks(cfg, context=_ctx(tmp_path), archive=tmp_path / "a", variables={})
+    tasks = collect_checks(
+        cfg, context=_ctx(tmp_path), archive=RunArchive(tmp_path / "a"), variables={}
+    )
     # adapter → user (baseline disabled).
     assert [t.id for t in tasks] == ["adapter-c", "user-c"]
 
@@ -504,11 +507,12 @@ def test_collect_checks_layer_filter_restricts_to_one_layer(tmp_path: Path) -> N
         checks=[_spec(check_id="user-c", command="true")],
     )
     only_user = collect_checks(
-        cfg, context=_ctx(tmp_path), archive=tmp_path / "a", variables={}, layer="user"
+        cfg, context=_ctx(tmp_path), archive=RunArchive(tmp_path / "a"), variables={}, layer="user"
     )
     assert [t.id for t in only_user] == ["user-c"]
     only_adapter = collect_checks(
-        cfg, context=_ctx(tmp_path), archive=tmp_path / "a", variables={}, layer="adapter"
+        cfg, context=_ctx(tmp_path), archive=RunArchive(tmp_path / "a"), variables={},
+        layer="adapter",
     )
     assert [t.id for t in only_adapter] == ["adapter-c"]
 
@@ -520,7 +524,9 @@ def test_collect_checks_enabled_flag_gates_layer(tmp_path: Path) -> None:
         adapter_provided=[_spec(check_id="adapter-c", command="true")],
         checks=[_spec(check_id="user-c", command="true")],
     )
-    tasks = collect_checks(cfg, context=_ctx(tmp_path), archive=tmp_path / "a", variables={})
+    tasks = collect_checks(
+        cfg, context=_ctx(tmp_path), archive=RunArchive(tmp_path / "a"), variables={}
+    )
     # framework_adapter disabled → adapter check dropped; user check kept.
     assert [t.id for t in tasks] == ["user-c"]
 
@@ -532,7 +538,8 @@ def test_collect_checks_disabled_layer_named_explicitly_still_empty(tmp_path: Pa
         adapter_provided=[_spec(check_id="adapter-c", command="true")],
     )
     tasks = collect_checks(
-        cfg, context=_ctx(tmp_path), archive=tmp_path / "a", variables={}, layer="adapter"
+        cfg, context=_ctx(tmp_path), archive=RunArchive(tmp_path / "a"), variables={},
+        layer="adapter",
     )
     assert tasks == []
 
@@ -548,7 +555,7 @@ def test_collect_checks_only_ids_filters_across_layers(tmp_path: Path) -> None:
     tasks = collect_checks(
         cfg,
         context=_ctx(tmp_path),
-        archive=tmp_path / "a",
+        archive=RunArchive(tmp_path / "a"),
         variables={},
         only_ids=["a1", "u2"],
     )
@@ -609,7 +616,7 @@ def test_collect_checks_late_binding_closures_are_per_spec(tmp_path: Path) -> No
     )
     # The merged env (incl. PATH from os.environ) is built inside each task.
     tasks = collect_checks(
-        cfg, context=_ctx(tmp_path), archive=archive, variables={}
+        cfg, context=_ctx(tmp_path), archive=RunArchive(archive), variables={}
     )
     results = {t.id: t.run() for t in tasks}
     assert (archive / "first.stdout").read_text() == "first\n"
@@ -635,7 +642,7 @@ def test_collect_checks_merges_env_with_os_environ(tmp_path: Path) -> None:
         ],
         defaults=Defaults(env={"FOO": "fromdefault"}),
     )
-    tasks = collect_checks(cfg, context=_ctx(tmp_path), archive=archive, variables={})
+    tasks = collect_checks(cfg, context=_ctx(tmp_path), archive=RunArchive(archive), variables={})
     tasks[0].run()
     assert (archive / "envc.stdout").read_text() == "fromdefault-fromcheck\n"
 
@@ -660,7 +667,7 @@ def test_collect_checks_scrubs_ambient_harness_env_but_keeps_declared(
         ],
         defaults=Defaults(env={"KEEPSAIL_KEEP": "declared"}),
     )
-    tasks = collect_checks(cfg, context=_ctx(tmp_path), archive=archive, variables={})
+    tasks = collect_checks(cfg, context=_ctx(tmp_path), archive=RunArchive(archive), variables={})
     tasks[0].run()
     assert (archive / "envc.stdout").read_text() == "[][declared]\n"
 
@@ -765,7 +772,7 @@ def test_verify_data_block_exact_keys(tmp_path: Path) -> None:
         CheckResult("a", "pass", 0, 5, True, "echo a", str(archive / "a.stdout")),
         CheckResult("b", "fail", 1, 7, False, "echo b", None),
     ]
-    block = verify_data_block("ch", results, archive, tmp_path)
+    block = verify_data_block("ch", results, RunArchive(archive), tmp_path)
     assert set(block.keys()) == {
         "change_id",
         "all_pass_must",
@@ -794,7 +801,7 @@ def test_verify_data_block_exact_keys(tmp_path: Path) -> None:
 def test_verify_data_block_all_pass_must_false_when_must_pass_fails(tmp_path: Path) -> None:
     archive = tmp_path / "arch"
     results = [CheckResult("a", "fail", 1, 5, True, "echo a", None)]
-    block = verify_data_block("ch", results, archive, tmp_path)
+    block = verify_data_block("ch", results, RunArchive(archive), tmp_path)
     assert block["all_pass_must"] is False
 
 
@@ -806,7 +813,7 @@ def test_make_verification_event_passed_payload(tmp_path: Path) -> None:
         _result("a", "pass"),
         _result("b", "pass", must_pass=False),
     ]
-    ev = make_verification_event("verification_passed", "ch", results, tmp_path)
+    ev = make_verification_event("verification_passed", "ch", results, RunArchive(tmp_path))
     assert ev.type == "verification_passed"
     assert ev.change_id == "ch"
     assert ev.framework == "plain"
@@ -823,7 +830,7 @@ def test_make_verification_event_failed_payload(tmp_path: Path) -> None:
         # advisory failure must NOT appear in failed_checks
         CheckResult("adv", "fail", 1, 3, False, "echo adv", None),
     ]
-    ev = make_verification_event("verification_failed", "ch", results, tmp_path)
+    ev = make_verification_event("verification_failed", "ch", results, RunArchive(tmp_path))
     assert ev.type == "verification_failed"
     assert set(ev.payload.keys()) == {"failed_checks", "suggested_fix"}
     assert ev.payload["failed_checks"] == [
@@ -832,9 +839,25 @@ def test_make_verification_event_failed_payload(tmp_path: Path) -> None:
             "command": "echo bad",
             "exit_code": 2,
             "output_path": "/tmp/bad.stdout",
+            "status": "fail",
         }
     ]
     assert isinstance(ev.payload["suggested_fix"], str)
+
+
+def test_make_verification_event_keeps_the_runner_status_of_each_failure(
+    tmp_path: Path,
+) -> None:
+    """A timeout and a launch failure stay distinguishable from a failing check."""
+    results = [
+        CheckResult("slow", "timeout", -1, 2_700_000, True, "pytest", None),
+        CheckResult("gone", "spawn_error", -1, 5, True, "nope", "/tmp/gone"),
+        CheckResult("bad", "fail", 1, 3, True, "echo bad", None),
+    ]
+    ev = make_verification_event("verification_failed", "ch", results, RunArchive(tmp_path))
+    assert [(row["id"], row["status"]) for row in ev.payload["failed_checks"]] == [
+        ("slow", "timeout"), ("gone", "spawn_error"), ("bad", "fail"),
+    ]
 
 
 # --- write_summary_json -----------------------------------------------------
@@ -843,7 +866,7 @@ def test_make_verification_event_failed_payload(tmp_path: Path) -> None:
 def test_write_summary_json_writes_only_summary(tmp_path: Path) -> None:
     archive = tmp_path / "results"
     results = [_result("a", "pass")]
-    write_summary_json(archive, results, "passed")
+    write_summary_json(RunArchive(archive), results, "passed")
     summary = archive / "summary.json"
     assert summary.exists()
     assert not (archive / "verdict.json").exists()
@@ -926,12 +949,12 @@ def test_runner_archive_timestamp_is_portable(
 ) -> None:
     root = _write_workspace(tmp_path, failing_must_pass="false")
     monkeypatch.setattr(
-        "keepsail.sensors.verification_runner.utc_now_iso",
+        "keepsail.store.verification_results.utc_now_iso",
         lambda: "2026-08-20T18:12:20.247060Z",
     )
 
     res = VerificationRunner().check(
-        Activity(type="cli_done", change_id="windows-done", payload={}),
+        Activity(type="cli_verify", change_id="windows-done", payload={}),
         WorkspaceContext(workspace_root=root),
     )
 
@@ -957,7 +980,7 @@ def test_runner_check_end_to_end_passed(tmp_path: Path) -> None:
 def test_runner_check_parallel_mode(tmp_path: Path) -> None:
     root = _write_workspace(tmp_path, mode="parallel", failing_must_pass="false")
     runner = VerificationRunner()
-    trigger = Activity(type="cli_done", change_id="ch", payload={})
+    trigger = Activity(type="cli_verify", change_id="ch", payload={})
     res = runner.check(trigger, WorkspaceContext(workspace_root=root))
     assert res.status == "pass"
     assert res.details is not None
@@ -988,21 +1011,7 @@ def test_runner_check_only_ids_via_payload(tmp_path: Path) -> None:
     assert res.status == "pass"
 
 
-@pytest.mark.parametrize(("selected", "fault"), [
-    (["ghost"], None), (["first", "ghost"], None), (["first"], None),
-    (["first", "second"], None), (["first"], "digest"),
-    (["first", "second"], "contract"), (["first"], "error"),
-])
-def test_approved_filtered_verification_uses_trusted_checks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected: list[str], fault: str | None,
-) -> None:
-    from types import SimpleNamespace
-
-    from keepsail.sensors import verification_runner as module
-
-    root = tmp_path
-    (root / ".harness").mkdir()
-    trusted = """\
+_TRUSTED_TWO = """\
 layers:
   baseline: { enabled: false }
   framework_adapter: { enabled: false }
@@ -1012,51 +1021,174 @@ checks:
     command: [python, -c, pass]
   - id: second
     command: [python, -c, pass]
+  - id: from-ci
+    source: {ci: {workflow: .github/workflows/test.yml, jobs: [pytest]}}
 """
-    (root / ".harness/verification.yaml").write_text(
+
+
+def _approved_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, events: list | None = None,
+    trusted: str = _TRUSTED_TWO, heads: list[str] | None = None, tree: str = "sha256:tree",
+    dirty: bool = False,
+) -> list[str]:
+    """Patch the new-contract runner's Git and log reads; return the executed check ids."""
+    from types import SimpleNamespace
+
+    from keepsail.sensors import verification_runner as module
+
+    (tmp_path / ".harness").mkdir(exist_ok=True)
+    (tmp_path / ".harness/verification.yaml").write_text(
         trusted.replace("first", "ghost"), encoding="utf-8")
     state = SimpleNamespace(effective_approval={"approval_id": "approval:one"},
-                            scope={"files": []})
+                            scope={"files": []}, framework="plain")
     monkeypatch.setattr(module, "derive_state", lambda path: {"ch": state})
-    monkeypatch.setattr(module, "resolve_contract_base", lambda path: "a" * 40)
+    monkeypatch.setattr(module, "resolve_contract_base", lambda path, **_: "a" * 40)
     monkeypatch.setattr(module, "regular_blob_text", lambda root, base, path: (
         trusted if path.endswith("verification.yaml")
         else "version: review-recognition/v1\nenabled: true\n"))
-    snapshot = {"subject_id": "code:one", "code_subject": {"subject_id": "code:one"},
-                "config_digest": "same", "working_tree_digest": "same"}
-    monkeypatch.setattr(module, "_verification_identity_snapshot", lambda *args, **kw: snapshot)
-    monkeypatch.setattr(module, "run_checks", lambda tasks, **kw: [
-        CheckResult(task.id, "pass", 0, 1, task.must_pass, task.id, None) for task in tasks
-    ])
-    original_evidence = module.check_evidence
+    sequence = list(heads or ["c" * 40, "c" * 40])
+    monkeypatch.setattr(module, "resolve_commit",
+                        lambda root: sequence.pop(0) if len(sequence) > 1 else sequence[0])
+    monkeypatch.setattr(module, "product_tree", lambda root, commit: tree)
 
-    def evidence(*args, **kw):
-        if fault == "error":
+    def clean(root: Path) -> None:
+        if dirty:
             from keepsail.core.approval import ApprovalError
 
-            raise ApprovalError("broken evidence generation")
-        result = original_evidence(*args, **kw)
-        if fault == "digest":
-            result["results"][0]["definition_digest"] = "f" * 64
-        if fault == "contract":
-            result["trusted_base"] = "b" * 40
-        return result
+            raise ApprovalError("the worktree has uncommitted product changes (x.py)")
 
-    monkeypatch.setattr(module, "check_evidence", evidence)
+    monkeypatch.setattr(module, "require_clean_worktree", clean)
+    monkeypatch.setattr(module, "read_change_events", lambda path, change: events or [])
+    executed: list[str] = []
+
+    def run(tasks: list, **kw: object) -> list:
+        executed.extend(task.id for task in tasks)
+        return [CheckResult(task.id, "pass", 0, 1, task.must_pass, task.id, None)
+                for task in tasks]
+
+    monkeypatch.setattr(module, "run_checks", run)
+    return executed
+
+
+def _conclusions_event(records: list[dict], *, tree: str = "sha256:tree",
+                       event_id: str = "01PRIOR") -> Event:
+    return Event(event_id=event_id, type="verification_passed", change_id="ch",
+                 timestamp="2026-12-07T00:00:00Z", actor=Actor("agent", "test"),
+                 framework="plain", payload={"check_conclusions": {
+                     "version": "check-conclusions/v1", "checked_commit": "c" * 40,
+                     "product_tree": tree, "records": records}})
+
+
+def _trusted_digest(check_id: str, trusted: str = _TRUSTED_TWO) -> str:
+    from keepsail.core.verification_config import (
+        parse_verification_config,
+        required_check_contract,
+    )
+
+    contract = required_check_contract(parse_verification_config(trusted))
+    return next(row["definition_digest"] for row in contract["checks"] if row["id"] == check_id)
+
+
+def _local(check_id: str, digest: str, status: str = "pass") -> dict:
+    from keepsail.core.check_conclusions import local_record
+
+    return local_record(source="user", check_id=check_id, definition_digest=digest,
+                        checked_commit="c" * 40, result={
+        "id": check_id, "status": status, "exit_code": 0 if status == "pass" else 1,
+        "duration_ms": 1, "must_pass": True, "output_digest": None})
+
+
+@pytest.mark.parametrize("selected", [["ghost"], ["first", "ghost"]])
+def test_approved_verification_rejects_untrusted_check_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected: list[str],
+) -> None:
+    executed = _approved_runner(tmp_path, monkeypatch)
     result = VerificationRunner().check(
         Activity(type="cli_verify", change_id="ch", payload={"checks": selected}),
-        WorkspaceContext(workspace_root=root),
-    )
-    if "ghost" in selected or fault:
-        assert result.status == "fail"
-        assert not any(event.type == "verification_passed" for event in result.emit_events)
-    elif selected == ["first"]:
-        assert result.status == "pass"
-        assert not any(event.type == "verification_passed" for event in result.emit_events)
-        assert "partial" in result.summary
-    else:
-        assert result.status == "pass"
-        assert result.emit_events[0].type == "verification_passed"
+        WorkspaceContext(workspace_root=tmp_path))
+    assert result.status == "fail" and "no such trusted check" in result.summary
+    assert not result.emit_events and executed == []
+
+
+def test_approved_partial_verification_records_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _approved_runner(tmp_path, monkeypatch)
+    result = VerificationRunner().check(
+        Activity(type="cli_verify", change_id="ch", payload={"checks": ["first"]}),
+        WorkspaceContext(workspace_root=tmp_path))
+    assert result.status == "pass" and "partial" in result.summary
+    assert not result.emit_events
+
+
+def test_approved_verification_records_local_conclusions_and_skips_ci_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executed = _approved_runner(tmp_path, monkeypatch)
+    result = VerificationRunner().check(Activity(type="cli_verify", change_id="ch", payload={}),
+                                        WorkspaceContext(workspace_root=tmp_path))
+    assert result.status == "pass", result.summary
+    assert executed == ["first", "second"]  # the CI-sourced check never runs locally
+    event = result.emit_events[0]
+    assert event.type == "verification_passed" and "verification" not in event.payload
+    conclusions = event.payload["check_conclusions"]
+    assert conclusions["checked_commit"] == "c" * 40
+    assert conclusions["product_tree"] == "sha256:tree"
+    assert conclusions["trusted_base"] == "a" * 40
+    records = {row["id"]: row for row in conclusions["records"]}
+    assert set(records) == {"first", "second"}
+    assert records["first"]["definition_digest"] == _trusted_digest("first")
+    assert records["first"]["evidence"]["result"]["exit_code"] == 0
+    assert records["first"]["reused_from"] is None
+
+
+def test_verification_reuses_a_settled_result_for_the_same_tree_and_definition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prior = _conclusions_event([_local("first", _trusted_digest("first"))])
+    executed = _approved_runner(tmp_path, monkeypatch, events=[prior])
+    result = VerificationRunner().check(Activity(type="cli_verify", change_id="ch", payload={}),
+                                        WorkspaceContext(workspace_root=tmp_path))
+    assert executed == ["second"]
+    records = {row["id"]: row for row in result.emit_events[0].payload["check_conclusions"][
+        "records"]}
+    assert records["first"]["reused_from"] == "01PRIOR"
+    assert "1 reused" in result.summary
+
+
+@pytest.mark.parametrize("change", ["definition", "tree", "failed", "rerun"])
+def test_verification_reruns_when_tree_definition_or_outcome_differs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    digest = "f" * 64 if change == "definition" else _trusted_digest("first")
+    prior = _conclusions_event(
+        [_local("first", digest, status="fail" if change == "failed" else "pass")],
+        tree="sha256:other" if change == "tree" else "sha256:tree")
+    executed = _approved_runner(tmp_path, monkeypatch, events=[prior])
+    VerificationRunner().check(
+        Activity(type="cli_verify", change_id="ch", payload={"rerun": change == "rerun"}),
+        WorkspaceContext(workspace_root=tmp_path))
+    assert executed == ["first", "second"]
+
+
+def test_verification_refuses_a_dirty_worktree_before_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executed = _approved_runner(tmp_path, monkeypatch, dirty=True)
+    result = VerificationRunner().check(Activity(type="cli_verify", change_id="ch", payload={}),
+                                        WorkspaceContext(workspace_root=tmp_path))
+    assert result.status == "fail" and "uncommitted" in result.summary
+    assert executed == [] and not result.emit_events
+
+
+def test_verification_records_nothing_when_head_moves_during_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _approved_runner(tmp_path, monkeypatch, heads=["c" * 40, "d" * 40])
+    result = VerificationRunner().check(Activity(type="cli_verify", change_id="ch", payload={}),
+                                        WorkspaceContext(workspace_root=tmp_path))
+    assert result.status == "fail" and "no conclusion recorded" in result.summary
+    assert not result.emit_events
 
 
 def test_runner_falls_back_to_context_change_id(tmp_path: Path) -> None:
@@ -1131,10 +1263,10 @@ def _evt(change_id: str, evt_type: str, payload: dict[str, Any] | None = None) -
 
 
 def _seed_events(root: Path, change_id: str, items: list[tuple[str, dict[str, Any]]]) -> None:
-    """Append events (bypassing emit-time validation) to root/.harness/events.jsonl."""
-    w = EventWriter(events_path(root))
+    """Append events (bypassing emit-time validation) to the Change's own log."""
     for evt_type, payload in items:
-        w.emit(
+        changes.emit(
+            root,
             _evt(change_id, evt_type, payload),
             skip_validation=True,
             historical_replay=True,
@@ -1169,7 +1301,10 @@ def _harness_root(tmp_path: Path) -> Path:
 def test_baseline_lifecycle_clean_passes(tmp_path: Path) -> None:
     root = _harness_root(tmp_path)
     _seed_events(root, "ch", _plan_items(tier="Normal"))
-    res = _baseline_lifecycle_ordering("ch", context=_ctx(root), archive=tmp_path / "arch")
+    res = _baseline_lifecycle_ordering(
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
+    )
     assert res.status == "pass"
     assert res.must_pass is True
     assert res.command == "builtin:lifecycle-ordering"
@@ -1180,7 +1315,10 @@ def test_baseline_lifecycle_corrupt_fails_with_report(tmp_path: Path) -> None:
     root = _harness_root(tmp_path)
     # plan_ready as a first event (no intent_declared) is an ordering violation.
     _seed_events(root, "ch", [("plan_ready", {})])
-    res = _baseline_lifecycle_ordering("ch", context=_ctx(root), archive=tmp_path / "arch")
+    res = _baseline_lifecycle_ordering(
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
+    )
     assert res.status == "fail"
     assert res.must_pass is True
     assert res.output_path is not None
@@ -1216,7 +1354,10 @@ def test_baseline_scope_no_drift_passes(tmp_path: Path) -> None:
     (root / "src" / "f.py").write_text("x\n")
     _git(root, "add", "src/f.py")
     _git(root, "commit", "-m", "in-scope change")
-    res = _baseline_scope_vs_plan("ch", context=_ctx(root), archive=tmp_path / "arch")
+    res = _baseline_scope_vs_plan(
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
+    )
     assert res.status == "pass"
     assert res.must_pass is False
 
@@ -1229,7 +1370,10 @@ def test_baseline_scope_out_of_scope_fails(tmp_path: Path) -> None:
     (root / "rogue.py").write_text("y\n")  # outside declared scope
     _git(root, "add", "rogue.py")
     _git(root, "commit", "-m", "out-of-scope change")
-    res = _baseline_scope_vs_plan("ch", context=_ctx(root), archive=tmp_path / "arch")
+    res = _baseline_scope_vs_plan(
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
+    )
     assert res.status == "fail"
     assert res.must_pass is False  # advisory: never fails verdict
     assert res.output_path is not None
@@ -1244,7 +1388,10 @@ def test_baseline_scope_empty_declared_passes(tmp_path: Path) -> None:
     root = _harness_root(tmp_path)
     _git_repo_with_main(root)
     _seed_events(root, "ch", _plan_items(tier="Normal"))  # no scope.files
-    res = _baseline_scope_vs_plan("ch", context=_ctx(root), archive=tmp_path / "arch")
+    res = _baseline_scope_vs_plan(
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
+    )
     assert res.status == "pass"
 
 
@@ -1253,7 +1400,10 @@ def test_baseline_scope_git_unavailable_passes_with_note(tmp_path: Path) -> None
     # CANNOT assert drift, so it passes with an explanatory note (no crash).
     root = _harness_root(tmp_path)
     _seed_events(root, "ch", _plan_items(scope_files=["src/"], tier="Normal"))
-    res = _baseline_scope_vs_plan("ch", context=_ctx(root), archive=tmp_path / "arch")
+    res = _baseline_scope_vs_plan(
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
+    )
     assert res.status == "pass"
     assert res.must_pass is False
     assert res.output_path is not None
@@ -1278,7 +1428,10 @@ def test_baseline_scope_directory_entry_no_longer_covers_files_under_it(
     (root / "tests" / "unit" / "x.py").write_text("x\n")
     _git(root, "add", "tests/unit/x.py")
     _git(root, "commit", "-m", "file under a declared directory entry")
-    res = _baseline_scope_vs_plan("ch", context=_ctx(root), archive=tmp_path / "arch")
+    res = _baseline_scope_vs_plan(
+        "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
+        log=changes.read(root, "ch"),
+    )
     assert res.status == "fail"
     assert res.must_pass is False  # still advisory
     assert res.output_path is not None
@@ -1310,7 +1463,7 @@ def test_baseline_check_tasks_all_two_in_order(tmp_path: Path) -> None:
     tasks = baseline_check_tasks(
         _config(),
         context=_ctx(root),
-        archive=tmp_path / "arch",
+        archive=RunArchive(tmp_path / "arch"),
         variables={"CHANGE_ID": "ch", "SLUG": "ch"},
     )
     assert [t.id for t in tasks] == [
@@ -1324,7 +1477,7 @@ def test_baseline_check_tasks_only_ids_filters(tmp_path: Path) -> None:
     tasks = baseline_check_tasks(
         _config(),
         context=_ctx(root),
-        archive=tmp_path / "arch",
+        archive=RunArchive(tmp_path / "arch"),
         variables={"CHANGE_ID": "ch", "SLUG": "ch"},
         only_ids=["lifecycle-ordering"],
     )

@@ -538,3 +538,13 @@ class TestEnableRepoMergeSettings:
             )
             with pytest.raises(GhError, match="allow_squash_merge"):
                 enable_repo_merge_settings()
+
+
+def test_api_pages_runs_gh_in_the_given_workspace(tmp_path) -> None:
+    """`gh` resolves {owner}/{repo} from its working directory: the workspace root."""
+    from keepsail.engineering import gh
+
+    completed = MagicMock(stdout=b'{"a": 1}{"a": 2}')
+    with patch("keepsail.engineering.gh.subprocess.run", return_value=completed) as run:
+        assert gh.api_pages("repos/{owner}/{repo}/x", cwd=tmp_path) == [{"a": 1}, {"a": 2}]
+    assert run.call_args.kwargs["cwd"] == tmp_path

@@ -47,6 +47,7 @@ __pycache__/
 # >>> keepsail gitignore (do not edit between markers)
 .harness/state.yaml
 .harness/events.jsonl
+.harness/changes/
 .harness/gate-blocks.jsonl
 .harness/sensor-results/
 .harness/verification-results/

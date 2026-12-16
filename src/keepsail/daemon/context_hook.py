@@ -8,39 +8,55 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from keepsail.cli.knowledge import _submit, deliver_knowledge
+from keepsail.cli.knowledge import _submit_logged, deliver_knowledge_logged
 from keepsail.core.approval import digest_record
-from keepsail.core.context import (
+from keepsail.core.change_log import ChangeLog
+from keepsail.core.knowledge import (
+    ACQUISITION_OBSERVATION_SCHEMA,
+    CLAUDE_RETURN_TRANSPORT,
+    CONTEXT_OBSERVATION_SCHEMA,
+    NOTE_EVENT,
+    PROTOCOL,
+    KnowledgeError,
+    KnowledgeInputs,
+    change_revision,
+    load_ledger,
+    load_policy,
+    read_inputs,
+)
+from keepsail.store import changes
+from keepsail.store.context import (
     acquired_versions,
     callback_matches_workspace,
     cleanup_context_returns,
     compact_context_observation,
     context_invocation,
-    context_path,
     entry_command,
+    has_current_manifest,
     make_manifest,
     new_entry,
     observed_pages,
     page_data,
     project_context,
+    read_announced,
     read_entry,
     read_manifest,
-    receipt_parts,
     returned_stdout,
-    save_context_record,
+    save_announced,
+    save_manifest,
+    save_rejected_return,
+    save_return_receipt,
+    save_session_start,
+    save_statement,
     session_entry,
+    set_current_manifest,
     validate_return,
 )
-from keepsail.core.knowledge import (
-    ACQUISITION_OBSERVATION_SCHEMA,
-    CLAUDE_RETURN_TRANSPORT,
-    CONTEXT_OBSERVATION_SCHEMA,
-    PROTOCOL,
-    TRIGGER_EVENT,
-    KnowledgeError,
-    load_ledger,
-    load_policy,
-)
+
+
+def _supplied(knowledge: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every version a delivery supplies: constraints, then guidance (v3 packets had none)."""
+    return list(knowledge.get("constraints") or []) + list(knowledge.get("guidance") or [])
 
 
 def _summary(root: Path, entry: dict[str, Any], projection: dict[str, Any]) -> str:
@@ -53,7 +69,8 @@ def _summary(root: Path, entry: dict[str, Any], projection: dict[str, Any]) -> s
         "constraints": [{"id": v["knowledge_id"], "version": v["version_digest"]}
                         for v in (knowledge["constraints"] or [])[:10]],
         "constraint_count": len(knowledge["constraints"] or []),
-        "pending_impacts": sum(i["status"] != "resolved" for i in knowledge["impacts"] or []),
+        "guidance_count": len(knowledge.get("guidance") or []),
+        "unresolved_challenges": len(knowledge.get("unresolved_challenges") or []),
         "unresolved_project_declarations": len(projection["recovery"]["unresolved_declarations"]),
         "problems": projection["problems"][:5],
         "next_command": entry_command(entry),
@@ -65,6 +82,9 @@ def _summary(root: Path, entry: dict[str, Any], projection: dict[str, Any]) -> s
             "no understanding/compliance claim."
         ),
     }
+    queue = _queue_summary(root)
+    if queue is not None:
+        summary["knowledge_queue"] = queue
     text = json.dumps(summary, ensure_ascii=False)
     if len(text.encode("utf-8")) > 7 * 1024:
         summary["constraints"] = []
@@ -75,10 +95,26 @@ def _summary(root: Path, entry: dict[str, Any], projection: dict[str, Any]) -> s
     return text
 
 
+def _queue_summary(root: Path) -> dict[str, Any] | None:
+    """The owner's review queue counts: not binding knowledge, never acquired or adopted."""
+    from keepsail.core.knowledge_signals import build_queue, queue_line
+
+    try:
+        summary = build_queue(root)["summary"]
+        line = queue_line(summary)
+    except (OSError, ValueError):
+        return None
+    if line is None:
+        return None
+    return {**summary, "command": "keepsail knowledge queue",
+            "note": "owner review queue (candidates, signals, due revisits); not binding "
+                    "knowledge to acquire or adopt"}
+
+
 def run_context_hook(event: str, cli: str | None) -> None:
     """Explicit opt-in dispatch; read/diagnostic hooks never block the whole turn."""
-    from keepsail.core.paths import find_harness_root
-    from keepsail.daemon.hook_entry import _decide, _format_block
+    from keepsail.core.paths import HarnessNotInitialized, find_harness_root
+    from keepsail.daemon.hook_entry import _decide, _format_block, read_call, tell_claude
     from keepsail.gates.decisions import CONTEXT_EDIT_TOOLS
 
     names = {"session-start": "SessionStart", "user-prompt-submit": "UserPromptSubmit",
@@ -86,8 +122,13 @@ def run_context_hook(event: str, cli: str | None) -> None:
     if event not in names:
         return
     try:
-        payload = json.load(sys.stdin)
-        root = find_harness_root(Path.cwd())
+        try:
+            root = find_harness_root(Path.cwd())
+        except HarnessNotInitialized:
+            if event == "pre-tool-use":
+                return  # no keepsail workspace: nothing to guard
+            raise
+        payload = read_call()
         if (not isinstance(payload, dict) or payload.get("hook_event_name") != names[event]
                 or not callback_matches_workspace(root, payload.get("cwd"))):
             raise KnowledgeError("context callback identity unavailable")
@@ -105,12 +146,14 @@ def run_context_hook(event: str, cli: str | None) -> None:
             file = tool_input.get("file_path", tool_input.get("notebook_path"))
             if not isinstance(file, str):
                 raise KnowledgeError("selected edit path unavailable")
-            decision, reason, next_step = _decide(
+            verdict = _decide(
                 tool, file, context_session=payload.get("session_id", ""), context_change=change,
             )
-            if decision == "block":
-                sys.stderr.write(_format_block(reason, next_step) + "\n")
+            if verdict.decision == "block":
+                sys.stderr.write(_format_block(verdict.reason, verdict.suggested) + "\n")
                 raise SystemExit(2)
+            if verdict.notice:
+                tell_claude(verdict.notice)
             return
         if event == "post-tool-use":
             result = observe_return(root, payload)
@@ -121,27 +164,34 @@ def run_context_hook(event: str, cli: str | None) -> None:
             if event == "session-start":
                 if not cli:
                     raise KnowledgeError("installed context hook must pin --cli")
-                entry = start_session(root, payload, cli_executable=cli, change=change)
+                # One view of the Change: the binding's validation, the projection and
+                # the ledger that decides whether every page was observed.
+                inputs = changes.knowledge_inputs(root, change)
+                entry = start_session(root, payload, cli_executable=cli, change=change,
+                                      inputs=inputs)
             else:
                 entry = session_entry(root, payload.get("session_id", ""))
                 if entry["change_id"] != change:
                     raise KnowledgeError("session Change binding changed; restart the task session")
-            projection = project_context(root, change)
-            announced_path = context_path(root, entry["entry_id"], "announced.json")
+                # One view of the Change: the projection and the ledger that decides
+                # whether every page was observed come from the same read.
+                inputs = changes.knowledge_inputs(root, change)
+            projection = project_context(root, change, inputs=inputs)
             announced = {"authority_digest": projection["authority_digest"]}
-            if event != "session-start" and announced_path.exists():
-                from keepsail.core.approval import load_json_record
-                if load_json_record(announced_path) == announced:
+            prior_announced = (read_announced(root, entry["entry_id"])
+                               if event != "session-start" else None)
+            if prior_announced is not None:
+                if prior_announced == announced:
                     try:
                         manifest = read_manifest(root, entry)
-                        ledger, _ = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+                        ledger = inputs.ledger
                         compact = compact_context_observation(ledger, entry, manifest)
                         complete = compact is not None or len({
                             validate_return(root, entry, manifest, receipt)
                             for receipt in observed_pages(root, entry, manifest)
                         }) == len(manifest["chunks"])
                         required = {v["version_digest"]
-                                    for v in projection["knowledge"]["constraints"]}
+                                    for v in _supplied(projection["knowledge"])}
                         if (manifest["authority_digest"] == projection["authority_digest"]
                                 and complete
                                 and (compact is not None or manifest.get("observation_schema")
@@ -152,8 +202,7 @@ def run_context_hook(event: str, cli: str | None) -> None:
                     except (ValueError, KeyError, TypeError, OSError):
                         pass  # A prepared hint is not proof that the session received it.
             text = _summary(root, entry, projection)
-            save_context_record(root, (entry["entry_id"], "announced.json"),
-                                announced, pointer=True)
+            save_announced(root, entry["entry_id"], announced)
         sys.stdout.write(json.dumps({"hookSpecificOutput": {
             "hookEventName": names[event], "additionalContext": text,
         }}, ensure_ascii=False) + "\n")
@@ -164,19 +213,29 @@ def run_context_hook(event: str, cli: str | None) -> None:
         if event == "pre-tool-use":
             sys.stderr.write(message + "\n")
             raise SystemExit(2) from exc
+        if event == "session-start":
+            try:
+                from keepsail.core.knowledge_signals import build_queue, queue_line
+                from keepsail.core.paths import find_harness_root as _root
+
+                line = queue_line(build_queue(_root(Path.cwd()))["summary"])
+            except Exception:  # the queue line is best-effort here
+                line = None
+            if line:
+                message += "\n" + line
         sys.stdout.write(json.dumps({"hookSpecificOutput": {
             "hookEventName": names[event], "additionalContext": message,
         }}, ensure_ascii=False) + "\n")
 
 
 def start_session(root: Path, payload: dict[str, Any], *, cli_executable: str,
-                  change: str) -> dict[str, Any]:
+                  change: str, inputs: KnowledgeInputs | None = None) -> dict[str, Any]:
     if (payload.get("hook_event_name") != "SessionStart" or payload.get("agent_id")
             or not callback_matches_workspace(root, payload.get("cwd"))):
         raise KnowledgeError("invalid session-start callback", code="entry_unbound")
     entry = new_entry(root, change, payload.get("session_id", ""),
-                       payload.get("source", ""), cli_executable)
-    save_context_record(root, (entry["entry_id"], "session-start.json"), {
+                       payload.get("source", ""), cli_executable, inputs=inputs)
+    save_session_start(root, entry["entry_id"], {
         "boundary": "session-start-callback-required-fields",
         "callback": {k: payload[k] for k in (
             "hook_event_name", "session_id", "cwd", "source", "model", "agent_type",
@@ -186,14 +245,20 @@ def start_session(root: Path, payload: dict[str, Any], *, cli_executable: str,
     return entry
 
 
-def retrieve_context(root: Path, change: str, entry_id: str, page: int) -> dict[str, Any]:
+def retrieve_context(root: Path, change: str, entry_id: str, page: int, *,
+                     log: ChangeLog | None = None) -> dict[str, Any]:
+    """Supply page `page`; `log` is the caller's view of the Change, used for the
+    first attempt (a changed context reads again)."""
     entry = read_entry(root, entry_id)
     if entry["change_id"] != change:
         raise KnowledgeError("entry belongs to another Change", code="entry_unbound")
     for _ in range(3):
-        projection = project_context(root, change)
-        selected = context_path(root, entry_id, "current.json")
-        if selected.exists():
+        # One view decides the projection, the operation and the delivery.
+        if log is None or log.change_id != change:
+            log = changes.read(root, change)
+        inputs = read_inputs(log)
+        projection = project_context(root, change, inputs=inputs)
+        if has_current_manifest(root, entry_id):
             manifest = read_manifest(root, entry)
             if manifest["authority_digest"] == projection["authority_digest"]:
                 return page_data(manifest, page)
@@ -203,61 +268,71 @@ def retrieve_context(root: Path, change: str, entry_id: str, page: int) -> dict[
         if projection["knowledge"]["coverage"] == "not_recorded":
             raise KnowledgeError("no owner-activated knowledge policy", exit_code=3)
         operation = "context-" + entry_id + "-" + projection["authority_digest"]
-        ledger, revision = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+        ledger = inputs.ledger
         prior = ledger["operations"].get(operation)
-        expected = prior["request"]["expected_revision"] if prior else revision
+        expected = (prior["request"]["expected_revision"] if prior
+                    else change_revision(ledger, change))
         try:
-            delivered = deliver_knowledge(root, change, operation, expected)
+            delivered, after = deliver_knowledge_logged(root, change, operation, expected,
+                                                        log=log)
         except KnowledgeError as exc:
             if exc.exit_code == 5:
+                log = None
                 continue
             raise
-        current = project_context(root, change)
+        current = project_context(root, change, inputs=read_inputs(after))
         if delivered["stale"] or current["authority_digest"] != projection["authority_digest"]:
+            log = None
             continue
         manifest = make_manifest(current, entry, delivered["delivery_id"])
-        save_context_record(root, (entry_id, manifest["manifest_id"] + ".json"), manifest)
+        save_manifest(root, entry_id, manifest)
         read_entry(root, entry_id)  # A concurrent SessionStart must not revive the old epoch.
-        save_context_record(root, (entry_id, "current.json"),
-                            {"manifest_id": manifest["manifest_id"]}, pointer=True)
+        set_current_manifest(root, entry_id, manifest["manifest_id"])
         return page_data(manifest, page)
     raise KnowledgeError("context changed during supply; retry page 1", exit_code=5,
                          code="context_stale")
 
 
 def _record_observer_fact(root: Path, entry: dict[str, Any], operation: str,
-                          record: dict[str, Any]) -> None:
+                          record: dict[str, Any], *, log: ChangeLog | None = None,
+                          ) -> ChangeLog:
+    """Submit one observer fact; `log` is the caller's current view of the Change,
+    used for the first attempt (a revision conflict reads again). Returns the
+    Change's log value after the submission."""
     policy = load_policy(root)
     if not policy or "keepsail-cli-observer" not in policy["observation_issuers"]:
         raise KnowledgeError("CLI observer is not recognized", exit_code=3)
     for _ in range(3):
-        ledger, revision = load_ledger(root / ".harness/events.jsonl", policy)
+        if log is None:
+            log = changes.read(root, entry["change_id"])
+        ledger, _ = load_ledger(log, policy)
         prior = ledger["operations"].get(operation)
         if prior and prior["request"]["record"] != record:
             raise KnowledgeError("observation operation identity conflict; retry", exit_code=5)
         request = prior["request"] if prior else {
             "schema_version": PROTOCOL, "operation_id": operation,
-            "expected_revision": revision, "change_id": entry["change_id"],
-            "record": record,
+            "expected_revision": change_revision(ledger, entry["change_id"]),
+            "change_id": entry["change_id"], "record": record,
         }
         try:
-            _submit(root, TRIGGER_EVENT, request)
-            return
+            return _submit_logged(root, NOTE_EVENT, request, log=log)[1]
         except KnowledgeError as exc:
             if exc.exit_code != 5:
                 raise
+            log = None
     raise KnowledgeError("acquisition revision conflict; retrieve again", exit_code=5)
 
 
 def _record_context_acquisition(
     root: Path, entry: dict[str, Any], manifest: dict[str, Any],
     receipts: list[dict[str, Any]], versions: list[dict[str, Any]],
-) -> str:
+    log: ChangeLog, ledger: dict[str, Any],
+) -> tuple[str, ChangeLog]:
+    """The observation id, and the Change's log value after recording it."""
     policy = load_policy(root)
-    ledger, _ = load_ledger(root / ".harness/events.jsonl", policy)
     prior = compact_context_observation(ledger, entry, manifest)
     if prior:
-        return str(prior["observation_id"])
+        return str(prior["observation_id"]), log
     assert policy is not None
     identifier = "context-observation-" + digest_record([
         entry["entry_id"], manifest["manifest_id"],
@@ -284,22 +359,22 @@ def _record_context_acquisition(
                      for v in sorted(versions, key=lambda v: v["version_digest"])],
         "status": "complete", "limits": ["local-observer-trust", "not-understanding-or-compliance"],
     }
-    _record_observer_fact(root, entry, identifier, record)
-    return identifier
+    return identifier, _record_observer_fact(root, entry, identifier, record, log=log)
 
 
 def _record_acquisition(root: Path, entry: dict[str, Any], manifest: dict[str, Any],
-                        version: dict[str, Any], observation_id: str) -> None:
+                        version: dict[str, Any], observation_id: str, *,
+                        log: ChangeLog | None = None) -> ChangeLog:
     operation = "acquisition-v2-" + digest_record([
         entry["entry_id"], manifest["manifest_id"], version["version_digest"],
     ])
-    _record_observer_fact(root, entry, operation, {
+    return _record_observer_fact(root, entry, operation, {
         "schema_version": ACQUISITION_OBSERVATION_SCHEMA, "kind": "acquisition",
         "producer": "keepsail-cli-observer", "observation_id": observation_id,
         "delivery_id": manifest["delivery_id"], "version_digest": version["version_digest"],
         "session_id": entry["session_id"], "entry_id": entry["entry_id"],
         "returned_content_digest": sha256(version["body"].encode("utf-8")).hexdigest(),
-    })
+    }, log=log)
 
 
 def record_statement(root: Path, change: str, entry_id: str, path: str) -> dict[str, Any]:
@@ -323,20 +398,25 @@ def record_statement(root: Path, change: str, entry_id: str, path: str) -> dict[
         raise KnowledgeError("statement must explicitly identify entry, actor, decision and reason")
     selected = statement.get("knowledge_versions", [])
     content = json.loads("".join(manifest["chunks"]))
-    supplied = {v["version_digest"] for v in content["knowledge"]["constraints"]}
+    supplied = {v["version_digest"] for v in _supplied(content["knowledge"])}
     if (not isinstance(selected, list) or any(not isinstance(v, str) for v in selected)
             or not set(selected).issubset(supplied)
             or (not selected and statement.get("project_context") is not True)):
         raise KnowledgeError("statement must identify supplied versions or project context")
     statement_id = digest_record(statement)
+    # One view decides every version's record: each submission continues from the
+    # value the previous one left; only a revision conflict reads again.
+    log: ChangeLog | None = None
     for version in sorted(set(selected)):
         operation = "statement-" + digest_record([entry_id, statement_id, version])
         for _ in range(3):
-            ledger, revision = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+            if log is None:
+                log = changes.read(root, change)
+            ledger, _ = load_ledger(log, load_policy(root))
             prior = ledger["operations"].get(operation)
             request = prior["request"] if prior else {
                 "schema_version": PROTOCOL, "operation_id": operation,
-                "expected_revision": revision, "change_id": change,
+                "expected_revision": change_revision(ledger, change), "change_id": change,
                 "record": {
                     "kind": "challenge" if statement["decision"] == "challenge" else "statement",
                     "delivery_id": manifest["delivery_id"], "version_digest": version,
@@ -347,14 +427,15 @@ def record_statement(root: Path, change: str, entry_id: str, path: str) -> dict[
                 },
             }
             try:
-                _submit(root, TRIGGER_EVENT, request)
+                log = _submit_logged(root, NOTE_EVENT, request, log=log)[1]
                 break
             except KnowledgeError as exc:
                 if exc.exit_code != 5:
                     raise
+                log = None
         else:
             raise KnowledgeError("statement revision conflict", exit_code=5)
-    save_context_record(root, (entry_id, "statements", statement_id + ".json"), statement)
+    save_statement(root, entry_id, statement_id, statement)
     return {"schema_version": "entry-statement/v1", "statement_id": statement_id,
             "recorded": True, "authority_effect": "unchanged", "check_result": "not_recorded"}
 
@@ -378,19 +459,15 @@ def observe_return(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     try:
         page = validate_return(root, entry, manifest, receipt)
     except (ValueError, KeyError, TypeError) as exc:
-        rejected = ((entry["entry_id"], "rejected-v2", manifest["manifest_id"])
-                    if manifest.get("observation_schema") == CONTEXT_OBSERVATION_SCHEMA
-                    else (entry["entry_id"], "rejected"))
-        save_context_record(root, (*rejected, digest_record(receipt) + ".json"),
-                            {"receipt": receipt, "error": str(exc),
-                             "error_code": getattr(exc, "code", "page_incomplete")})
+        save_rejected_return(root, entry, manifest, receipt, error=str(exc),
+                             error_code=getattr(exc, "code", "page_incomplete"))
         raise
-    save_context_record(root, (*receipt_parts(entry, manifest),
-                        digest_record(receipt["tool_use_id"]) + ".json"), receipt)
-    ledger, _ = load_ledger(root / ".harness/events.jsonl", policy)
+    save_return_receipt(root, entry, manifest, receipt)
+    log = changes.read(root, entry["change_id"])
+    ledger, _ = load_ledger(log, policy)
     compact = compact_context_observation(ledger, entry, manifest)
-    required = {v["version_digest"] for v in json.loads("".join(manifest["chunks"]))[
-        "knowledge"]["constraints"]}
+    required = {v["version_digest"] for v in _supplied(json.loads("".join(manifest["chunks"]))[
+        "knowledge"])}
     if compact and required.issubset(acquired_versions(ledger, entry, manifest)):
         cleanup_context_returns(root, entry, manifest)
         return {"observed_page": page, "complete": True, "native_acquisition": "recorded"}
@@ -403,14 +480,17 @@ def observe_return(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         # The CLI consumes these actual immutable returns, not a self-reported hash.
         return {"observed_page": page, "complete": True, "native_acquisition": "pending",
                 "next_command": entry_command(entry, finalize=True)}
-    _record_complete_returns(root, entry, manifest, by_page)
+    _record_complete_returns(root, entry, manifest, by_page, log=log)
     return {"observed_page": page, "complete": True, "boundary": "cli-tool-return",
-            "empty_set_observed": not json.loads("".join(manifest["chunks"]))[
-                "knowledge"]["constraints"]}
+            "empty_set_observed": not _supplied(json.loads("".join(manifest["chunks"]))[
+                "knowledge"])}
 
 
 def _record_complete_returns(root: Path, entry: dict[str, Any], manifest: dict[str, Any],
-                             by_page: dict[int, dict[str, Any]]) -> int:
+                             by_page: dict[int, dict[str, Any]], *,
+                             log: ChangeLog | None = None) -> tuple[int, ChangeLog]:
+    """Record the acquisition the complete returns prove: the number of versions, and
+    the Change's log value after the records (decided on `log`, read when absent)."""
     if set(by_page) != set(range(1, len(manifest["chunks"]) + 1)):
         raise KnowledgeError("complete actual tool returns required", code="page_incomplete")
     ordered = [by_page[i] for i in range(1, len(manifest["chunks"]) + 1)]
@@ -418,27 +498,34 @@ def _record_complete_returns(root: Path, entry: dict[str, Any], manifest: dict[s
     if sha256(returned.encode("utf-8")).hexdigest() != manifest["context_digest"]:
         raise KnowledgeError("incomplete returned context", code="page_incomplete")
     content = json.loads(returned)
-    versions = content["knowledge"]["constraints"]
-    ledger, _ = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+    versions = _supplied(content["knowledge"])
+    # One view decides: what was acquired and whether the authority is current
+    # (the caller's view when it has one).
+    if log is None or log.change_id != entry["change_id"]:
+        log = changes.read(root, entry["change_id"])
+    inputs = read_inputs(log)
+    ledger = inputs.ledger
     acquired = acquired_versions(ledger, entry, manifest)
     # Complete legacy acquisitions remain idempotent and keep their original raw.
     if manifest.get("observation_schema") != CONTEXT_OBSERVATION_SCHEMA and versions and (
         {v["version_digest"] for v in versions}.issubset(acquired)
     ):
-        return len(versions)
-    current = project_context(root, entry["change_id"])
+        return len(versions), log
+    current = project_context(root, entry["change_id"], inputs=inputs)
     if current["authority_digest"] != manifest["authority_digest"]:
         raise KnowledgeError("current authority requires context refresh", code="context_stale")
-    observation_id = _record_context_acquisition(root, entry, manifest, ordered, versions)
+    observation_id, after = _record_context_acquisition(root, entry, manifest, ordered,
+                                                        versions, log, ledger)
     for version in versions:
         if version["version_digest"] not in acquired:
-            _record_acquisition(root, entry, manifest, version, observation_id)
+            after = _record_acquisition(root, entry, manifest, version, observation_id,
+                                        log=after)
     read_entry(root, entry["entry_id"])
-    current = project_context(root, entry["change_id"])
+    current = project_context(root, entry["change_id"], inputs=read_inputs(after))
     if current["authority_digest"] != manifest["authority_digest"]:
         raise KnowledgeError("authority changed during acquisition; refresh", code="context_stale")
     cleanup_context_returns(root, entry, manifest)
-    return len(versions)
+    return len(versions), after
 
 
 def finalize_acquisition(root: Path, change: str, entry_id: str) -> dict[str, Any]:
@@ -447,21 +534,27 @@ def finalize_acquisition(root: Path, change: str, entry_id: str) -> dict[str, An
     if entry.get("harness") != "codex" or entry["change_id"] != change:
         raise KnowledgeError("finalization requires the selected Codex entry")
     manifest = read_manifest(root, entry)
-    if project_context(root, change)["authority_digest"] != manifest["authority_digest"]:
+    # One view decides; the final check uses the value the records left.
+    log = changes.read(root, change)
+    inputs = read_inputs(log)
+    if (project_context(root, change, inputs=inputs)["authority_digest"]
+            != manifest["authority_digest"]):
         raise KnowledgeError("current authority requires context refresh", code="context_stale")
-    ledger, _ = load_ledger(root / ".harness/events.jsonl", load_policy(root))
+    ledger = inputs.ledger
     compact = compact_context_observation(ledger, entry, manifest)
     if compact and {v["version_digest"] for v in compact["versions"]}.issubset(
         acquired_versions(ledger, entry, manifest)
     ):
         count = len(compact["versions"])
+        after = log
         cleanup_context_returns(root, entry, manifest)
     else:
         by_page = {validate_return(root, entry, manifest, r): r
                    for r in observed_pages(root, entry, manifest)}
-        count = _record_complete_returns(root, entry, manifest, by_page)
+        count, after = _record_complete_returns(root, entry, manifest, by_page, log=log)
     read_entry(root, entry_id)
-    if project_context(root, change)["authority_digest"] != manifest["authority_digest"]:
+    if (project_context(root, change, inputs=read_inputs(after))["authority_digest"]
+            != manifest["authority_digest"]):
         raise KnowledgeError("authority changed during acquisition; refresh", code="context_stale")
     return {"entry_id": entry_id, "manifest_id": manifest["manifest_id"],
             "native_acquisition": "recorded" if count else "not_applicable",

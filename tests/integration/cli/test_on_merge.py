@@ -32,20 +32,18 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-import yaml
 from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path, state_path
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import (
     EXIT_GENERIC,
     EXIT_NO_CONFIG,
     EXIT_OK,
 )
+from keepsail.store import _layout, changes
+from tests.change_logs import all_lines
 
 # --------------------------------------------------------------------------- #
 # Seeding helpers
@@ -76,7 +74,6 @@ def _drive_to_ready_to_merge(root: Path, change_id: str) -> None:
     ``verification_passed`` per ``_HARD_PREREQ_EVENTS``.)
     """
     (root / ".harness").mkdir(parents=True, exist_ok=True)
-    writer = EventWriter(events_path(root))
     sequence: list[tuple[str, dict[str, Any]]] = [
         ("intent_declared", {"description": "x"}),
         ("plan_ready", {}),
@@ -87,18 +84,12 @@ def _drive_to_ready_to_merge(root: Path, change_id: str) -> None:
         ("code_review_passed", {}),
     ]
     for evt_type, payload in sequence:
-        writer.emit(_evt(change_id, evt_type, payload))
-    refresh_state_after_emit(root)
+        changes.emit(root, _evt(change_id, evt_type, payload))
+    changes.refresh(root)
 
 
 def _read_events(root: Path) -> list[dict[str, Any]]:
-    if not events_path(root).exists():
-        return []
-    return [
-        json.loads(line)
-        for line in events_path(root).read_text().splitlines()
-        if line.strip()
-    ]
+    return [json.loads(line) for line in all_lines(root)]
 
 
 # --------------------------------------------------------------------------- #
@@ -254,12 +245,12 @@ def test_unresolved_exits_1_with_actionable_stderr(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 4. Wiring — emits merged then refreshes state.yaml
+# 4. Wiring — emits merged then refreshes the derived caches
 # --------------------------------------------------------------------------- #
 
 
 def test_emits_merged_event_then_refreshes_state(tmp_path: Path) -> None:
-    """Happy path emits a ``merged`` event AND refreshes ``state.yaml`` to ARCHIVED."""
+    """Happy path emits a ``merged`` event AND refreshes the Change's caches."""
     _drive_to_ready_to_merge(tmp_path, CHANGE_ID)
 
     r = CliRunner().invoke(
@@ -284,10 +275,12 @@ def test_emits_merged_event_then_refreshes_state(tmp_path: Path) -> None:
     assert ev["payload"].get("merge_commit_sha") == "deadbeef"
     assert ev["actor"]["type"] == "ci"
 
-    # state.yaml reflects the merge.
-    state_doc = yaml.safe_load(state_path(tmp_path).read_text())
-    changes = state_doc.get("changes", {})
-    assert changes.get(CHANGE_ID, {}).get("current_state") == "ARCHIVED"
+    # The refresh reflects the merge: the Change's derived summary is ARCHIVED and the
+    # list of finished Changes names it.
+    finished = json.loads(_layout.finished_changes(tmp_path).read_text(encoding="utf-8"))
+    assert finished["changes"] == [CHANGE_ID]
+    summary = json.loads(_layout.change_summary(tmp_path, CHANGE_ID).read_text(encoding="utf-8"))
+    assert summary["state"]["current_state"] == "ARCHIVED"
 
 
 # --------------------------------------------------------------------------- #

@@ -133,3 +133,19 @@ def test_render_no_trailing_newline() -> None:
     out = render_failure_summary(details)
     assert out
     assert not out.endswith("\n")
+
+
+def test_render_says_a_timed_out_check_timed_out() -> None:
+    details = {
+        "results": [_row(check_id="pytest", status="timeout", exit_code=-1,
+                         duration_ms=2_700_412, output_path=None)],
+        "summary_path": None,
+    }
+    out = render_failure_summary(details)
+    assert out == "  x pytest timed out after 2700 s"
+
+
+def test_render_keeps_exit_codes_for_ordinary_failures() -> None:
+    out = render_failure_summary({"results": [_row(check_id="ruff", exit_code=1,
+                                                   duration_ms=40, output_path=None)]})
+    assert out == "  x ruff (exit 1, 40ms)"

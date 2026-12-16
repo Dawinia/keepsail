@@ -22,7 +22,8 @@ from keepsail.core.transitions import INVALID, compute_target_state
         # code-reviewer re-run which emits new code_review_passed/failed (§3.7 line 438).
         ("CODE_REVIEW_REJECTED", "code_review_passed", "READY_TO_MERGE"),
         ("CODE_REVIEW_REJECTED", "code_review_failed", "CODE_REVIEW_REJECTED"),
-        ("CODE_REVIEW_REJECTED", "implementation_complete", INVALID),  # NOT a re-submit path
+        # plan C3.2: `done` after a rejection freezes a corrected candidate.
+        ("CODE_REVIEW_REJECTED", "implementation_complete", "AWAITING_CODE_REVIEW"),
         ("READY_TO_MERGE", "merged", "ARCHIVED"),
         # === Withdraw ===
         ("AWAITING_CODE_REVIEW", "implementation_withdrawn", "READY_TO_MERGE"),

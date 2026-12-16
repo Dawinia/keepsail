@@ -2,7 +2,7 @@
 
 State is a derived value (reducer output, Task 1.6); this module just defines
 the dataclass + constants. Per Axiom 7 (events immutable; state derived), this
-ChangeState is the **per-change** record inside state.yaml's `changes` map.
+ChangeState is the **per-change** record a Change's summary keeps.
 """
 
 from dataclasses import dataclass, field
@@ -29,11 +29,11 @@ TERMINAL_STATES: frozenset[str] = frozenset({"ARCHIVED", "ABANDONED"})
 
 @dataclass
 class ChangeState:
-    """Per-change state record (entry in state.yaml's `changes` map).
+    """Per-change state record (what a Change's log folds to).
 
-    Per lifecycle §2 state.yaml schema. Not frozen — reducer mutates this
-    record while replaying events; state.yaml writer (Task 1.7) serializes
-    via asdict(). Construct empty via `ChangeState(change_id="...")`.
+    Not frozen — reducer mutates this record while replaying events; the summary
+    writer serializes it via asdict() and `store._summary` decodes it strictly.
+    Construct empty via `ChangeState(change_id="...")`.
 
     Fields populated by reducer (Task 1.6):
     - current_state: one of STATES (default INTENT_DECLARED for newly seen change)
@@ -75,6 +75,5 @@ class ChangeState:
     implementation_assessments: list[dict[str, Any]] = field(default_factory=list)
     coverage_manifest: list[dict[str, Any]] = field(default_factory=list)
     current_code_subject: dict[str, Any] | None = None
-    current_verification: dict[str, Any] | None = None
     no_review_decision: dict[str, Any] | None = None
     evidence_references: list[dict[str, Any]] = field(default_factory=list)

@@ -30,6 +30,7 @@ from keepsail.engineering.gitignore_injector import (
 _CANONICAL_PATHS = (
     ".harness/state.yaml",
     ".harness/events.jsonl",
+    ".harness/changes/",
     ".harness/gate-blocks.jsonl",
     ".harness/sensor-results/",
     ".harness/verification-results/",

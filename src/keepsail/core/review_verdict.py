@@ -25,7 +25,8 @@ from typing import Any
 
 import yaml
 
-from keepsail.core.events import Event, EventSchemaError, effective_event_lines, parse_event_line
+from keepsail.core.change_log import ChangeLog
+from keepsail.core.events import Event, EventSchemaError, parse_event_line
 
 _STATUSES = {"pass", "fail", "na"}
 _SEVERITIES = {"blocker", "major", "minor"}
@@ -164,23 +165,20 @@ def review_verdict_json_schema(checklist: list[str]) -> dict[str, Any]:
     }
 
 
-def read_change_events(events_file: Path, change_id: str, *,
+def read_change_events(log: ChangeLog, change_id: str | None = None, *,
                        lines: Sequence[str] | None = None) -> list[Event]:
-    """Read the parsed events for one change, in append order (TOLERANT).
+    """The parsed events of one change in a log value, in append order (TOLERANT).
 
     Mirrors the reducer's read-tolerant policy: malformed lines are skipped, never
-    raised — events.jsonl may carry lines from older tool versions or partial
-    writes, and an emit-time check that crashes on those would be fail-open.
-    Returns an empty list if the file does not exist.
-
-    ``lines`` are already-expanded effective lines of one byte snapshot that the
-    caller holds; without them the file is read and expanded as before.
+    raised — a log may carry lines from older tool versions or partial writes, and
+    an emit-time check that crashes on those would be fail-open. Empty for a
+    Change with no log. ``change_id`` defaults to the log's own Change;
+    ``lines`` (already-expanded effective lines) default to the log's.
     """
+    if change_id is None:
+        change_id = log.change_id
     if lines is None:
-        if not events_file.exists():
-            return []
-        lines = tuple(effective_event_lines(
-            events_file.read_bytes().decode("utf-8").splitlines(keepends=True)))
+        lines = log.effective_lines
     out: list[Event] = []
     for line in lines:
         if not line.strip():

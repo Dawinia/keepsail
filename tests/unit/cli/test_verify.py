@@ -23,16 +23,15 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
-from keepsail.core.paths import events_path
-from keepsail.core.post_emit import refresh_state_after_emit
 from keepsail.core.ulid import new_event_id
-from keepsail.core.writer import EventWriter
 from keepsail.exit_codes import (
     EXIT_EXTERNAL_TOOL,
     EXIT_NO_CONFIG,
     EXIT_OK,
     EXIT_VALIDATION,
 )
+from keepsail.store import changes
+from tests.change_logs import all_lines
 
 # A verification.yaml with baseline disabled (keeps fixtures simple — no
 # anchor/lifecycle/scope baselines to satisfy) and sequential execution so the
@@ -92,9 +91,9 @@ def _init_workspace(ws: Path, *, yaml_text: str, slug: str | None = None) -> Non
     """Create `<ws>/.harness/` with verification.yaml and (optionally) a change.
 
     When `slug` is given, drive it through the lifecycle to
-    IMPLEMENTATION_IN_PROGRESS so its events.jsonl is a realistic stream the
+    IMPLEMENTATION_IN_PROGRESS so its own log is a realistic stream the
     sensor's baselines (if enabled) could read; for verify the change just needs
-    to exist so read_active_change_id resolves it when no explicit slug is passed.
+    to exist so governing_change resolves it when no explicit slug is passed.
     """
     (ws / ".harness").mkdir(parents=True, exist_ok=True)
     (ws / ".harness" / "verification.yaml").write_text(yaml_text)
@@ -104,14 +103,13 @@ def _init_workspace(ws: Path, *, yaml_text: str, slug: str | None = None) -> Non
 
 def _drive_to_in_progress(ws: Path, slug: str) -> None:
     """Emit intent_declared → plan_ready → plan_approved → implementation_started."""
-    writer = EventWriter(events_path(ws))
     for evt_type in (
         "intent_declared",
         "plan_ready",
         "plan_approved",
         "implementation_started",
     ):
-        writer.emit(
+        changes.emit(ws,
             Event(
                 event_id=new_event_id(),
                 type=evt_type,
@@ -122,12 +120,11 @@ def _drive_to_in_progress(ws: Path, slug: str) -> None:
                 payload={},
             )
         )
-    refresh_state_after_emit(ws)
+    changes.refresh(ws)
 
 
 def _read_event_types(ws: Path) -> list[str]:
-    lines = events_path(ws).read_text().splitlines()
-    return [json.loads(line)["type"] for line in lines if line.strip()]
+    return [json.loads(line)["type"] for line in all_lines(ws)]
 
 
 def test_verify_all_pass_exit_0_and_event(tmp_path: Path) -> None:
@@ -244,7 +241,7 @@ def test_verify_no_slug_no_active_exit_2(tmp_path: Path) -> None:
 
 
 def test_verify_resolves_active_change(tmp_path: Path) -> None:
-    # No explicit slug → resolve the most recently active non-terminal change from state.yaml.
+    # No explicit slug → resolve the most recently active unfinished change from the Change records.
     _init_workspace(tmp_path, yaml_text=_PASS_YAML, slug="active-one")
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "verify"])
     assert r.exit_code == EXIT_OK, r.output
@@ -398,7 +395,7 @@ def test_verify_json_paths_are_repo_relative(tmp_path: Path) -> None:
 #   1. positional <slug>            → use directly
 #   2. --pr <num> (no positional)   → fetch PR body, parse metadata block,
 #                                     extract Change field, validate slug
-#   3. read_active_change_id(root)  → fallback
+#   3. governing_change(root)  → fallback
 #   4. None                         → exit 2 "no change specified"
 #
 # Exit-code matrix for --pr-only resolution failures (intentionally DIFFERS
@@ -735,14 +732,13 @@ adapter_provided: []
 
 def _drive_openspec_in_progress(ws: Path, slug: str) -> None:
     """Same as _drive_to_in_progress but records framework='openspec' on the change."""
-    writer = EventWriter(events_path(ws))
     for evt_type in (
         "intent_declared",
         "plan_ready",
         "plan_approved",
         "implementation_started",
     ):
-        writer.emit(
+        changes.emit(ws,
             Event(
                 event_id=new_event_id(),
                 type=evt_type,
@@ -753,7 +749,7 @@ def _drive_openspec_in_progress(ws: Path, slug: str) -> None:
                 payload={},
             )
         )
-    refresh_state_after_emit(ws)
+    changes.refresh(ws)
 
 
 def test_verify_resolves_spec_path_for_openspec_change(tmp_path: Path) -> None:

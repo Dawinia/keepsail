@@ -17,11 +17,11 @@ Helpers (top-level functions, not fixtures — imported via pytest's
 modules thanks to the fixture-style ``yield``-and-inject pattern below):
 
 - ``_run`` — strict ``subprocess.run(check=True, capture_output=True)``
-- ``_last_event_type`` — read last line of ``events.jsonl``
-- ``_events_contain_type`` — scan all lines of ``events.jsonl``
-- ``_derive_and_read`` — parse ``state.yaml`` directly (no rebuild subprocess)
+- ``_last_event_type`` — read the latest event of the per-Change logs
+- ``_events_contain_type`` — scan every per-Change log
+- ``_derive_and_read`` — read a Change's summary directly (no rebuild subprocess)
 - ``_emit_via_writer`` — emit a single event with
-  ``skip_validation=True`` and refresh ``state.yaml`` synchronously
+  ``skip_validation=True`` and refresh its caches synchronously
 - ``_wait_for_returncode`` — lifted verbatim from
   ``test_pre_tool_use_claude_code.py`` (the existing race-absorbing poll)
 - ``_wait_for_completed_process`` — sibling variant that returns the full
@@ -49,7 +49,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 # ---------------------------------------------------------------------------
 # Helpers (importable from test modules; not pytest fixtures)
@@ -70,64 +69,58 @@ def _run(argv: list[str], *, cwd: Path) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(argv, cwd=str(cwd), capture_output=True, check=True)
 
 
-def _last_event_type(demo_repo: Path) -> str:
-    """Return the ``type`` field of the last non-blank line in events.jsonl.
+def _log_objects(demo_repo: Path) -> list[dict[str, Any]]:
+    """Every parseable event object of every per-Change log (plan C1)."""
+    out: list[dict[str, Any]] = []
+    folder = demo_repo / ".harness" / "changes"
+    for log in sorted(folder.glob("*/events.jsonl")) if folder.is_dir() else []:
+        for line in log.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                out.append(obj)
+    return out
 
-    Raises ``AssertionError`` if events.jsonl is missing or empty — the
-    callers always run after at least one emit, so absence is a real test
-    failure (not an "events not flushed yet" race; emits are fsynced).
+
+def _last_event_type(demo_repo: Path) -> str:
+    """Return the ``type`` of the latest event (by timestamp) across the Change logs.
+
+    Raises ``AssertionError`` if there is no event — the callers always run
+    after at least one emit, so absence is a real test failure.
     """
-    events_file = demo_repo / ".harness" / "events.jsonl"
-    assert events_file.is_file(), f"events.jsonl missing at {events_file}"
-    last_obj: dict[str, Any] | None = None
-    for line in events_file.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            last_obj = json.loads(line)
-    assert last_obj is not None, f"events.jsonl is empty at {events_file}"
+    objects = _log_objects(demo_repo)
+    assert objects, f"no per-Change event log under {demo_repo / '.harness' / 'changes'}"
+    last_obj = max(enumerate(objects), key=lambda p: (str(p[1].get("timestamp")), p[0]))[1]
     event_type = last_obj.get("type")
     assert isinstance(event_type, str), (
-        f"last events.jsonl line missing/non-str 'type': {last_obj!r}"
+        f"latest event missing/non-str 'type': {last_obj!r}"
     )
     return event_type
 
 
 def _events_contain_type(demo_repo: Path, event_type: str) -> bool:
-    """True iff any line of events.jsonl parses to a JSON object with the given type."""
-    events_file = demo_repo / ".harness" / "events.jsonl"
-    if not events_file.is_file():
-        return False
-    for line in events_file.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict) and obj.get("type") == event_type:
-            return True
-    return False
+    """True iff any per-Change log holds an event object with the given type."""
+    return any(obj.get("type") == event_type for obj in _log_objects(demo_repo))
 
 
 def _derive_and_read(demo_repo: Path, slug: str) -> str:
-    """Read state.yaml directly and return ``changes[slug].current_state``.
+    """The Change's state as its derived ``.harness/changes/<slug>/summary.json`` has it.
 
     Does NOT spawn ``keepsail state rebuild`` — every shipped emit
-    site already calls ``refresh_state_after_emit``, and so does
+    site already calls ``changes.refresh``, and so does
     ``_emit_via_writer`` below. A subprocess per assertion would add
     ~100-200 ms each (Phase 14 cold-start measurement).
     """
-    state_file = demo_repo / ".harness" / "state.yaml"
-    assert state_file.is_file(), f"state.yaml missing at {state_file}"
-    data = yaml.safe_load(state_file.read_text(encoding="utf-8")) or {}
-    changes = data.get("changes") or {}
-    entry = changes.get(slug)
-    assert entry is not None, (
-        f"state.yaml has no entry for change {slug!r}; known changes: "
-        f"{sorted(changes.keys())}"
-    )
-    current_state = entry.get("current_state")
+    summary_file = demo_repo / ".harness" / "changes" / slug / "summary.json"
+    assert summary_file.is_file(), f"no summary for change {slug!r} at {summary_file}"
+    state = json.loads(summary_file.read_text(encoding="utf-8")).get("state") or {}
+    current_state = state.get("current_state")
     assert isinstance(current_state, str), (
-        f"state.yaml entry for {slug!r} missing/non-str 'current_state': {entry!r}"
+        f"summary of {slug!r} missing/non-str 'current_state': {state!r}"
     )
     return current_state
 
@@ -140,7 +133,7 @@ def _emit_via_writer(
     actor_type: str = "human",
     actor_identifier: str = "e2e-seed",
 ) -> str:
-    """Append one event with ``skip_validation=True`` and refresh state.yaml.
+    """Append one event with ``skip_validation=True`` and refresh the caches.
 
     Used to bridge the three v0.1 lifecycle gaps (``plan_approved`` /
     ``implementation_started`` / ``code_review_passed``) that have no
@@ -153,9 +146,8 @@ def _emit_via_writer(
     # the installed CLI both come from the same venv, but being defensive
     # here costs nothing).
     from keepsail.core.events import Actor, Event
-    from keepsail.core.post_emit import refresh_state_after_emit
     from keepsail.core.ulid import new_event_id
-    from keepsail.core.writer import EventWriter
+    from keepsail.store import changes
 
     event_id = new_event_id()
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -169,12 +161,13 @@ def _emit_via_writer(
         framework_state=None,
         payload={},
     )
-    EventWriter(demo_repo / ".harness" / "events.jsonl").emit(
+    after = changes.emit(
+        demo_repo,
         event,
         skip_validation=True,
         historical_replay=True,
     )
-    refresh_state_after_emit(demo_repo)
+    changes.refresh(demo_repo, change_id, after=after)
     return event_id
 
 
@@ -187,7 +180,7 @@ def _poll_until(
 ) -> subprocess.CompletedProcess[Any]:
     """Shared polling primitive for the two wait-for-* helpers below.
 
-    Absorbs residual filesystem-visibility lag: a state.yaml write followed by
+    Absorbs residual filesystem-visibility lag: a write followed by
     an immediate hook subprocess can, on a loaded runner, race the write's
     durability. Re-polls every ``interval`` seconds until either
     ``run().returncode == expected`` or ``timeout`` elapses, then returns the

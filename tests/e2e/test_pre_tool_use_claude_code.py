@@ -33,8 +33,10 @@ import json
 import subprocess
 from pathlib import Path
 
-from keepsail.core.state import ChangeState
-from keepsail.core.state_yaml import write_state_yaml
+import pytest
+
+from keepsail.store import _layout, changes
+from tests.change_logs import append_raw, event_line, seed
 from tests.conftest import fake_claude_cli_env
 from tests.e2e.conftest import _wait_for_returncode
 
@@ -88,15 +90,6 @@ def test_pre_tool_use_blocks_then_allows(tmp_path: Path) -> None:
     )
     argv = _registered_argv(ws)
 
-    state_path = ws / ".harness" / "state.yaml"
-
-    def set_state(name: str) -> None:
-        write_state_yaml(
-            state_path,
-            {"c1": ChangeState(change_id="c1", current_state=name)},
-            last_reduced_event_id="ev_x",
-        )
-
     def run_hook() -> subprocess.CompletedProcess[str]:
         # Spawn the EXACT registered argv (no shell, as Claude Code does) with the
         # Claude-Code JSON payload on stdin, from inside the workspace so the hook
@@ -110,9 +103,68 @@ def test_pre_tool_use_blocks_then_allows(tmp_path: Path) -> None:
         )
 
     # Blocking state → exit 2 (Claude Code BLOCK) — decided in-process, no host.
-    set_state("INTENT_DECLARED")
+    changes.ensure_switched(ws)
+    seed(ws, "c1", "INTENT_DECLARED")
     assert _wait_for_returncode(run_hook, 2) == 2, "expected BLOCK (exit 2) in INTENT_DECLARED"
 
     # Advance to an allowing state → exit 0 (ALLOW).
-    set_state("PLAN_APPROVED")
+    append_raw(ws, "c1", event_line("c1", "plan_ready") + event_line("c1", "plan_approved"))
     assert _wait_for_returncode(run_hook, 0) == 0, "expected ALLOW (exit 0) in PLAN_APPROVED"
+
+
+def _break_nothing(ws: Path) -> None:
+    pass
+
+
+def _unknown_field(ws: Path) -> None:
+    path = _layout.change_summary(ws, "c1")
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    summary["state"]["unknown_field"] = 1
+    path.write_text(json.dumps(summary), encoding="utf-8")
+
+
+def _no_summary(ws: Path) -> None:
+    _layout.change_summary(ws, "c1").unlink()
+
+
+def _broken_summary(ws: Path) -> None:
+    _layout.change_summary(ws, "c1").write_text('{"version": "change-summ', encoding="utf-8")
+
+
+def _no_list(ws: Path) -> None:
+    _layout.finished_changes(ws).unlink()
+
+
+def _broken_list(ws: Path) -> None:
+    _layout.finished_changes(ws).write_text("[]", encoding="utf-8")
+
+
+def _former_state_yaml(ws: Path) -> None:
+    """The file older releases decided on, as issue #179 found it."""
+    (ws / ".harness" / "state.yaml").write_text(
+        "changes:\n  c1:\n    change_id: c1\n    current_state: PLAN_REJECTED\n"
+        "    unknown_field: 1\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("fault", [
+    _break_nothing, _unknown_field, _no_summary, _broken_summary, _no_list, _broken_list,
+    _former_state_yaml])
+def test_a_broken_cache_does_not_open_the_gate(tmp_path: Path, fault: object) -> None:
+    """Issue #179: a Change in PLAN_REJECTED keeps blocking source edits, and keeps
+    allowing its own plan document, whatever happens to what is derived from its log."""
+    seed(tmp_path, "c1", "PLAN_REJECTED", plan_artifacts=["docs/plans/c.md"])
+    seed(tmp_path, "done", "ARCHIVED", at="2026-07-03T00:00:00Z")
+    changes.refresh(tmp_path)
+    (tmp_path / "docs" / "plans").mkdir(parents=True)
+    (tmp_path / "docs" / "plans" / "c.md").write_text("plan\n")
+    fault(tmp_path)  # type: ignore[operator]
+
+    def hook(file: str) -> subprocess.CompletedProcess[str]:
+        payload = {"tool_name": "Edit", "tool_input": {"file_path": str(tmp_path / file)}}
+        return subprocess.run(["keepsail-hook", "--agent", "claude-code"], cwd=tmp_path,
+                              input=json.dumps(payload), text=True, capture_output=True)
+
+    source = hook("src/foo.py")
+    assert source.returncode == 2
+    assert "PLAN_REJECTED" in source.stderr
+    assert hook("docs/plans/c.md").returncode == 0

@@ -2,9 +2,10 @@
 
 Walks a workspace and collects every `<keyword><id>` sentinel comment present in
 source, where `<keyword>` is supplied by the caller. The current callers are
-`decision check` and `decision show`, which pass `@decision:` to locate decision
-anchors in the codebase. The keyword is a required argument: the scanner makes no
-assumption about which anchor namespace it is asked to find.
+`knowledge check` and `knowledge reconcile` (core/reconcile.py), which pass
+`@knowledge:` to locate record anchors in the codebase. The keyword is a required
+argument: the scanner makes no assumption about which anchor namespace it is asked
+to find.
 
 Both the regex and the git-aware file walk live here in core/ so callers cannot
 drift apart. The scanner is intentionally pure — it has no notion of events,
@@ -13,7 +14,7 @@ state, or any particular consumer.
 Contract (pure function, no side effects):
 - Input:  workspace root `Path`, required `keyword`, optional glob filters.
 - Output: a `set[str]` of anchor IDs found across all matched files.
-- Does NOT emit events, does NOT touch state.yaml, does NOT write any file.
+- Does NOT emit events, does NOT write any file.
 - Reads files only; safe to call concurrently with other readers.
 
 File discovery:
@@ -71,14 +72,15 @@ def _list_files(root: Path) -> list[Path]:
     the git binary is unavailable.
     """
     try:
-        out: subprocess.CompletedProcess[str] = subprocess.run(
-            ["git", "ls-files"],
+        # -z: literal, unquoted paths (Git quotes non-ASCII names in line mode), the
+        # same form the commit-side `git grep -z` reads.
+        out: subprocess.CompletedProcess[bytes] = subprocess.run(
+            ["git", "ls-files", "-z"],
             cwd=root,
             capture_output=True,
-            text=True,
             check=True,
         )
-        return [root / line for line in out.stdout.splitlines() if line.strip()]
+        return [root / name for name in out.stdout.decode("utf-8").split("\0") if name]
     except (subprocess.CalledProcessError, FileNotFoundError):
         # Not a git repo (or git not installed): walk visible files only.
         # Skip any path containing a dot-prefixed segment so `.git/`, `.venv/`,
@@ -125,9 +127,9 @@ def scan_sentinel_locations(
     Args:
         root: directory to scan (typically the workspace root).
         file_globs: optional list of glob patterns to restrict which files are read.
-        keyword: anchor prefix to match (e.g. ``@decision:``).
+        keyword: anchor prefix to match (e.g. ``@knowledge:``).
         exclude_globs: optional list of glob patterns (relative to ``root``) for
-            files to skip entirely (e.g. ``["docs/decisions/**"]``).
+            files to skip entirely (e.g. ``["docs/knowledge/**"]``).
     """
     pattern = _build_re(keyword)
     locations: dict[str, list[tuple[str, int]]] = {}
@@ -169,9 +171,9 @@ def scan_sentinels(
             "filter to nothing" (returns empty set) — pass `None` if you want
             "no filter." The sentinels `"**/*"` and `"**"` are treated as
             "match all" because fnmatch does not implement recursive `**`.
-        keyword: anchor prefix to match (e.g. ``@decision:``).
+        keyword: anchor prefix to match (e.g. ``@knowledge:``).
         exclude_globs: optional list of glob patterns (relative to ``root``) for
-            files to skip entirely (e.g. ``["docs/decisions/**"]``).
+            files to skip entirely (e.g. ``["docs/knowledge/**"]``).
 
     Returns:
         A set of anchor IDs (the ``<id>`` portion after the keyword).

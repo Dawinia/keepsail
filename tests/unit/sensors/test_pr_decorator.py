@@ -337,7 +337,7 @@ def test_check_idempotent_on_rerun(tmp_path: Path) -> None:
     def fake_edit(pn: int, body: str) -> None:
         bodies.append(body)
 
-    def fake_build(cid: str, root: Path) -> str:
+    def fake_build(cid: str, root: Path, *, log: object = None) -> str:
         return new_block
 
     with (

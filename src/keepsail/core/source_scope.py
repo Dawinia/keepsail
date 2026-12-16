@@ -10,12 +10,14 @@ from pathlib import Path
 
 import yaml
 
+from keepsail.core.paths import source_paths_path
+
 DEFAULT_INCLUDE: list[str] = ["**/*"]
 DEFAULT_EXCLUDE: list[str] = ["docs/**"]
 
 
 def source_paths_file(workspace_root: Path) -> Path:
-    return workspace_root / ".harness" / "source-paths.yaml"
+    return source_paths_path(workspace_root)
 
 
 def load_source_scope(workspace_root: Path) -> tuple[list[str], list[str]]:

@@ -4,6 +4,7 @@ from pathlib import Path
 from click.testing import CliRunner
 
 from keepsail.cli import main
+from tests.change_logs import all_lines, log, write_lines
 
 
 def _init(tmp_path: Path):
@@ -25,7 +26,7 @@ def test_change_start_emits_intent_declared(tmp_path: Path):
         ],
     )
     assert r.exit_code == 0
-    events_file = tmp_path / ".harness" / "events.jsonl"
+    events_file = log(tmp_path, "2026-05-27-add-foo")
     assert events_file.exists()
     line = events_file.read_text().splitlines()[0]
     assert json.loads(line)["type"] == "intent_declared"
@@ -208,7 +209,7 @@ def test_change_resume_recent_events_chronological_and_capped(tmp_path: Path):
     """Recent events: filtered by slug, chronological (oldest→newest), max 20.
 
     Strategy: write 25 raw events for slug "ch1" + 5 noise events for "other"
-    directly to events.jsonl (bypasses lifecycle validation — we're testing the
+    directly to the Change logs (bypasses lifecycle validation — we're testing the
     tailer, not the writer). Verify resume returns exactly 20 events, all for
     "ch1", in append order.
     """
@@ -218,7 +219,6 @@ def test_change_resume_recent_events_chronological_and_capped(tmp_path: Path):
     # cleanest way is to start it once via the CLI, then append raw events.
     runner.invoke(main, ["--workspace", str(tmp_path), "change", "start", "ch1"])
 
-    events_file = tmp_path / ".harness" / "events.jsonl"
     # Append 24 more "intent_redeclared" events for ch1 (legal repeat per
     # transitions table) — we just need ANY known event for the tail count.
     extra_lines = []
@@ -243,8 +243,7 @@ def test_change_resume_recent_events_chronological_and_capped(tmp_path: Path):
             "framework": "plain",
             "payload": {},
         }))
-    with events_file.open("a") as f:
-        f.write("\n".join(extra_lines) + "\n")
+    write_lines(tmp_path, extra_lines)
 
     r = runner.invoke(
         main,
@@ -297,7 +296,7 @@ def test_change_resume_scope_with_newlines_escapes_safely(tmp_path: Path):
 
     Setup: start ch1 via CLI (so it exists in derived state + transitions table
     is happy), then append a raw `plan_ready` event with a multi-line scope
-    value directly to events.jsonl (same pattern as
+    value directly to the Change log (same pattern as
     test_change_resume_recent_events_chronological_and_capped — bypasses
     emit-time validation which we're not testing here).
     """
@@ -305,7 +304,6 @@ def test_change_resume_scope_with_newlines_escapes_safely(tmp_path: Path):
     runner = CliRunner()
     runner.invoke(main, ["--workspace", str(tmp_path), "change", "start", "ch1"])
 
-    events_file = tmp_path / ".harness" / "events.jsonl"
     plan_ready_event = json.dumps({
         "event_id": "01H000000000000000000PLAN1",
         "type": "plan_ready",
@@ -321,8 +319,7 @@ def test_change_resume_scope_with_newlines_escapes_safely(tmp_path: Path):
             "tier_hint": "normal",
         },
     })
-    with events_file.open("a") as f:
-        f.write(plan_ready_event + "\n")
+    write_lines(tmp_path, [plan_ready_event])
 
     r = runner.invoke(
         main, ["--workspace", str(tmp_path), "change", "resume", "ch1"]
@@ -350,7 +347,7 @@ def test_change_resume_scope_with_newlines_escapes_safely(tmp_path: Path):
 # -------------------- Task 8: `change resume` no-arg active-change mode ------
 #
 # `change resume` with NO slug resolves the active change (most recently active non-terminal
-# change per `core.active_change.read_active_change_id`). This powers the Claude
+# change per `store.changes.governing_change`). This powers the Claude
 # Code SessionStart hook (best-effort context injection). Semantics:
 # - active change present  → prints that change's dump (same as `resume <slug>`)
 # - no active change       → empty stdout + exit 0 (nothing to inject)
@@ -384,7 +381,7 @@ def test_change_resume_no_arg_no_active_change_is_empty(tmp_path: Path):
 def test_change_resume_no_arg_active_terminal_only_is_empty(tmp_path: Path):
     """No-slug `resume` when the only change is terminal → empty + exit 0.
 
-    `read_active_change_id` returns None when every change is terminal
+    `governing_change` returns None when every change is terminal
     (ABANDONED here), so there is no active change to dump.
     """
     _init(tmp_path)
@@ -396,23 +393,24 @@ def test_change_resume_no_arg_active_terminal_only_is_empty(tmp_path: Path):
     assert r.output == ""
 
 
-def test_change_resume_no_arg_skew_does_not_trigger_exit_2(tmp_path: Path):
-    """If state.yaml names an active change absent from derived events (skew),
-    the no-arg path prints nothing + exits 0 — it must NOT fall through to the
-    explicit-slug unknown-slug exit-2 guard.
-
-    Setup: start ch1 (so state.yaml resolves ch1 active), then truncate
-    events.jsonl so derive_state no longer knows ch1. The no-arg resolution
-    still finds ch1 in state.yaml but it's missing from derived state.
-    """
+def test_change_resume_no_arg_says_when_the_active_change_is_unknown(tmp_path: Path):
+    """When which Change governs cannot be established, the no-arg path (the
+    SessionStart hook) says so on stdout with exit 0, so the hook delivers it:
+    never silence, which a session would read as "no active Change"."""
     _init(tmp_path)
     runner = CliRunner()
     runner.invoke(main, ["--workspace", str(tmp_path), "change", "start", "ch1"])
-    # Truncate events so derive_state() yields {} — state.yaml still names ch1.
-    (tmp_path / ".harness" / "events.jsonl").write_text("")
+    log(tmp_path, "ch1").unlink()  # its summary still says it exists
     r = runner.invoke(main, ["--workspace", str(tmp_path), "change", "resume"])
     assert r.exit_code == 0
-    assert r.output == ""
+    assert "the active Change is unknown" in r.stdout
+    assert "'ch1'" in r.stdout and "Restore the log" in r.stdout
+    assert "no active Change" not in r.stdout
+    r = runner.invoke(main, ["--workspace", str(tmp_path), "--json", "change", "resume"])
+    assert r.exit_code == 0
+    envelope = json.loads(r.stdout)
+    assert envelope["status"] == "fail"
+    assert envelope["errors"][0]["code"] == "not_established"
 
 
 def test_change_resume_explicit_unknown_slug_still_exits_2(tmp_path: Path):
@@ -431,8 +429,7 @@ def test_change_resume_explicit_unknown_slug_still_exits_2(tmp_path: Path):
 
 # --- HG-12 cut 1: author identity on intent_declared ------------------------- #
 def _last_event(tmp_path: Path, *, type: str, change_id: str):
-    lines = (tmp_path / ".harness" / "events.jsonl").read_text().splitlines()
-    evs = [json.loads(x) for x in lines if x.strip()]
+    evs = [json.loads(x) for x in all_lines(tmp_path)]
     return [e for e in evs if e["type"] == type and e["change_id"] == change_id][-1]
 
 

@@ -1,8 +1,8 @@
-"""`state` subgroup — inspect / rebuild the derived state.yaml.
+"""`state` subgroup — inspect / rebuild what is derived from the Change logs.
 
 Per cli-command-surface §3.6:
-- `state rebuild` — re-runs the reducer (Task 1.6) and rewrites state.yaml
-  (Task 1.7) atomically. `--dry-run` prints derived state to stdout without
+- `state rebuild` — folds every Change's log again and rewrites its summary and the
+  list of finished Changes. `--dry-run` prints derived state to stdout without
   touching disk; `--verify` is a forward-compat no-op in v0.1 (the wiring of
   rebuild-then-verify-in-one-shot is deferred — operators chain the commands).
 - `state verify` — invariant checker. Replays events.jsonl through the
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import click
 
@@ -26,24 +27,21 @@ from keepsail.cli.output import json_envelope
 from keepsail.core.events import (
     KNOWN_EVENT_TYPES,
     EventSchemaError,
-    effective_event_lines,
     parse_event_line,
 )
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
     find_harness_root,
-    state_path,
 )
 from keepsail.core.reducer import derive_state
-from keepsail.core.state_yaml import write_state_yaml
 from keepsail.core.transitions import INVALID, compute_target_state
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from keepsail.store import changes
 
 
 @click.group("state")
 def state_group() -> None:
-    """Inspect / rebuild the derived state.yaml."""
+    """Inspect / rebuild the state derived from the Change logs."""
 
 
 @state_group.command("rebuild")
@@ -56,7 +54,7 @@ def state_group() -> None:
 )
 @click.pass_context
 def state_rebuild(ctx: click.Context, dry_run: bool, verify_flag: bool) -> None:
-    """Re-derive state.yaml from events.jsonl."""
+    """Rebuild every Change's summary and the list of finished Changes from the logs."""
     # `verify_flag` is intentionally unread in v0.1 — kept for forward-compat
     # so operators can pre-write `state rebuild --verify` muscle-memory.
     # v0.2 will wire it through to invoke state_verify after the write.
@@ -69,27 +67,13 @@ def state_rebuild(ctx: click.Context, dry_run: bool, verify_flag: bool) -> None:
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    derived = derive_state(events_path(root))
-    # last_reduced_event_id semantics per spec §3.8.2 + §3.8.3: the literal
-    # event_id of the last non-blank parseable effective event, including a
-    # completion transaction's events. v0.1 uses this as audit metadata; Phase 2
-    # daemon consumers will rely on it for short-circuit decisions.
-    last_id = ""
-    events_file = events_path(root)
-    if events_file.exists():
-        lines = events_file.read_bytes().decode("utf-8").splitlines(keepends=True)
-        for line in effective_event_lines(lines):
-            if not line.strip():
-                continue
-            try:
-                last_id = parse_event_line(line).event_id
-            except EventSchemaError:
-                continue
     if dry_run:
-        for cid, cs in derived.items():
-            click.echo(f"{cid}\t{cs.current_state}\t{cs.last_event_type}")
+        for log in changes.read_all(root):
+            for cid, cs in derive_state(log).items():
+                click.echo(f"{cid}\t{cs.current_state}\t{cs.last_event_type}")
         sys.exit(EXIT_OK)
-    write_state_yaml(state_path(root), derived, last_reduced_event_id=last_id)
+    changes.refresh(root, full=True)
+    derived = changes.change_ids(root)
     if ctx.obj.get("json"):
         click.echo(
             json_envelope(
@@ -123,18 +107,17 @@ def state_verify(ctx: click.Context) -> None:
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    f = events_path(root)
+    logs = changes.read_all(root)
     violations: list[str] = []
     parsed_events = []
-    if f.exists():
-        for ln, line in enumerate(effective_event_lines(
-                f.read_bytes().decode("utf-8").splitlines(keepends=True)), start=1):
+    for log in logs:
+        for ln, line in enumerate(log.effective_lines, start=1):
             if not line.strip():
                 continue
             try:
                 parsed_events.append(parse_event_line(line))
             except EventSchemaError as e:
-                violations.append(f"line {ln}: malformed event ({e})")
+                violations.append(f"{log.change_id} line {ln}: malformed event ({e})")
 
     # Check transition legality by replaying through the table directly
     # (independent of the reducer's tolerance — verify is strict).
@@ -150,8 +133,11 @@ def state_verify(ctx: click.Context) -> None:
             states_per_change[ev.change_id] = new
 
     # Reducer idempotency check (invariant 1 of §3.8.5).
-    s1 = derive_state(f)
-    s2 = derive_state(f)
+    s1: dict[str, Any] = {}
+    s2: dict[str, Any] = {}
+    for log in logs:
+        s1.update(derive_state(log))
+        s2.update(derive_state(log))
     if s1 != s2:
         violations.append(
             "reducer not idempotent (derive_state(events) != derive_state(events))"
@@ -184,4 +170,75 @@ def state_verify(ctx: click.Context) -> None:
         )
     else:
         click.echo(f"state verify: clean ({len(parsed_events)} events, {len(s1)} changes)")
+    sys.exit(EXIT_OK)
+
+
+@state_group.command("switch")
+@click.option("--abandon-open", is_flag=True,
+              help="Owner only: leave the former log's unfinished Changes behind (recorded).")
+@click.pass_context
+def state_switch(ctx: click.Context, abandon_open: bool) -> None:
+    """Switch this workspace to per-Change logs (plan C1.4).
+
+    Without --abandon-open this only reports whether the switch can happen. With
+    it, the owner confirms interactively that the former log's unfinished Changes
+    are left behind; the confirmation and the list are kept in the switch record.
+    """
+    from keepsail.store.changes import (
+        LogSwitchError,
+        ensure_switched,
+        open_legacy_changes,
+        switch_abandoning,
+        switch_recorded,
+    )
+
+    try:
+        root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
+    except HarnessNotInitialized as e:
+        click.echo(format_error(subcommand="state switch", message=e.message, hint=e.hint),
+                   err=True)
+        sys.exit(EXIT_NO_CONFIG)
+    if not abandon_open:
+        try:
+            ensure_switched(root)
+        except LogSwitchError as exc:
+            click.echo(format_error(subcommand="state switch", message=exc.message,
+                                    hint=exc.hint), err=True)
+            sys.exit(EXIT_VALIDATION)
+        click.echo("state switch: per-Change logs in use")
+        sys.exit(EXIT_OK)
+    if switch_recorded(root):
+        # After the switch the former log is never read again.
+        click.echo("state switch: per-Change logs already in use")
+        sys.exit(EXIT_OK)
+    try:
+        _, open_changes = open_legacy_changes(root)
+    except LogSwitchError as exc:
+        click.echo(format_error(subcommand="state switch", message=exc.message,
+                                hint=exc.hint), err=True)
+        sys.exit(EXIT_VALIDATION)
+    if open_changes:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            click.echo(format_error(subcommand="state switch",
+                                    message="abandoning Changes needs the owner at a terminal"),
+                       err=True)
+            sys.exit(EXIT_VALIDATION)
+        click.echo("Unfinished Changes in .harness/events.jsonl: " + ", ".join(open_changes))
+        phrase = f"abandon {len(open_changes)}"
+        typed = click.prompt(f"Type '{phrase}' to leave them behind", default="",
+                             show_default=False)
+        if typed.strip() != phrase:
+            click.echo(format_error(subcommand="state switch", message="not confirmed"),
+                       err=True)
+            sys.exit(EXIT_VALIDATION)
+        confirmation = f"interactive '{phrase}'"
+    else:
+        confirmation = ""
+    try:
+        record = switch_abandoning(root, confirmed=open_changes, confirmation=confirmation)
+    except LogSwitchError as exc:
+        click.echo(format_error(subcommand="state switch", message=exc.message,
+                                hint=exc.hint), err=True)
+        sys.exit(EXIT_VALIDATION)
+    click.echo(f"state switch: per-Change logs in use; abandoned {record['abandoned']}")
     sys.exit(EXIT_OK)

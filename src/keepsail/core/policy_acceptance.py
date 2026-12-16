@@ -19,22 +19,24 @@ from keepsail.core.approval import (
     validate_approval,
 )
 from keepsail.core.risk_boundary import (
+    CANDIDATE_WORKFLOWS_FIELD,
     RiskBoundary,
-    compare_risk_boundary,
+    delivery_risk_boundary,
     require_risk_boundary_declaration,
     validate_acceptance_payload,
 )
 from keepsail.core.scope_match import resolve_commit
 
 
-def expected_acceptance(root: Path, state: Any) -> tuple[RiskBoundary, dict[str, Any]]:
+def expected_acceptance(root: Path, state: Any, *, accept_candidate_workflows: bool = False,
+                        ) -> tuple[RiskBoundary, dict[str, Any]]:
     if state is None:
         raise ApprovalError("policy accept requires an existing Change")
     base = resolve_contract_base(root)
     head = resolve_commit(root)
     # The trusted policy is checked first: a signed-plan base is refused with its
     # migration guidance before any Change-specific condition.
-    boundary = compare_risk_boundary(root, base=base, head=head)
+    boundary = delivery_risk_boundary(root, base=base, head=head)
     if has_unresolved_candidate(state) or state.current_state in {
         "AWAITING_PLAN_REVIEW", "PLAN_REJECTED",
     }:
@@ -43,19 +45,26 @@ def expected_acceptance(root: Path, state: Any) -> tuple[RiskBoundary, dict[str,
     if not isinstance(state.effective_approval, dict):
         raise ApprovalError("policy accept requires an effective plan approval")
     approval = validate_approval(state.effective_approval, change_id=state.change_id)
-    if boundary is None:
-        raise ApprovalError("the trusted base has no enabled policy; the first enabled policy is "
+    if not boundary.changed and boundary.base.state != "enabled":
+        raise ApprovalError("the trusted base has no enabled policy and the committed HEAD does "
+                            "not change the required checks; the first enabled policy is "
                             "adoption (`keepsail init` or `keepsail policy enable`), not a "
                             "policy accept")
     if not boundary.changed:
         raise ApprovalError("the committed HEAD changes neither the recognition policy nor the "
                             "required checks; there is nothing to accept")
     require_risk_boundary_declaration(approval["subject"], change_id=state.change_id)
+    if accept_candidate_workflows and not boundary.workflow_changes:
+        raise ApprovalError("--accept-candidate-workflows applies only when this Change modifies "
+                            "a workflow file listed by a CI-sourced required check")
     return boundary, boundary.acceptance(change_id=state.change_id,
-                                         plan_subject_id=approval["subject_id"])
+                                         plan_subject_id=approval["subject_id"],
+                                         accept_candidate_workflows=accept_candidate_workflows)
 
 
 def validate_new_acceptance(root: Path, state: Any, payload: object) -> None:
-    _, expected = expected_acceptance(root, state)
-    if validate_acceptance_payload(payload) != expected:
+    checked = validate_acceptance_payload(payload)
+    _, expected = expected_acceptance(
+        root, state, accept_candidate_workflows=checked.get(CANDIDATE_WORKFLOWS_FIELD) is True)
+    if checked != expected:
         raise ApprovalError("policy acceptance does not match the recomputed change")

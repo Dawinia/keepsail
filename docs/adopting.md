@@ -28,6 +28,6 @@ code, fails on a counterexample). From then on, violating code is blocked in CI.
 ## Where this fits the lifecycle
 
 Adopting is orthogonal to the per-change lifecycle in [Concepts](concepts.md):
-you lock rules once (they live in `docs/decisions/`), and every subsequent change
-is checked against them by `keepsail decision check`. New to the lifecycle
+you lock rules once (they live in `docs/knowledge/`), and every subsequent change
+is checked against them by `keepsail knowledge check`. New to the lifecycle
 itself? Start with the [Getting started](getting-started.md) walkthrough.

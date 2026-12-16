@@ -39,22 +39,30 @@ work betrays a human decision it surfaces back to the human and can't be launder
 
 ## 2. The data plane: event-sourced
 
-The system of record is an **append-only event log**, `.harness/events.jsonl`. Every
-meaningful act — a change declared, a plan approved, an implementation completed, a
-PR merged — is an immutable event. Nothing mutates events; new facts are appended.
+The system of record is an **append-only event log per Change**,
+`.harness/changes/<change-id>/events.jsonl` (the former single log
+`.harness/events.jsonl` is kept untouched as history). Every meaningful act — a
+change declared, a plan approved, an implementation completed, a PR merged — is an
+immutable event. Nothing mutates events; new facts are appended.
 
-Current state is **derived, never authoritative**: `state.yaml` is a cache produced
-by a **pure fold** over the event log (`compute_target_state`). Any state can be
-reproduced by replaying the log (`keepsail state rebuild`), which is also how
-correctness is checked (`state verify`). This is the backbone that makes the gates
-trustworthy — there is no hidden mutable state for an agent to corrupt; the trail is
-the truth.
+Current state is **derived, never authoritative**: each Change's `summary.json` is a cache
+produced by a **pure fold** over the Change's log (`compute_target_state`), and the list of
+finished Changes (`changes/.finished.json`) records a fact that cannot expire, since no event
+leaves a terminal state. Neither can make a Change look absent: a summary that is damaged
+anywhere (its checksum tells), stale or of another form is re-folded, and a Change missing
+from the list is only read once more. Any state can be reproduced by replaying the log
+(`keepsail state rebuild`), which is also how correctness is checked (`state verify`).
+This is the backbone that makes the gates trustworthy — there is no hidden mutable state
+for an agent to corrupt; the trail is the truth.
 
 ```
-acts → append → events.jsonl ──pure fold──▶ state.yaml (cache)
+acts → append → changes/<id>/events.jsonl ──pure fold──▶ summary.json (cache)
+                                   │                          │
+                                   ▼                          ▼
+                     store.governing: which unfinished Change governs, in what state
                                    │
                                    ▼
-                          gates read derived state
+                        edit gate, and commands not told their Change
 ```
 
 ## 3. The lifecycle state machine
@@ -72,7 +80,7 @@ The lifecycle is **plain-mode complete via the CLI** (`change start`, `plan read
 `review import`, `implementation start|record`, `done`, `attest write`, and
 `on-merge`). Review execution is outside the core: an owner-recognized external
 process produces a structured conclusion, and keepsail imports the exact
-subject, conclusion, and provenance; no retained original is required. There is no active
+subject, conclusion, provenance, and original evidence. There is no active
 producer, model profile, round, retry, or TTY reviewer executor. A skipped
 review is disclosure only; it is not a plan authority or review approval.
 
@@ -83,13 +91,17 @@ Two enforcement paths, sorted by how hard they are:
 - **Hot-path (local, fast feedback — in-process):** the Claude Code adapter (and
   the experimental Codex adapter) installs a **PreToolUse** hook
   (`keepsail-hook`) that makes the gate decision
-  **in-process** (`core.state_snapshot` → `gates.pre_tool_use.PreToolUseGate`) before
-  every `Edit`/`Write`. No background daemon is required; the gate always enforces by
-  reading `state.yaml` directly (one parse, never-raises, fail-open only on a missing
-  or corrupt workspace). The **optional observer host** (`keepsail observe start`)
+  **in-process** (`store.governing` → `gates.pre_tool_use.PreToolUseGate`) before
+  every `Edit`/`Write`. No background daemon is required. The query has three answers: a
+  Change and its state, "no unfinished Change" (allow), or "cannot be established", with
+  what could not be read and the way out. The last one, like any error on the way to a
+  decision, blocks. The query takes no lock, writes nothing, opens no file of a Change known
+  to be finished, and each answer held at one instant of the query. A workspace without
+  `.harness/` and a call shape the hook does not understand are allowed. The **optional observer host** (`keepsail observe start`)
   runs watchdog observers that emit lifecycle events, but the gate does not depend on
   it. A file-based kill switch (`.harness/gate-disabled`) disables enforcement;
-  `Bash` is never gated, so the switch is always reachable.
+  `Bash` is never gated, so the switch is always reachable. A bypass is recorded in the
+  Change that governs; when it cannot be recorded, the hook says so to its caller.
 - **Cold-path (CI, un-bypassable):** the bundled `keepsail.yml` workflow runs
   eight jobs — `pr-decorate`, `pr-validate`, `verification`, `attest-verify`,
   `candidate-acceptance`, `on-merge`, `decision-check` and `doc-check`. The gates
@@ -122,41 +134,50 @@ Adapters keep the core framework- and agent-agnostic:
   `.harness/review-profiles.local.yaml` remain historical configuration for old
   streams; new Changes do not load them to choose producers or models. Once an
   owner enables a concrete recognition policy, `review import` validates the
-  immutable plan/code subject, explicit approve/reject conclusion, and
-  provenance. Failed, empty, stale, or unrecognized output
+  immutable plan/code subject, explicit approve/reject conclusion, provenance,
+  and retained original evidence. Failed, empty, stale, or unrecognized output
   cannot become authority.
 
 ## 6. Verification
 
-`verify` / `done` run the **verification runner** over three layers, all configured
-in `.harness/verification.yaml`: **baseline** checks (lifecycle ordering,
-scope-vs-plan), **adapter-provided** checks (e.g. OpenSpec strict validate), and
-**user** checks. `done` runs `verify` internally and, on pass, advances the change to
-`AWAITING_CODE_REVIEW` when the active policy requires review; otherwise it records
-the policy-bound no-review decision and reaches `READY_TO_MERGE`. Checks are
-fail-closed and report per-check verdicts.
+Required checks are configured in `.harness/verification.yaml` in three layers:
+**baseline** checks (lifecycle ordering, scope-vs-plan), **adapter-provided** checks
+(e.g. OpenSpec strict validate), and **user** checks. Each check declares the source
+of its conclusion. A **local** check (a command) is run by `verify` through the
+**verification runner**; its conclusion is bound to the checked commit's product tree
+and the check's definition digest, and an existing passing conclusion for the same
+tree and definition is reused instead of run again. A **ci** check names a workflow
+file and exact check-run names; `checks import` reads the host's check runs for the
+candidate commit and records their conclusions in the same `check-conclusions/v1`
+shape, with the raw API response as retained evidence. `done` only freezes the
+candidate (keepsail's own baseline checks, then `implementation_complete`); it
+advances to `AWAITING_CODE_REVIEW` when the active policy requires review, otherwise
+it records the policy-bound no-review decision and reaches `READY_TO_MERGE`. The
+merge gate re-verifies the conclusions offline (source and definition against the
+trusted base, every check passed, product tree equal to the merged head, evidence
+digests and the facts parsed from them).
 
 ## 7. Decision conformance — the core "decisions bind code" subsystem
 
 This is keepsail's distinctive niche: holding code to the decisions a human
 ratified. It is built as a stack of increasingly strong rungs, all surfaced through
-one command, `decision check` (run locally as a sensor + in CI as the gate):
+one command, `knowledge check` (run locally as a sensor + in CI as the gate):
 
-- **Decision records + anchors** — ratified records in `docs/decisions/<id>.md`
-  (states: proposed / ratified / superseded / retired); `@decision:<id>` code
-  anchors root in a ratified record. `decision check` enforces **referential
+- **Knowledge records + anchors** — records in `docs/knowledge/<id>.md` (the
+  directory is configurable; states: proposed / ratified / superseded / retired);
+  `@knowledge:<id>` code anchors root in a ratified record. `knowledge check` enforces **referential
   integrity** (anchor → no ratified record = block; ratified record → no anchor =
   warn).
 - **Text-lock** (the *decision* end) — `ratify` freezes a SHA-256 of a
   minimally-normalized body; a later body change without re-ratify is an integrity
-  violation (highest-priority block). Re-ratify is the only unlock, and it lands in
+  violation (highest-priority block). A new recognition is the only unlock, and it lands in
   the git diff. Closes the "AI softens the ratified claim to excuse its code" hole.
 - **Executable checks** (the *code* end) — a decision may carry an inline runnable
   check + a counterexample (both in the body, so the text-lock hash covers them for
   free). At `ratify` a **two-sided bite-test** proves the check is real: it must pass
   on the current tree (run unfiltered, which also self-detects an over-wide check
   that would scan its own counterexample) and fail with the counterexample
-  materialized in a throwaway sandbox. `decision check` then runs each check; a
+  materialized in a throwaway sandbox. `knowledge check` then runs each check; a
   violation blocks. `--changed` narrows to checks whose anchored files moved (local
   speed; non-git falls back to full — never under-runs).
 
@@ -167,27 +188,31 @@ regen-diff > prose rationale*) and a **sedimentation** arm (feedforward: capturi
 decaying knowledge). keepsail builds the conformance arm; the sedimentation arm
 is a future subsystem, not yet implemented. The **checkability tiers** flow from
 this: tier-1 (runnable check → hard anchor, can block); tier-2 (acceptance criterion,
-independent re-review); tier-3 (no executable predicate). These tiers describe
+re-reviewed by each Change that modifies its anchored code — a `knowledge reconcile`
+statement in that Change's trace, required by the merge gate); tier-3 (no executable predicate). These tiers describe
 checkability. They do not lower an applicable constraint's authority: an unchecked
 constraint remains binding and its semantic assessment belongs to the recognized
-process. `decision check` prints the historical `hard:context` checkability ratio.
+process. `knowledge check` prints the historical `hard:context` checkability ratio.
 
 ### Explicit knowledge delivery
 
-The [knowledge CLI contract](knowledge.md) adds immutable knowledge versions,
-owner-recognized conclusions, explicit global/path/identity applicability,
-retained delivery and observable acquisition/agent statement separation. Changes
-recover supplied versions, effective approval references and unresolved impacts
-through `change resume`. Correction retains the old grounds; a recognized process
-decides continuation, adjustment or renewed approval. Execution reports do not
-replace actual verification or any code review required by the active policy.
+The [knowledge CLI contract](knowledge.md) delivers the same records to work:
+a ratified record that is global or matches a Change's paths is supplied with its
+text and recognition, and each Change keeps its own trace (deliveries, statements,
+challenges, observations, exemptions) in the local event log. Recognition is only by
+issuers the trusted policy names (`core/knowledge_records.py`); changing an effective
+constraint needs a person's authorization. A recognized change in the trusted base
+makes an in-flight Change's delivery stale, and it re-delivers and complies. Delivery is
+due before `plan_ready` (under the plan's scope estimate), the recognized review packet
+carries `knowledge export` for the exact subject, and session start renders the applicable
+records.
 
-The shared predicate is in `core/knowledge.py`; CLI, strict event emission and
-attestation use it. Cross-governing-Change knowledge is retained in a generated
-checkpoint event for pure Git attestation validation. The initial surface is one
-repository and the CLI. This does not implement full semantic recall, cross-repo
-knowledge authority, or interception of every agent tool. Policy activation is a
-separate owner decision; this implementation does not activate it for this repo.
+The shared predicate is in `core/knowledge.py` (a pure view over records, Change state
+and that Change's events); CLI, strict event emission and attestation use it. The merge
+gate reads records at the base and head commits only and replays only the Change's own
+knowledge events; no historical attestation or checkpoint is read. The initial surface
+is one repository and the CLI. This does not implement full semantic recall, cross-repo
+knowledge authority, or interception of every agent tool.
 
 The craft of *writing* a check that bites without false positives (brittle
 one-token signatures, scoping the grep to source paths, when to leave a decision
@@ -199,22 +224,30 @@ context-only) is taught in the **"Arming a decision"** recipe in the rendered
 Docs that have a generator (the CLI reference, the state-machine table) are the
 conformance arm's **regen-diff rung**: `doc check` regenerates and diffs them,
 blocking on drift (`--fix` rewrites). Registered in `.harness/derived-docs.yaml`.
+Prose docs listed there under `command_docs` (the walkthroughs and shipped skills) get one
+mechanical check: every `keepsail <command> [<subcommand>]` they show as code must name a
+real command, so a removed command cannot stay taught.
 Prose docs (this file, the README) have no ground truth and are deliberately **out of
 scope** — they are maintained by discipline, not gated. (That gap is the
 sedimentation arm's territory.)
 
 ## 9. Attestation
 
-`attest write` snapshots a change's complete, ordered event slice under
-`.harness/attestations/`: legacy evidence uses `<slug>.jsonl`, the knowledge
-protocol can use `v2/<slug>.jsonl`, and an active v2 delivery policy or an
-accepted risk-boundary change uses `v3/<slug>.jsonl`. The CI `attest-verify` job blocks a merge
-unless every changed file is covered by such an attestation. For a new-contract
-Change, the attestation must also carry an applicable plan approval, complete
-Git code subject, implementation coverage, and verification bound to that same
-subject. Code review or a no-review decision is required according to the active
-delivery policy. `review import` evidence must be recognized by the owner policy;
-no retained original is required. An empty result, failure to produce evidence, or old
+`attest write` writes one delivery record, `attestation/v4`, as a single canonical JSON
+line at `.harness/attestations/v4/<slug>.jsonl` (`core/attestation_v4.py`). It binds the
+trusted base, the base's recognition policy identity (none, `review-recognition/v1` or
+`review-recognition/v2`) and recognition bases, the owner's policy acceptance when the
+Change alters obligations, the check conclusions for the delivered product content, and a
+derived lifecycle snapshot (`lifecycle-snapshot/v4`, with a `knowledge-trace/v1`
+reference and the Change's own knowledge events) that the verifier replays. The CI
+`attest-verify` job blocks a merge unless every changed file is covered by such a record:
+an applicable plan approval, the recomputed Git code subject, implementation coverage, and
+passing required checks for exactly the merged product content. Code review or a no-review
+decision is required according to the trusted base's delivery policy. A diff that adds or
+modifies a file in an older format (`<slug>.jsonl`, `v2/`, `v3/`) is blocked; committed
+older files that the diff does not touch are ignored. A record is bound to its trusted
+base, so a moved target needs `attest write` again. `review import` evidence must be recognized by the owner policy and
+retain its original object; an empty result, failure to produce evidence, or old
 skip record is never treated as approval. This is a trail and floor, not
 cryptographic proof of the external process; see §11.
 
@@ -254,6 +287,26 @@ explicitly; no module keeps ledger state.
   checks) stays free of I/O; subprocess / sandbox / git / network live in dedicated
   modules (e.g. `core/check_runner.py`, `engineering/gh.py`, `daemon/` observer host).
   This keeps the load-bearing logic unit-testable and the trust surface small.
+- **One owner per runtime store**: every piece of runtime data keepsail writes under
+  `.harness/` (Change logs, their summaries and the list of finished Changes, context session
+  records, operation logs, gate-block records, verification archives, the observer
+  host's pid file and log) has exactly one owner module in `keepsail.store`. That
+  module alone decides the location, takes the locks and keeps reads consistent;
+  other code calls it by identity (a Change id, a session) and gets **values**
+  (immutable snapshots such as `ChangeLog`), never a runtime file path. Core
+  derivations take those values, not log paths, so all facts of one command come
+  from one read. Path text kept for display or as recorded evidence (e.g.
+  `summary_path`) is never used to open a file. Owner input under `.harness/` is
+  located only by `keepsail.core.paths`. Enforced by the `core-without-store` and
+  `store-private` import contracts and the static scan in
+  `tests/unit/store/test_runtime_store_guard.py` (a coarse denylist of literal forms;
+  every other form — strings computed at run time, values bound or passed before a
+  path is built — is left to review). The agent hosts' own configuration
+  (`.claude/`, `.codex/`) is the one exception: `keepsail.adapters.agent` owns it.
+  A command about one Change reads only that Change's log. Finding out which Change
+  governs, when none is named, is a question about the workspace, like a listing: it looks
+  at every unfinished Change, and lists the names of all (accepted by the owner on
+  2026-12-15; the cost grows with the number of Changes, without opening finished ones).
 - **Fail-closed**: ambiguity blocks. A check that times out, can't run, or emits
   garbage counts as a failure, not a pass.
 - **Layered hardness**: soft local sensors for the cooperative agent, hard
@@ -266,7 +319,8 @@ explicitly; no module keeps ledger state.
 |---|---|
 | Pure core (records, fold, checks) | `src/keepsail/core/` (`decisions.py`, `decision_check.py`, `check_runner.py`, `doc_check.py`, `anchor_scanner.py`, `frontmatter.py`, `source_scope.py`) |
 | CLI verbs | `src/keepsail/cli/` |
-| Lifecycle state / events | `src/keepsail/core/` (state fold) + `.harness/events.jsonl` |
+| Lifecycle state / events | `src/keepsail/core/` (state fold over values) + `.harness/changes/<id>/events.jsonl` |
+| Runtime stores (one owner module each) | `src/keepsail/store/` (`changes.py`, `governing.py` (its lock-free, read-only query for the hooks), `context.py`, `gate_blocks.py`, `operation_log.py`, `verification_results.py`, `daemon_files.py`; `_`-prefixed modules are private) |
 | Observer host (optional framework-event watcher) | `src/keepsail/daemon/` |
 | Adapters | `src/keepsail/adapters/` |
 | Sensors / verification | `src/keepsail/sensors/` |
@@ -284,7 +338,8 @@ keepsail deliberately does not claim more than it can guarantee
   against a determined owner. The hard guarantees are strongest **across actors**
   (a second contributor is bound by gates they didn't author).
 - **External-evidence ceiling.** Imported evidence proves only the exact subject,
-  conclusion, and provenance accepted by the owner-recognized process. It cannot prove an undeclared context was never read or cryptographically
+  conclusion, provenance, and original object accepted by the owner-recognized
+  process. It cannot prove an undeclared context was never read or cryptographically
   attest the physical producer. Explicit contradictions fail; absent evidence is
   not approval.
 - **AI-written checks can be shallow.** An executable check + counterexample is

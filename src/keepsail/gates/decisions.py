@@ -1,11 +1,13 @@
 """Single source of truth for the 10-state pre-tool-use gate matrix.
 
 This module is the **canonical** home of lifecycle-event-model §3.7's "Gate
-矩阵". Gate policy lives here in two literals: `PRE_TOOL_USE_DECISIONS` (the
-per-state default `(decision, reason)` matrix) and `PLAN_ARTIFACT_ALLOW_STATES`
-(the PLAN_REJECTED plan-artifact narrowing — HG-PLAN-AUTHORING). The in-process
+矩阵". Gate policy lives here in literals: `PRE_TOOL_USE_DECISIONS` (the
+per-state default `(decision, reason)` matrix) and its narrowings
+`PLAN_ARTIFACT_ALLOW_STATES` (the PLAN_REJECTED plan-artifact narrowing —
+HG-PLAN-AUTHORING), `PLAN_PATH_ALLOW_STATES` (the INTENT_DECLARED plan document)
+and `SCRATCH_ROOT` (the scratch area, every state). The in-process
 `keepsail.gates.pre_tool_use.PreToolUseGate` — used by both the
-`keepsail-hook` decision path and the `gate check` CLI — reads BOTH literals
+`keepsail-hook` decision path and the `gate check` CLI — reads these literals
 so the policy lives in exactly one module. The gate does NOT invent or fork policy
 — it only executes what this module declares. (Cold-path gates in Phase 12/13 read
 their own tables; the invariant is that no reader forks THESE.)
@@ -25,7 +27,6 @@ __all__ = [
 
 # 10-state decision table from lifecycle-event-model §3.7. Verbatim copy —
 # every (decision, reason) pair must match the spec's Gate 矩阵 exactly.
-# @decision:d-keepsail-single-gate-policy
 PRE_TOOL_USE_DECISIONS: dict[str, tuple[str, str]] = {
     "INTENT_DECLARED": ("block", "INTENT_DECLARED: plan not drafted yet"),
     "AWAITING_PLAN_REVIEW": ("block", "AWAITING_PLAN_REVIEW: plan review in progress"),
@@ -45,14 +46,13 @@ PRE_TOOL_USE_DECISIONS: dict[str, tuple[str, str]] = {
 # States whose default (above) is `block`, but where an edit to one of the change's
 # recorded plan artifacts (ChangeState.plan_artifacts — marked `.md` only) is ALLOWED:
 # the authorized in-gate plan-authoring path (HG-PLAN-AUTHORING). This lives HERE, in
-# the single policy module, so d-keepsail-single-gate-policy holds — the gate READS this set,
+# the single policy module, so every gate reader shares it — the gate READS this set,
 # it does not fork its own per-path policy. The exception can only NARROW `block` to a
 # specific allow for a marked `.md` the (reviewed) plan submission recorded; it never
 # widens to source. PLAN_REJECTED is the only state that both blocks by default and is
 # where plan revision legitimately happens (AWAITING_PLAN_REVIEW stays frozen;
 # INTENT_DECLARED has no recorded artifact yet; PLAN_APPROVED onward already allow all
 # edits, so the carve-out is moot there).
-# @decision:d-keepsail-single-gate-policy
 PLAN_ARTIFACT_ALLOW_STATES: frozenset[str] = frozenset({"PLAN_REJECTED"})
 
 # States whose default is `block` but where an edit to a path matching the owner's
@@ -62,7 +62,6 @@ PLAN_ARTIFACT_ALLOW_STATES: frozenset[str] = frozenset({"PLAN_REJECTED"})
 # authoring happens. PLAN_REJECTED deliberately does NOT appear here — it already has
 # the `plan_artifacts` carve-out above, whose "replaced wholesale on each plan_ready"
 # revocation semantics a second pattern-based source would dilute.
-# @decision:d-keepsail-single-gate-policy
 PLAN_PATH_ALLOW_STATES: frozenset[str] = frozenset({"INTENT_DECLARED"})
 
 # Per-change scratch area, allowed in EVERY state (including terminal ones). It is
@@ -72,7 +71,6 @@ PLAN_PATH_ALLOW_STATES: frozenset[str] = frozenset({"INTENT_DECLARED"})
 # will enter git as product") instead of a second per-state table. The gate appends
 # `/<change_id>/` and compares against the CANONICALIZED path, so `..` and symlink
 # escapes out of this prefix resolve elsewhere and block.
-# @decision:d-keepsail-single-gate-policy
 SCRATCH_ROOT: str = ".harness/scratch"
 
 # Only the explicitly selected Claude context integration consumes this tool set.
@@ -98,7 +96,7 @@ SUGGESTIONS: dict[str, str] = {
     # Both name `implementation reopen`, because both are states an agent reaches with
     # working code and a reason to touch it again — a finding to fold in, or something it
     # spotted while the reviewer was out. Before the verb existed the only route back was
-    # `plan redeclare` into a full plan cycle, and this repository's own state.yaml
+    # `plan redeclare` into a full plan cycle, and this repository's own history
     # carries two redeclares whose recorded reason is that there was nothing else.
     "AWAITING_CODE_REVIEW": (
         "Code is frozen during review; address feedback once it lands. To edit before "
@@ -117,5 +115,5 @@ SUGGESTIONS: dict[str, str] = {
 def entry_context_block(reasons: tuple[str, ...], *, state_available: bool = True) -> str | None:
     """Selected entry prerequisites only tighten an otherwise authorized edit."""
     if not state_available:
-        return "selected Change state unavailable"
+        return "selected Change state unavailable: " + "; ".join(reasons)
     return "context prerequisites: " + "; ".join(reasons) if reasons else None

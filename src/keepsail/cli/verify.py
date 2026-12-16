@@ -10,12 +10,12 @@ underlying VerificationRunner sensor DOES emit a `verification_passed` /
 Wiring: `verify` builds a one-shot `SensorDispatcher` holding only the builtin
 `VerificationRunner`, injects a `cli_verify` `Activity`, and reads the single
 `SensorResult` back. The dispatcher emits the verification event + refreshes
-state.yaml internally, so `verify` itself neither emits nor refreshes.
+the derived caches internally, so `verify` itself neither emits nor refreshes.
 
 Slug resolution (cli-command-surface convention, NOT git-branch parsing):
 explicit `<slug>` argument wins; else `--pr <num>` fetches the PR body, parses
 the §2.5 metadata block, and uses its ``Change`` field (Phase 14 Task 14.3);
-else the most recently active non-terminal change via `read_active_change_id`. Neither →
+else the unfinished Change that governs the work (`changes.governing_change`). Neither →
 EXIT_VALIDATION.
 
 ``--pr`` resolution failures are classified into exit codes by
@@ -67,15 +67,12 @@ import yaml
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.cli.verify_render import render_failure_summary
-from keepsail.core.active_change import read_active_change_id
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    events_path,
     find_harness_root,
     verification_yaml_path,
 )
 from keepsail.core.reducer import derive_state
-from keepsail.core.writer import EventWriter
 from keepsail.engineering import gh
 from keepsail.engineering.pr_metadata import (
     PrSlugLookupError,
@@ -99,6 +96,7 @@ from keepsail.sensors.verification_runner import (
     VerificationRunner,
     collectable_check_ids,
 )
+from keepsail.store import changes
 
 
 @click.command("verify")
@@ -124,6 +122,12 @@ from keepsail.sensors.verification_runner import (
     multiple=True,
     help="Run only checks with this id (repeatable).",
 )
+@click.option(
+    "--rerun",
+    is_flag=True,
+    help="Run every local check even when a passing conclusion for the same product "
+         "content and check definition is already recorded.",
+)
 @click.pass_context
 def verify_cmd(
     ctx: click.Context,
@@ -131,8 +135,16 @@ def verify_cmd(
     pr: str | None,
     layer: str | None,
     check: tuple[str, ...],
+    rerun: bool,
 ) -> None:
-    """Run verification checks for a change and report the verdict."""
+    """Run the local verification checks for a change and record their conclusions.
+
+    With an effective plan approval the trusted base's checks run against the
+    committed HEAD (the worktree must be clean before and after); a passing
+    conclusion already recorded for the same product content and check
+    definition is reused unless `--rerun` is given.  Checks whose source is CI
+    are not run here: import their conclusions with `keepsail checks import`.
+    """
     try:
         root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
     except HarnessNotInitialized as e:
@@ -191,7 +203,8 @@ def verify_cmd(
             )
             sys.exit(e.exit_code)
     else:
-        resolved = read_active_change_id(root)
+        governing = changes.governing_change(root)
+        resolved = governing.change_id if governing is not None else None
     if resolved is None:
         click.echo(
             format_error(
@@ -203,7 +216,10 @@ def verify_cmd(
         )
         sys.exit(EXIT_VALIDATION)
 
-    _cs = derive_state(events_path(root)).get(resolved)
+    # One view of the Change for the whole command: the precheck below and the
+    # runner (through the context) derive from the same read.
+    log = changes.read(root, resolved)
+    _cs = derive_state(log).get(resolved)
     if _cs is not None and _cs.effective_approval is None:
         from keepsail.core.approval import ApprovalError
         from keepsail.core.transition_guard import validate_legacy_risk_boundary
@@ -291,11 +307,11 @@ def verify_cmd(
         git_branch=None,
         active_change_id=resolved,
         framework=_cs.framework if _cs is not None else None,
+        change_log=log,
     )
-    writer = EventWriter(events_path(root))
     dispatcher = SensorDispatcher(
         [VerificationRunner()],
-        writer=writer,
+        change_id=resolved,
         context=ctx_ws,
         timeout_s=ONESHOT_DISPATCHER_TIMEOUT_S,
         max_parallelism=ONESHOT_DISPATCHER_PARALLELISM,
@@ -303,9 +319,14 @@ def verify_cmd(
     activity = Activity(
         type="cli_verify",
         change_id=resolved,
-        payload={"layer": layer, "checks": list(check) or None},
+        payload={"layer": layer, "checks": list(check) or None, "rerun": rerun},
     )
-    # The dispatcher emits verification_passed/failed + refreshes state.yaml
+    if not ctx.obj.get("quiet") and not ctx.obj.get("json"):
+        for spec in [*cfg.checks, *cfg.adapter_provided]:
+            if spec.ci is not None:
+                click.echo(f"keepsail: check {spec.id!r} comes from CI: run "
+                           f"`keepsail checks import {resolved}`", err=True)
+    # The dispatcher emits verification_passed/failed + refreshes the caches
     # internally; verify neither emits nor refreshes.
     results = dispatcher.on_activity(activity)
 

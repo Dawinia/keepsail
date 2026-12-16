@@ -35,7 +35,6 @@ from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    canonical_relpath,
     find_harness_root,
     gates_yaml_path,
 )
@@ -45,8 +44,7 @@ from keepsail.exit_codes import (
     EXIT_OK,
     EXIT_VALIDATION,
 )
-from keepsail.gates import GateDecision, ProposedAction
-from keepsail.gates.pre_tool_use import PreToolUseGate
+from keepsail.gates import GateDecision
 from keepsail.gates.registry import get_builtin, list_builtins, load_gates
 
 # The four cold-path gate names. They belong to the RATIFIED `gate check`
@@ -136,7 +134,9 @@ def gate_check(
 
     Manual/CI/debug entry to the pre-tool-use gate; the click-less
     `keepsail-hook` binary is the hot path. Both decide **in-process**
-    through `load_state_snapshot` + `PreToolUseGate` — NO daemon.
+    through the same function — NO daemon. An answer that cannot be established is
+    a block that says why. Without `--agent codex` this command reports what the
+    gate decides also while `.harness/gate-disabled` lets edits through.
     The four cold-path gate names (`pre-commit`, `pre-push`,
     `pr-open`, `pr-merge`) are part of the ratified command surface but are not
     yet wired in v0.1 (Phase 12/13).
@@ -163,45 +163,24 @@ def gate_check(
         )
         sys.exit(EXIT_GENERIC)
 
-    from keepsail.core.plan_paths import patterns_for_state
-    from keepsail.core.state_snapshot import load_state_snapshot
-    from keepsail.gates.decisions import PLAN_PATH_ALLOW_STATES
+    from keepsail.daemon.hook_entry import decide_codex_patch, decide_edit
 
-    entry_context = None
     if agent == "codex":
-        from keepsail.core.state_snapshot import StateSnapshot
-        from keepsail.daemon.hook_entry import decide_codex_patch
-
+        try:
+            patch = Path(patch_file).read_text(encoding="utf-8") if patch_file else ""
+        except (OSError, UnicodeDecodeError) as exc:
+            click.echo(format_error(subcommand="gate check",
+                                    message=f"--patch-file cannot be read ({exc})"), err=True)
+            sys.exit(EXIT_VALIDATION)
         result, state = decide_codex_patch(
-            root, session_id or "", turn_id or "",
-            Path(patch_file).read_text(encoding="utf-8") if patch_file else "", change_id,
-        )
-        snapshot = StateSnapshot(change_id=change_id, state=state)
+            root, session_id or "", turn_id or "", patch, change_id)
+        decided_on = state.change_id if state is not None else change_id
     elif agent or session_id:
-        from keepsail.core.context import context_gate_inputs
-        from keepsail.core.state_snapshot import StateSnapshot
-
-        state, entry_context = context_gate_inputs(
-            root, change_id or "", session_id or "", canonical_relpath(root, file),
-        )
-        snapshot = StateSnapshot(change_id=change_id, state=state)
+        result, decided_on, state = decide_edit(
+            root, file, context_session=session_id or "", context_change=change_id or "")
     else:
-        snapshot = load_state_snapshot(root, change_id_override=change_id)
-    # Shared helper with `hook_entry._decide` (d-keepsail-single-gate-policy: one policy,
-    # all readers — `gate check` and the hook can never disagree). See
-    # `patterns_for_state`'s docstring in `core/plan_paths.py` for the deferral
-    # rationale.
-    patterns = patterns_for_state(root, snapshot.state, PLAN_PATH_ALLOW_STATES)
-    if agent != "codex":
-        result = PreToolUseGate(plan_path_patterns=patterns, entry_context=entry_context).decide(
-            ProposedAction(
-                kind="edit", file=file, resolved_path=canonical_relpath(root, file)
-            ),
-            snapshot.state,
-            [],
-        )
+        result, decided_on, state = decide_edit(root, file, designated=change_id)
     allow = result.decision is GateDecision.ALLOW
-    current_state = snapshot.state.current_state if snapshot.state is not None else None
 
     if ctx.obj.get("json"):
         click.echo(
@@ -212,14 +191,20 @@ def gate_check(
                 data={
                     "gate_name": gate_name,
                     "decision": result.decision.value,
-                    "current_state": current_state,
+                    "change_id": decided_on or None,
+                    "current_state": state.current_state if state is not None else None,
                     "reason": result.reason,
                     "suggested_action": result.suggested_action,
+                    "notice": result.notice,
                 },
             )
         )
     elif not ctx.obj.get("quiet"):
         click.echo(f"{result.decision.value}: {result.reason}")
+        if not allow and result.suggested_action:
+            click.echo(f"  next: {result.suggested_action}")
+        if result.notice:
+            click.echo(result.notice, err=True)
 
     sys.exit(EXIT_OK if allow else EXIT_VALIDATION)
 

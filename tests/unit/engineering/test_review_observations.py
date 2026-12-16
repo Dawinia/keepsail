@@ -5,6 +5,7 @@ from pathlib import Path
 
 from keepsail.cli.report import _render_brief, _render_human
 from keepsail.engineering.value_report import build_value_report
+from tests.change_logs import as_log
 
 
 def event(eid, kind, payload, *, day="15", change="c"):
@@ -24,7 +25,7 @@ def report(tmp_path: Path, events, **window):
     raw = "\n".join(json.dumps(e) for e in events).encode()
     path.write_bytes(raw)
     result = build_value_report(
-        path, workspace_root=tmp_path, since=window.get("since"), until=window.get("until")
+        as_log(path), workspace_root=tmp_path, since=window.get("since"), until=window.get("until")
     )
     assert path.read_bytes() == raw
     return result

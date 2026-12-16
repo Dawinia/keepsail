@@ -154,9 +154,9 @@ Run it unchanged, then retrieve every `next_page` of that manifest before produc
 edits. Each response is bounded to 24 KiB of actual UTF-8 CLI output; the hint is
 bounded to 8 KiB. Token counts are labelled heuristics, not measured model usage.
 Full context contains Change/state, effective approval with frozen commitment and
-restriction text, ratified decision identities/body hashes/text, applicable
-knowledge versions/bodies/recognition, historical grounds, pending revisions,
-impacts/challenges, recognized dispositions and explicit missing observations.
+restriction text, the applicable knowledge records (constraints and guidance) with
+their text, applicability and recognition, historical grounds, pending revisions,
+challenges, exemptions and explicit missing observations.
 
 Recovery never guesses the most recently active historical Change as task identity.
 Startup/resume/clear/compact create a fresh epoch even if the session ID is unchanged.
@@ -177,7 +177,8 @@ in the context trace, including after session replacement or compaction. Reporte
 challenges with no linked recognized conclusion remain labelled unresolved in
 that carrier; the label does not confer authority or globally block independent
 work. A later declaration cannot erase the original fact or substitute for a
-recognized disposition. Native knowledge trace remains available through
+recognized conclusion (an uphold or an owner-authorized exemption). Native knowledge
+trace remains available through
 `knowledge show`; outer declarations retain their operation-log locators.
 
 ## Four separate facts
@@ -239,10 +240,9 @@ wait for a normal input that actually produces this task's root callback. Verify
 that callback before retrying; never borrow the sending chat's turn identity.
 
 Historical v1 acquisition keeps its original entry, manifest and approval. It
-does not satisfy a new entry's current v2 requirements. Retrieve current approval,
-exact knowledge and unresolved impacts again; handle an impact using its exact
-recognized disposition. A `continue` disposition with unchanged authorization
-does not change approved commitments or prove implementation compliance. Local
+does not satisfy a new entry's current v2 requirements. Retrieve current approval
+and exact knowledge again. A record changed in the trusted base makes the delivery
+stale: deliver again and comply, unless the owner authorizes an exemption. Local
 independent work still requires the existing action-specific dependency and
 authorization checks; it is not a general exemption from current acquisition.
 
@@ -287,7 +287,8 @@ approval bodies with explicit historical bindings. Missing/unknown/ambiguous or
 partial declarations keep the full old approval. Mechanical path context is
 indexed, with exact history available through knowledge show. A selected action
 shares one fresh replay and rechecks the log revision before using its result.
-context-authority/v3 identifies those working facts independently of the display
+context-authority/v4 (v2/v3 packets stay readable) identifies those working facts
+independently of the display
 layout, implementation HEAD and displayed lifecycle state. The gate still checks
 the actual current lifecycle and complete action paths on every call. Changed
 approval, selected knowledge/applicability, ratified constraints or unresolved
@@ -310,7 +311,7 @@ restores managed entries while retaining unrelated settings added after installa
 Removal withdraws the new entry preconditions and must be disclosed.
 
 Real acceptance requires actual development, actual Claude A/B sessions, new-epoch
-retrieval and separately recognized v1/v2 evolution/disposition. Process fixtures,
+retrieval and separately recognized record evolution. Process fixtures,
 configuration and executor self-report cannot replace that evidence. This does not
 intercept arbitrary Bash/MCP/external writes, own the agent loop, guarantee semantic
 recall or implement shared cross-repository authority/distribution. Verification,

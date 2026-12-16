@@ -1,0 +1,507 @@
+"""Plan C1 acceptance: per-Change logs and the one-time switch (C1.4)."""
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from keepsail.cli import main
+from keepsail.core.events import Event, serialize_event
+from keepsail.store import _layout, changes
+from keepsail.store._switch import (
+    LogSwitchError,
+    ensure_switched,
+    switch_abandoning,
+)
+from keepsail.store._writer import ChangeWriter, EmitPreconditionError
+from keepsail.store.changes import load_change_index
+from tests.change_logs import log as change_events_path
+from tests.unit.store.test_writer import _make_event
+
+switch_record_path = _layout.switch_record
+
+
+def _append_legacy(path: Path, event: Event) -> None:
+    """Append one event line to the former single log (written by an older release)."""
+    with path.open("a", encoding="utf-8", newline="") as fh:
+        fh.write(serialize_event(event) + "\n")
+
+
+def _legacy(root: Path, *events: tuple[str, str]) -> Path:
+    path = _layout.legacy_log(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+    for change_id, event_type in events:
+        _append_legacy(path, _make_event(change_id, event_type))
+    return path
+
+
+def _patch_open_legacy_changes(monkeypatch: pytest.MonkeyPatch, replacement) -> None:  # type: ignore[no-untyped-def]
+    """Replace the former-log reader where the switch and the CLI look it up."""
+    import keepsail.store._switch as log_switch
+
+    monkeypatch.setattr(log_switch, "open_legacy_changes", replacement)
+    monkeypatch.setattr(changes, "open_legacy_changes", replacement)
+
+
+def _record(root: Path) -> dict:
+    return json.loads(switch_record_path(root).read_text(encoding="utf-8"))
+
+
+def test_no_former_log_switches_at_first_use(tmp_path: Path) -> None:
+    (tmp_path / ".harness").mkdir()
+    path = change_events_path(tmp_path, "c1")
+    assert path == tmp_path / ".harness" / "changes" / "c1" / "events.jsonl"
+    record = _record(tmp_path)
+    assert record["legacy_sha256"] is None
+    assert record["abandoned"] == []
+
+
+def test_former_log_with_only_finished_changes_switches_and_is_not_read_again(
+        tmp_path: Path) -> None:
+    legacy = _legacy(tmp_path, ("old", "intent_declared"), ("old", "intent_abandoned"))
+    ensure_switched(tmp_path)
+    assert _record(tmp_path)["abandoned"] == []
+    # After the switch the former log is never consulted: even an unfinished
+    # Change appended to it later does not refuse anything.
+    _append_legacy(legacy, _make_event("late", "intent_declared"))
+    ensure_switched(tmp_path)
+    changes.emit(tmp_path, _make_event("c1"))
+    assert "late" not in set(changes.change_ids(tmp_path))
+
+
+def test_former_log_with_unfinished_changes_refuses_every_command(tmp_path: Path) -> None:
+    _legacy(tmp_path, ("open-one", "intent_declared"), ("done", "intent_declared"),
+            ("done", "intent_abandoned"))
+    with pytest.raises(LogSwitchError) as excinfo:
+        changes.read(tmp_path, "c1")
+    assert excinfo.value.open_changes == ["open-one"]
+    assert not switch_record_path(tmp_path).exists()
+    result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "status", "c1"])
+    assert result.exit_code == 2, result.output
+    assert "unfinished Changes: open-one" in result.output
+    assert "state switch --abandon-open" in result.output
+
+
+def test_unreadable_former_log_refuses_and_changes_nothing(tmp_path: Path) -> None:
+    legacy = tmp_path / ".harness" / "events.jsonl"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"\xff\xfe not utf-8\n")
+    with pytest.raises(LogSwitchError, match="cannot be read"):
+        ensure_switched(tmp_path)
+    assert not switch_record_path(tmp_path).exists()
+    assert legacy.read_bytes() == b"\xff\xfe not utf-8\n"
+
+
+def test_malformed_line_in_former_log_refuses_instead_of_being_skipped(
+        tmp_path: Path) -> None:
+    legacy = _legacy(tmp_path, ("done", "intent_declared"), ("done", "intent_abandoned"))
+    with legacy.open("a", encoding="utf-8") as fh:
+        fh.write('{"change_id": "open-one", "type": "intent_declared", "trunc\n')
+    with pytest.raises(LogSwitchError, match="cannot be read"):
+        ensure_switched(tmp_path)
+    assert not switch_record_path(tmp_path).exists()
+
+
+def test_abandon_open_after_the_switch_does_not_read_the_former_log(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    legacy = _legacy(tmp_path, ("done", "intent_declared"), ("done", "intent_abandoned"))
+    ensure_switched(tmp_path)
+    before = _record(tmp_path)
+    legacy.write_bytes(b"\xff\xfe not utf-8\n")  # unreadable now; must not matter
+
+    def _no_read(root: Path) -> None:
+        raise AssertionError("the former log was read after the switch")
+
+    _patch_open_legacy_changes(monkeypatch, _no_read)
+    result = CliRunner().invoke(
+        main, ["--workspace", str(tmp_path), "state", "switch", "--abandon-open"])
+    assert result.exit_code == 0, result.output
+    assert _record(tmp_path) == before
+
+
+def test_owner_abandoning_open_changes_is_recorded(tmp_path: Path) -> None:
+    _legacy(tmp_path, ("open-one", "intent_declared"))
+    record = switch_abandoning(tmp_path, confirmed=["open-one"],
+                               confirmation="interactive 'abandon 1'")
+    assert record["abandoned"] == ["open-one"]
+    assert record["owner_confirmation"] == "interactive 'abandon 1'"
+    ensure_switched(tmp_path)  # switched from now on
+
+
+def test_abandoning_refuses_when_open_changes_differ_from_the_confirmed_list(
+        tmp_path: Path) -> None:
+    legacy = _legacy(tmp_path, ("open-one", "intent_declared"))
+    # Another (older-release) process opens a Change after the owner confirmed.
+    _append_legacy(legacy, _make_event("open-two", "intent_declared"))
+    with pytest.raises(LogSwitchError, match="changed since the owner confirmed"):
+        switch_abandoning(tmp_path, confirmed=["open-one"],
+                          confirmation="interactive 'abandon 1'")
+    assert not switch_record_path(tmp_path).exists()
+
+
+def test_abandoning_with_an_empty_confirmation_refuses_when_something_is_open(
+        tmp_path: Path) -> None:
+    _legacy(tmp_path, ("open-one", "intent_declared"))
+    with pytest.raises(LogSwitchError, match="changed since the owner confirmed"):
+        switch_abandoning(tmp_path, confirmed=[], confirmation="")
+    assert not switch_record_path(tmp_path).exists()
+
+
+def test_abandon_open_cli_refuses_when_the_former_log_changes_after_confirmation(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import keepsail.store._switch as log_switch
+
+    legacy = _legacy(tmp_path, ("done", "intent_declared"), ("done", "intent_abandoned"))
+    real = log_switch.open_legacy_changes
+    calls = {"n": 0}
+
+    def racing(root: Path):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if calls["n"] == 2:  # between the owner's snapshot and the record
+            _append_legacy(legacy, _make_event("late", "intent_declared"))
+        return real(root)
+
+    _patch_open_legacy_changes(monkeypatch, racing)
+    result = CliRunner().invoke(
+        main, ["--workspace", str(tmp_path), "state", "switch", "--abandon-open"])
+    assert result.exit_code == 2, result.output
+    assert "changed since the owner confirmed" in result.output
+    assert not switch_record_path(tmp_path).exists()
+
+
+def test_abandoning_needs_the_owner_at_a_terminal(tmp_path: Path) -> None:
+    _legacy(tmp_path, ("open-one", "intent_declared"))
+    result = CliRunner().invoke(
+        main, ["--workspace", str(tmp_path), "state", "switch", "--abandon-open"], input="x\n")
+    assert result.exit_code == 2, result.output
+    assert "needs the owner at a terminal" in result.output
+    assert not switch_record_path(tmp_path).exists()
+
+
+def test_writer_refuses_another_changes_event(tmp_path: Path) -> None:
+    (tmp_path / ".harness").mkdir()
+    with pytest.raises(EmitPreconditionError):
+        ChangeWriter(tmp_path, "c1").emit(_make_event("c2"))
+
+
+def _logs_opened_while_working_on(root: Path, monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    opened: set[str] = set()
+    real_open = io.open
+
+    def tracking_open(file, *args, **kwargs):  # type: ignore[no-untyped-def]
+        path = Path(str(file))
+        if path.name == "events.jsonl":
+            opened.add(path.parent.name)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", tracking_open)
+    # Python 3.10's pathlib bound io.open at import time; track Path.open too.
+    real_path_open = Path.open
+
+    def tracking_path_open(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if self.name == "events.jsonl":
+            opened.add(self.parent.name)
+        return real_path_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", tracking_path_open)
+    try:
+        changes.emit(root, _make_event("x", "plan_ready"))
+        changes.refresh(root, "x")
+    finally:
+        monkeypatch.setattr(io, "open", real_open)
+        monkeypatch.setattr(Path, "open", real_path_open)
+    assert load_change_index(root)["x"].current_state == "AWAITING_PLAN_REVIEW"
+    return opened
+
+
+@pytest.mark.parametrize("finished_changes", [0, 50])
+def test_work_on_one_change_reads_only_its_own_log(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, finished_changes: int) -> None:
+    (tmp_path / ".harness").mkdir()
+    for n in range(finished_changes):
+        changes.emit(tmp_path, _make_event(f"old-{n}"))
+        changes.emit(tmp_path, _make_event(f"old-{n}", "intent_abandoned"))
+    changes.emit(tmp_path, _make_event("x"))
+    changes.refresh(tmp_path)
+    assert _logs_opened_while_working_on(tmp_path, monkeypatch) <= {"x"}
+
+
+# --- the former log is folded by the previous release's reader (frozen copy) ---
+
+_REPO = Path(__file__).resolve().parents[3]
+_FIXTURE = _REPO / "tests" / "fixtures" / "legacy-log" / "recovery-envelope.json"
+_V2 = _REPO / ".harness" / "attestations" / "v2" / "2026-11-09-done-verification-preflight.jsonl"
+
+
+def _committed_text(path: Path) -> str:
+    # A Windows checkout may convert line endings; the committed bytes use LF.
+    return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+
+
+def _recovered_lines() -> tuple[str, list[str]]:
+    """A recovered Change: its retained source prefix, then its recovery envelope."""
+    from hashlib import sha256
+
+    envelope = json.loads(_FIXTURE.read_text(encoding="utf-8"))
+    payload = envelope["payload"]
+    source = _committed_text(_REPO / payload["source_path"])
+    assert sha256(source.encode("utf-8")).hexdigest() == payload["source_sha256"]
+    payload["source_text"] = source
+    prefix = [line for line in source.splitlines() if line.strip()][:payload["prefix_count"]]
+    return envelope["change_id"], [*prefix, json.dumps(envelope)]
+
+
+def _v2_lines(*, merged: bool) -> tuple[str, list[str]]:
+    """A Change carried as a compact attestation/v2 line (READY_TO_MERGE), maybe merged."""
+    line = _committed_text(_V2).strip()
+    change = json.loads(line)["change_id"]
+    lines = [line]
+    if merged:
+        lines.append(json.dumps({
+            "event_id": "ev_legacy_merged", "type": "merged", "change_id": change,
+            "timestamp": "2026-11-10T00:00:00Z", "actor": {"type": "ci", "identifier": "t"},
+            "framework": "plain", "payload": {"merge_commit_sha": "0" * 40}}))
+    return change, lines
+
+
+def _legacy_lines(root: Path, lines: list[str]) -> Path:
+    path = root / ".harness" / "events.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes("".join(line + "\n" for line in lines).encode("utf-8"))
+    return path
+
+
+def test_former_log_with_v2_lines_and_recovery_envelopes_folds_like_the_former_release(
+        tmp_path: Path) -> None:
+    from keepsail.store._legacy_log import legacy_states
+
+    recovered, recovery = _recovered_lines()
+    attested, v2 = _v2_lines(merged=True)
+    legacy = _legacy_lines(tmp_path, [*recovery, *v2])
+    before = legacy.read_bytes()
+    states = legacy_states(before.decode("utf-8"))
+    # The recovery envelope's retained events are folded: the Change is merged.
+    assert states[recovered].current_state == "ARCHIVED"
+    assert states[recovered].merge_commit_sha is not None
+    assert states[attested].current_state == "ARCHIVED"
+    ensure_switched(tmp_path)
+    assert _record(tmp_path)["abandoned"] == []
+    assert legacy.read_bytes() == before
+
+
+def test_former_log_with_an_open_v2_change_is_refused_and_can_be_abandoned(
+        tmp_path: Path) -> None:
+    _, recovery = _recovered_lines()
+    attested, v2 = _v2_lines(merged=False)
+    _legacy_lines(tmp_path, [*recovery, *v2])
+    with pytest.raises(LogSwitchError) as excinfo:
+        ensure_switched(tmp_path)
+    assert excinfo.value.open_changes == [attested]
+    assert not switch_record_path(tmp_path).exists()
+    record = switch_abandoning(tmp_path, confirmed=[attested],
+                               confirmation="interactive 'abandon 1'")
+    assert record["abandoned"] == [attested]
+
+
+def test_former_log_line_the_former_reader_refused_still_refuses(tmp_path: Path) -> None:
+    _, v2 = _v2_lines(merged=True)
+    damaged = json.loads(v2[0])
+    damaged["expected_state"] = "ARCHIVED"  # digest no longer matches
+    _legacy_lines(tmp_path, [json.dumps(damaged)])
+    with pytest.raises(LogSwitchError, match="cannot be read"):
+        ensure_switched(tmp_path)
+    assert not switch_record_path(tmp_path).exists()
+
+
+# --- concurrent first switch ---
+
+def test_concurrent_first_switch_decides_once(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    import time
+
+    import keepsail.store._switch as log_switch
+    from keepsail.store._lock import exclusive_file_lock
+
+    (tmp_path / ".harness").mkdir()
+    lock = tmp_path / ".harness" / "changes" / ".switch.lock"
+    holding, done = threading.Event(), threading.Event()
+    errors: list[BaseException] = []
+
+    def first() -> None:  # another process deciding the switch right now
+        with exclusive_file_lock(lock):
+            holding.set()
+            time.sleep(0.3)
+            log_switch._write_record(tmp_path, {"version": log_switch.SWITCH_VERSION,
+                                                "decided_at": "first", "legacy_sha256": None,
+                                                "abandoned": [], "owner_confirmation": None})
+
+    def second() -> None:
+        try:
+            ensure_switched(tmp_path)
+        except BaseException as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+        finally:
+            done.set()
+
+    def no_second_decision(root: Path) -> None:
+        raise AssertionError("the switch was decided twice")
+
+    _patch_open_legacy_changes(monkeypatch, no_second_decision)
+    a = threading.Thread(target=first)
+    a.start()
+    assert holding.wait(5)
+    b = threading.Thread(target=second)
+    b.start()
+    a.join(10)
+    b.join(10)
+    assert done.is_set() and errors == []
+    assert _record(tmp_path)["decided_at"] == "first"
+
+
+def test_switch_record_uses_its_own_temporary_file(tmp_path: Path) -> None:
+    # A temporary name shared by concurrent writers is occupied here.
+    (tmp_path / ".harness" / "changes" / ".switch.json.tmp").mkdir(parents=True)
+    ensure_switched(tmp_path)
+    assert _record(tmp_path)["abandoned"] == []
+    assert [p.name for p in (tmp_path / ".harness" / "changes").iterdir()
+            if p.name.endswith(".tmp") and p.is_file()] == []
+
+
+# --- The state.yaml older releases kept ---
+
+def test_a_former_state_yaml_is_neither_read_nor_changed(tmp_path: Path) -> None:
+    """Older releases derived state.yaml; nothing reads or repairs it any more, so what
+    it names (here a Change that has no log) cannot appear."""
+    _legacy(tmp_path, ("old", "intent_declared"), ("old", "intent_abandoned"))
+    state = tmp_path / ".harness" / "state.yaml"
+    state.write_text("last_reduced_event_id: ''\nchanges:\n  ghost:\n"
+                     "    change_id: ghost\n    current_state: IMPLEMENTATION_IN_PROGRESS\n"
+                     "    last_event_at: '2999-01-01T00:00:00Z'\n", encoding="utf-8")
+    before = state.read_bytes()
+    ensure_switched(tmp_path)
+    changes.emit(tmp_path, _make_event("x"))
+    changes.refresh(tmp_path)
+    assert set(load_change_index(tmp_path)) == {"x"}
+    result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "status"])
+    assert result.exit_code == 0, result.output
+    assert [c["change_id"] for c in json.loads(result.output)["data"]["changes"]] == ["x"]
+    assert state.read_bytes() == before
+
+
+def test_former_log_that_cannot_be_opened_refuses_the_switch(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An OSError reading the former log is a switch refusal, also for --abandon-open."""
+    legacy = _legacy(tmp_path, ("done", "intent_declared"), ("done", "intent_abandoned"))
+    real = Path.read_bytes
+
+    def denied(self: Path) -> bytes:
+        if self == legacy:
+            raise PermissionError("access denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    with pytest.raises(LogSwitchError, match="cannot be read"):
+        ensure_switched(tmp_path)
+    for argv in (["state", "switch"], ["state", "switch", "--abandon-open"]):
+        result = CliRunner().invoke(main, ["--workspace", str(tmp_path), *argv])
+        assert result.exit_code == 2, (argv, result.output)
+        assert "cannot be read" in result.output
+    assert not switch_record_path(tmp_path).exists()
+
+
+def test_status_of_one_change_reads_only_its_own_log(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plan C1.2: a command about one Change refreshes only that Change's caches, even
+    when the list of finished Changes is missing and other logs have no summary."""
+    (tmp_path / ".harness").mkdir()
+    for n in range(5):
+        changes.emit(tmp_path, _make_event(f"old-{n}"))
+    changes.emit(tmp_path, _make_event("x"))
+    changes.refresh(tmp_path)
+    _layout.finished_changes(tmp_path).unlink()
+    _layout.change_summary(tmp_path, "old-0").unlink()
+    opened: set[str] = set()
+    real_open = io.open
+
+    def tracking_open(file, *args, **kwargs):  # type: ignore[no-untyped-def]
+        path = Path(str(file))
+        if path.name == "events.jsonl":
+            opened.add(path.parent.name)
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", tracking_open)
+    # Python 3.10's pathlib bound io.open at import time; track Path.open too.
+    real_path_open = Path.open
+
+    def tracking_path_open(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if self.name == "events.jsonl":
+            opened.add(self.parent.name)
+        return real_path_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", tracking_path_open)
+    try:
+        result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "status", "x"])
+        unknown = CliRunner().invoke(main, ["--workspace", str(tmp_path), "status", "nope"])
+    finally:
+        monkeypatch.setattr(io, "open", real_open)
+        monkeypatch.setattr(Path, "open", real_path_open)
+    assert result.exit_code == 0, result.output
+    assert unknown.exit_code == 2 and "unknown change slug" in unknown.output
+    assert opened == {"x"}
+    assert set(load_change_index(tmp_path)) == {"x", *(f"old-{n}" for n in range(5))}
+
+
+def test_emitting_for_one_change_does_not_fold_other_changes(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An interrupted refresh left another Change's log unindexed: the next emit
+    path for Change x still reads only x's log."""
+    (tmp_path / ".harness").mkdir()
+    changes.emit(tmp_path, _make_event("x"))
+    changes.refresh(tmp_path)
+    # Appended without a refresh (an interrupted post-emit refresh).
+    changes.emit(tmp_path, _make_event("other"))
+    assert _logs_opened_while_working_on(tmp_path, monkeypatch) <= {"x"}
+
+
+def test_first_listing_in_an_old_workspace_switches_without_deadlock(tmp_path: Path) -> None:
+    """A finished former log: the first listing command switches and returns (the state
+    lock is not re-entered)."""
+    import threading
+
+    _legacy(tmp_path, ("old", "intent_declared"), ("old", "intent_abandoned"))
+    done: list[int] = []
+    worker = threading.Thread(target=lambda: done.append(
+        CliRunner().invoke(main, ["--workspace", str(tmp_path), "change", "list"]).exit_code),
+        daemon=True)
+    worker.start()
+    worker.join(timeout=30)
+    assert done == [0]
+    assert switch_record_path(tmp_path).is_file()
+
+
+def test_event_log_keeps_each_changes_append_order(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    (tmp_path / ".harness").mkdir()
+    first = replace(_make_event("a"), timestamp="2026-05-27T10:00:05Z")
+    second = replace(_make_event("a", "intent_abandoned"), timestamp="2026-05-27T10:00:01Z")
+    other = replace(_make_event("b"), timestamp="2026-05-27T10:00:03Z")
+    changes.emit(tmp_path, first)
+    changes.emit(tmp_path, second)
+    changes.emit(tmp_path, other)
+    result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "event", "log"])
+    assert result.exit_code == 0, result.output
+    ids = [row["event_id"] for row in json.loads(result.output)["data"]["events"]]
+    assert ids.index(first.event_id) < ids.index(second.event_id)
+
+
+def test_former_log_that_is_not_a_regular_file_refuses(tmp_path: Path) -> None:
+    (tmp_path / ".harness" / "events.jsonl").mkdir(parents=True)
+    with pytest.raises(LogSwitchError, match="not a regular file"):
+        ensure_switched(tmp_path)
+    assert not switch_record_path(tmp_path).exists()

@@ -15,7 +15,7 @@ from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, ClassVar
 
 if TYPE_CHECKING:
-    from keepsail.core.context import EntryReadiness
+    from keepsail.store.context import EntryReadiness
 from keepsail.core.events import Event
 from keepsail.core.plan_paths import SLUG_PLACEHOLDER
 from keepsail.core.state import ChangeState
@@ -51,7 +51,8 @@ class PreToolUseGate(Gate):
     fires_on: ClassVar[GateFiresOn] = "pre_tool_use"
 
     def __init__(self, plan_path_patterns: list[str] | None = None,
-                 entry_context: EntryReadiness | None = None) -> None:
+                 entry_context: EntryReadiness | None = None,
+                 bound_change: str | None = None) -> None:
         """`plan_path_patterns` come from `core.plan_paths.load_plan_paths` (already
         validated: each contains `{slug}` and ends in `.md`). Injected rather than
         read here so the gate stays pure and testable. Default `None` keeps every
@@ -62,11 +63,40 @@ class PreToolUseGate(Gate):
         list it passed in afterwards cannot silently change this gate's policy after
         construction. A non-`list` input (forged/corrupt config) becomes `[]` here —
         the `isinstance(self._plan_path_patterns, list)` check in `decide()` is kept
-        anyway as belt-and-braces, since the attribute remains reachable."""
+        anyway as belt-and-braces, since the attribute remains reachable.
+
+        `bound_change` is the Change the decision is about when that is known although
+        its state is not (its records cannot be read): its scratch area stays writable."""
         self._plan_path_patterns = (
             list(plan_path_patterns) if isinstance(plan_path_patterns, list) else []
         )
         self._entry_context = entry_context
+        self._bound_change = bound_change
+
+    # Allowances are hard-coded path whitelists compared AFTER canonicalization —
+    # never derived from gitignore status.
+    # @knowledge:d-gate-governs-git-product
+    @staticmethod
+    def _scratch(action: ProposedAction, change_id: str | None, label: str
+                 ) -> GateResult | None:
+        """Scratch-area allowance (design 2026-07-29): the Change's own scratch dir is
+        allowed in EVERY state. `resolved_path` is already canonicalized by the caller,
+        so a `..`/symlink escape has resolved to its real target and fails this prefix.
+        The trailing `/` makes the test segment-aware: `.harness/scratch/my-change`
+        must not admit `.harness/scratch/my-change-evil/x`."""
+        rp = action.resolved_path
+        if rp and change_id and rp.startswith(f"{SCRATCH_ROOT}/{change_id}/"):
+            return GateResult(decision=GateDecision.ALLOW, reason=f"{label}: scratch area ({rp})")
+        return None
+
+    def decide_unestablished(self, action: ProposedAction, reason: str,
+                             suggested: str | None) -> GateResult:
+        """The verdict when which Change governs, or its state, cannot be established:
+        BLOCK, except the scratch area of the Change it is known to be about."""
+        return self._scratch(action, self._bound_change, "state unknown") or GateResult(
+            decision=GateDecision.BLOCK, reason=reason,
+            blocked_action=f"{action.kind} {action.file or ''}".strip() or None,
+            suggested_action=suggested)
 
     def decide(
         self,
@@ -76,36 +106,22 @@ class PreToolUseGate(Gate):
     ) -> GateResult:
         if state is None:
             if self._entry_context is not None:
-                return GateResult(
-                    decision=GateDecision.BLOCK,
-                    reason=entry_context_block(self._entry_context.blocking_reasons,
-                                               state_available=False) or "",
-                    suggested_action=self._entry_context.next_command,
-                )
+                return self.decide_unestablished(
+                    action, entry_context_block(self._entry_context.blocking_reasons,
+                                                state_available=False) or "",
+                    self._entry_context.next_command)
             return GateResult(decision=GateDecision.ALLOW, reason="no active change")
         # Plan-artifact carve-out (HG-PLAN-AUTHORING), read from the single policy
         # module. In a PLAN_ARTIFACT_ALLOW_STATES state, an edit to one of the
         # change's recorded plan artifacts (a marked `.md`) is ALLOWED. Guards, in
         # order: `.md` (case-insensitive) so no source path qualifies even if forged
-        # into the list; `isinstance(list)` so a forged non-list state.yaml yields a
-        # clean BLOCK instead of a `TypeError` the hook would fail-open on. Everything
+        # into the list; `isinstance(list)` so a malformed state yields a
+        # clean BLOCK with the state's own reason instead of a `TypeError`. Everything
         # else falls through to the table below (BLOCK).
-        # Allowances below are hard-coded path whitelists compared AFTER
-        # canonicalization — never derived from gitignore status.
-        # @decision:d-gate-governs-git-product
         rp = action.resolved_path
-        # Scratch-area allowance (design 2026-07-29): the change's own scratch dir is
-        # allowed in EVERY state. `rp` is already canonicalized by the caller, so a
-        # `..`/symlink escape has resolved to its real target and fails this prefix.
-        # The trailing `/` makes the test segment-aware: `.harness/scratch/my-change`
-        # must not admit `.harness/scratch/my-change-evil/x`.
-        if rp and state.change_id:
-            scratch_prefix = f"{SCRATCH_ROOT}/{state.change_id}/"
-            if rp.startswith(scratch_prefix):
-                return GateResult(
-                    decision=GateDecision.ALLOW,
-                    reason=f"{state.current_state}: scratch area ({rp})",
-                )
+        scratch = self._scratch(action, state.change_id, state.current_state)
+        if scratch is not None:
+            return scratch
         # Plan-path allowance (design 2026-07-29). Guards, in order: state opted in;
         # a canonicalized path exists; the RESOLVED path is `.md` (so a *symlinked*
         # `docs/plans/x-<slug>.md` -> `src/evil.py` cannot launder — a hardlink is a
@@ -123,10 +139,9 @@ class PreToolUseGate(Gate):
         # allowance from "this change's plan document" to "any `.md` anywhere in the
         # repo" in INTENT_DECLARED — defeating the very binding this design exists for.
         #
-        # `change_id` is ESCAPED before substitution. It is read from
-        # `.harness/state.yaml`, which is gitignored and writable by the agent in
-        # every ALLOW state, and `change start`'s slug validation does not protect
-        # that path — so a forged `change_id` containing `*`, `?` or `[...]` would
+        # `change_id` is ESCAPED before substitution. It comes from the workspace's
+        # runtime records, which `change start`'s slug validation does not cover —
+        # so a `change_id` containing `*`, `?` or `[...]` would
         # otherwise widen the pattern past the active change (e.g. `*` turning
         # `docs/plans/*{slug}*.md` into a match for every doc). `glob.escape` renders
         # those characters literal, keeping the binding the guard rail promises.

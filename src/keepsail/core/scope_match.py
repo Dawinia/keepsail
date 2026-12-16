@@ -86,7 +86,7 @@ def resolve_commit(root: Path, ref: str = "HEAD") -> str:
     return memoized(
         ("resolve-commit", root_key(root), ref),
         lambda: _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").strip(),
-        cacheable=is_object_id(ref),
+        cacheable=is_object_id(ref), root=root,
     )
 
 
@@ -96,7 +96,7 @@ def is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
 
     return memoized(("is-ancestor", root_key(root), ancestor, descendant),
                     lambda: _is_ancestor(root, ancestor, descendant),
-                    cacheable=is_object_id(ancestor) and is_object_id(descendant))
+                    cacheable=is_object_id(ancestor) and is_object_id(descendant), root=root)
 
 
 def _is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
@@ -127,12 +127,20 @@ def merge_base_commit(root: Path, base: str, head: str) -> str:
 
     return memoized(("merge-base", root_key(root), base, head),
                     lambda: _git(root, "merge-base", base, head).strip(),
-                    cacheable=is_object_id(base) and is_object_id(head))
+                    cacheable=is_object_id(base) and is_object_id(head), root=root)
 
 
 def tracked_files_at_commit(root: Path, ref: str) -> list[str]:
-    """List tracked files at ``ref`` in deterministic order."""
-    out = _git(root, "ls-tree", "-r", "--name-only", ref)
+    """List tracked files at ``ref`` in deterministic order.
+
+    For a full commit id the listing is an immutable fact reused within one
+    operation; refs are always re-read.  Each call returns a new list.
+    """
+    from keepsail.core.git_facts import is_object_id, memoized, root_key
+
+    out = memoized(("ls-tree-name-only", root_key(root), ref),
+                   lambda: _git(root, "ls-tree", "-r", "--name-only", ref),
+                   cacheable=is_object_id(ref), root=root)
     return sorted(line for line in out.splitlines() if line.strip())
 
 
@@ -145,7 +153,8 @@ def file_text_at_commit(root: Path, ref: str, path: str) -> str:
     from keepsail.core.git_facts import is_object_id, memoized, root_key
 
     return memoized(("show", root_key(root), ref, path),
-                    lambda: _git(root, "show", f"{ref}:{path}"), cacheable=is_object_id(ref))
+                    lambda: _git(root, "show", f"{ref}:{path}"), cacheable=is_object_id(ref),
+                    root=root)
 
 
 def split_changed_by_scope(

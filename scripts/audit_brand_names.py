@@ -15,7 +15,8 @@ REPORT = "docs/keepsail-name-audit.md"
 
 
 def category(path: str, line: str, token: str) -> str:
-    if (path.startswith(("docs/plans/", "docs/decisions/", ".harness/attestations/"))
+    if (path.startswith(("docs/plans/", "docs/decisions/", "docs/knowledge/",
+                         ".harness/attestations/"))
             or path == "docs/product-foundations.md" or "/.harness/" in path):
         return "historical"
     if path == "LICENSE":

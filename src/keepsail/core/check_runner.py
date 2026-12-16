@@ -59,7 +59,7 @@ def run_one_check(
     with a bounded wait — see `core.shell_runner.run_command`.
 
     Checks run against `scrubbed_environ()` (ambient minus `KEEPSAIL_*`)
-    on EVERY path (authoring Stop-hook, CI `decision check`, ratify
+    on EVERY path (authoring Stop-hook, CI `knowledge check`, recognize
     `bite_test`), with the repository's `.venv/Scripts` or `.venv/bin`
     prepended when present. That keeps project tools such as `lint-imports`
     resolvable from an unactivated shell without replacing the caller's
@@ -225,9 +225,9 @@ def bite_test(
     # Pass side: run the RAW command on the UNFILTERED real tree, read-only
     # (cwd=repo_root, no source_scope). This is deliberate - it is the ONLY
     # reason pollution self-detection works: an over-wide check (e.g. `grep . `)
-    # scans the inline counterexample sitting in docs/decisions/<id>.md and
+    # scans the inline counterexample sitting in docs/knowledge/<id>.md and
     # fails here. Do NOT add source_scope filtering to the pass side. (Same run
-    # a normal `decision check` does - the runner is shared.)
+    # a normal `knowledge check` does - the runner is shared.)
     p = run_one_check(
         command,
         cwd=workspace_root,

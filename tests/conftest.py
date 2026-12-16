@@ -25,6 +25,37 @@ def knowledge_workspace(tmp_path, _knowledge_template):
     return workspace
 
 
+_TEMPLATES: dict[str, object] = {}
+
+
+@pytest.fixture(scope="session")
+def _template_area(tmp_path_factory):
+    return tmp_path_factory.mktemp("workspace-templates")
+
+
+@pytest.fixture
+def from_template(tmp_path, _template_area):
+    """Copy a workspace built once per test process into this test's ``tmp_path``.
+
+    ``from_template(key, build)`` runs ``build(root)`` (which returns an object
+    with a ``root`` attribute) the first time ``key`` is asked for, through the
+    same public operations a test would run; later tests get a byte copy of that
+    repository and a deep copy of the object, never shared mutable state.
+    """
+    def make(key, build):
+        if key not in _TEMPLATES:
+            root = _template_area / f"template-{len(_TEMPLATES)}"
+            root.mkdir()
+            _TEMPLATES[key] = build(root)
+        template = _TEMPLATES[key]
+        copytree(template.root, tmp_path, dirs_exist_ok=True)
+        workspace = deepcopy(template)
+        workspace.root = tmp_path
+        return workspace
+
+    return make
+
+
 @pytest.fixture(scope="session")
 def _approved_context_template(tmp_path_factory):
     """Bootstrap once through native public operations; never share mutable test state."""

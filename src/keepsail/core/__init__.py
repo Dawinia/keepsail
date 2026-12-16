@@ -6,4 +6,4 @@ without dragging in the CLI/gate/sensor/engineering stack. This invariant is
 enforced as a rung-1 architecture-fitness check; see the `core-is-base` contract
 in `.importlinter`.
 """
-# @decision:d-keepsail-core-is-base
+# @knowledge:d-keepsail-core-is-base

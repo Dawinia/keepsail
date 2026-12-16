@@ -62,7 +62,7 @@ _EXIT_CODES: dict[str, list[str]] = {
         "`1` generic error",
         "`2` slug invalid or duplicate",
         "`3` no `.harness/` (run `init` first)",
-        "`5` `state.yaml` lock contention",
+        "`5` state lock contention",
     ],
     "change recover-completion": [
         "`0` recovery finished or not needed",
@@ -92,11 +92,11 @@ _EXIT_CODES: dict[str, list[str]] = {
         "`1` generic error",
         "`2` illegal lifecycle transition or malformed `--scope`",
         "`3` no `.harness/`",
-        "`5` `state.yaml` lock contention",
+        "`5` state lock contention",
     ],
     # `plan redeclare` shares `plan ready`'s emit path but takes no `--scope` (so no
     # malformed-scope `2`) and cannot reach `5`: the emit path (EventWriter.emit /
-    # refresh_state_after_emit) takes state.yaml via blocking fcntl.LOCK_EX, and
+    # refresh_state_after_emit) takes the state lock via blocking fcntl.LOCK_EX, and
     # EXIT_CONCURRENCY is not emitted by any CLI path today. Accurate set: 0/1/2/3.
     "plan redeclare": [
         "`0` success",
@@ -149,6 +149,12 @@ _EXIT_CODES: dict[str, list[str]] = {
         "`1` generic error / unimplemented cold-path gate",
         "`2` deny (gate decision is `deny`)",
         "`3` no `.harness/`",
+    ],
+    "pr resolve-slug": [
+        "`0` slug resolved",
+        "`2` invalid metadata, arguments, or PR plan lookup",
+        "`3` no `.harness/` for PR plan lookup",
+        "`4` missing PR metadata or `gh` CLI failure",
     ],
     "pr validate": [
         "`0` valid",
@@ -249,44 +255,6 @@ _EXIT_CODES: dict[str, list[str]] = {
         "`0` running",
         "`1` stopped or stale PID",
     ],
-    "decision new": [
-        "`0` success",
-        "`2` invalid id, or id already exists (case-folded)",
-        "`3` no `.harness/` (run `init` first)",
-    ],
-    "decision ratify": [
-        "`0` success",
-        "`2` no such decision, or not in `proposed` state",
-        "`3` no `.harness/`",
-    ],
-    "decision supersede": [
-        "`0` success",
-        "`2` missing decision, or successor not ratified",
-        "`3` no `.harness/`",
-    ],
-    "decision retire": [
-        "`0` success",
-        "`2` no such decision",
-        "`3` no `.harness/`",
-    ],
-    "decision list": ["`0` success", "`3` no `.harness/`"],
-    "decision show": ["`0` success", "`2` no such decision", "`3` no `.harness/`"],
-    "decision reconcile": [
-        "`0` success",
-        "`2` not a ratified tier-2 decision, or no code anchors",
-        "`3` no `.harness/`",
-    ],
-    "decision betray": [
-        "`0` success",
-        "`2` not a ratified tier-2 decision (or missing --justification)",
-        "`3` no `.harness/`",
-    ],
-    "decision check": [
-        "`0` clean, or only warnings (dangling-down / tier-2 review-needed)",
-        "`2` dangling-up / integrity / tier-1 check failure; or (with --gate-reconcile) "
-        "a suspect/unreconciled tier-2 decision",
-        "`3` record/config error or no `.harness/`",
-    ],
     "doc check": [
         "`0` all derived docs in sync (or registry absent)",
         "`2` one or more docs drifted",
@@ -300,7 +268,8 @@ _EXIT_CODES: dict[str, list[str]] = {
     ],
 }
 
-for _knowledge_command in ("propose", "import", "deliver", "record", "show", "check"):
+for _knowledge_command in ("propose", "import", "deliver", "record", "show", "check",
+                           "export", "reconcile"):
     _EXIT_CODES[f"knowledge {_knowledge_command}"] = [
         "`0` success (a retained reject conclusion does not grant authority)",
         "`1` I/O or internal error",

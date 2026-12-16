@@ -14,7 +14,7 @@ an openspec project:
 Asserts:
 - the openspec adapter is now resolvable through the registry (install succeeds);
 - a real ``openspec/changes/foo/proposal.md`` yields an ``intent_declared`` event
-  for ``foo`` in ``events.jsonl``;
+  for ``foo`` in its Change log;
 - the repo-root ``AGENTS.md`` gained the
   ``<!-- keepsail framework: openspec -->`` subsection;
 - a change under ``openspec/changes/archive/<x>/`` emits NOTHING (archived
@@ -32,6 +32,7 @@ from pathlib import Path
 from click.testing import CliRunner
 
 from keepsail.cli import main
+from tests.change_logs import all_lines
 
 _OPENSPEC_BEGIN = "<!-- keepsail framework: openspec -->"
 _OPENSPEC_END = "<!-- /keepsail framework: openspec -->"
@@ -54,14 +55,7 @@ def _scan_once(ws: Path):
 
 
 def _events(ws: Path) -> list[dict]:
-    path = ws / ".harness" / "events.jsonl"
-    if not path.exists():
-        return []
-    return [
-        json.loads(line)
-        for line in path.read_text().splitlines()
-        if line.strip()
-    ]
+    return [json.loads(line) for line in all_lines(ws)]
 
 
 def _make_openspec_workspace(ws: Path) -> None:
@@ -128,7 +122,7 @@ def test_scan_once_no_new_events_is_a_noop_success(tmp_path: Path) -> None:
     assert _scan_once(tmp_path).exit_code == 0
     first = _events(tmp_path)
 
-    # Second scan: `foo`'s intent_declared is already in events.jsonl → skipped.
+    # Second scan: `foo`'s intent_declared is already in its Change log → skipped.
     second_result = _scan_once(tmp_path)
     assert second_result.exit_code == 0, second_result.output
     assert _events(tmp_path) == first, "second scan must not re-emit seen events"

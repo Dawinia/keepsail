@@ -322,8 +322,8 @@ def test_bite_test_rejects_check_failing_on_clean_code(tmp_path):
 
 def test_bite_test_detects_pollution(tmp_path):
     _clean_repo(tmp_path)
-    (tmp_path / "docs/decisions").mkdir(parents=True)
-    (tmp_path / "docs/decisions/d-pw.md").write_text(
+    (tmp_path / "docs/knowledge").mkdir(parents=True)
+    (tmp_path / "docs/knowledge/d-pw.md").write_text(
         "```counterexample\npw = md5(user.password)\n```\n"
     )
     wide = '! grep -rIn "md5(.*password" .'   # scans docs/ too

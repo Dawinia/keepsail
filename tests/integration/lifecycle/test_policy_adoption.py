@@ -8,8 +8,7 @@ import yaml
 from click.testing import CliRunner
 
 from keepsail.cli import main
-from keepsail.core.paths import events_path
-from keepsail.core.reducer import derive_state
+from tests.change_logs import derive_all
 
 
 def git(root, *args):
@@ -53,7 +52,7 @@ def first_delivery(root, process):
     (root / "plan.md").write_text("# First change\n", encoding="utf-8")
     ok(root, "plan", "ready", "first-change", "--plan", "plan.md", "--scope", "[plan.md]",
        "--commitment", "goal=Deliver the first change")
-    subject = derive_state(events_path(root))["first-change"].pending_revision["subject"][
+    subject = derive_all(root)["first-change"].pending_revision["subject"][
         "subject_id"]
     ok(root, "review", "import", "first-change", "--evidence", "-", data={
         "version": "review-evidence/v1", "evidence_id": "first-plan", "kind": "plan",
@@ -69,7 +68,7 @@ def first_delivery(root, process):
         "reasons": ["Implement the first change."], "references": ["feature.txt", "plan.md"]})
     ok(root, "verify")
     ok(root, "done", "first-change")
-    assert derive_state(events_path(root))["first-change"].current_state == "READY_TO_MERGE"
+    assert derive_all(root)["first-change"].current_state == "READY_TO_MERGE"
     ok(root, "attest", "write", "first-change")
     commit(root, "retain the first delivery")
 

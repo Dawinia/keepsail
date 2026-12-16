@@ -41,6 +41,7 @@ from pathlib import Path, PurePosixPath
 
 import yaml
 
+from keepsail.core.paths import plan_paths_path
 from keepsail.core.state import ChangeState
 
 _DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:")
@@ -65,7 +66,7 @@ SLUG_PLACEHOLDER = "{slug}"
 
 
 def plan_paths_file(workspace_root: Path) -> Path:
-    return workspace_root / ".harness" / "plan-paths.yaml"
+    return plan_paths_path(workspace_root)
 
 
 def _is_valid_pattern(pattern: object) -> bool:
@@ -116,8 +117,8 @@ def patterns_for_state(
     (in production, `gates.decisions.PLAN_PATH_ALLOW_STATES`), so the YAML read
     below is skipped entirely elsewhere. Both gate construction sites
     (`daemon.hook_entry._decide` and `cli.gate.gate_check`) call this rather
-    than repeating the condition inline — d-keepsail-single-gate-policy: one policy, all
-    readers, so the hook and `gate check` can never disagree.
+    than repeating the condition inline — one policy, all readers, so the hook and
+    `gate check` can never disagree.
 
     `allow_states` is a parameter, not an import, so this module can stay in
     `core`: `core-is-base` forbids `core` importing `gates`, and the canonical

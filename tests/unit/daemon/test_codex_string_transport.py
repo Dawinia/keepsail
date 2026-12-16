@@ -3,8 +3,8 @@ import pytest
 
 
 def test_string_return_needs_exit_witness_and_exact_full_page(tmp_path, context_workspace):
-    from keepsail.core.context import entry_command, entry_readiness, read_entry
     from keepsail.daemon.codex_context_hook import observe_return, record_prompt, start_session
+    from keepsail.store.context import entry_command, entry_readiness, read_entry
     from tests.unit.core import test_knowledge as fixtures
 
     w = context_workspace
@@ -25,7 +25,7 @@ def test_string_return_needs_exit_witness_and_exact_full_page(tmp_path, context_
                "tool_response": good}
     # This is a supplied callback fixture, never an actual user session receipt.
     assert observe_return(tmp_path, payload)["complete"]
-    assert w.cli("knowledge", "show")["data"]["observations"] == []
+    assert w.cli("knowledge", "show", "--change", "change-a")["data"]["trace"]["observations"] == []
     for bad in [result.stdout, result.stdout + marker + "1\n",
                 result.stdout + marker.replace(entry["entry_id"], "another-entry") + "0\n",
                 result.stdout + marker.replace(":1:", ":2:") + "0\n",
@@ -45,7 +45,7 @@ def test_string_return_needs_exit_witness_and_exact_full_page(tmp_path, context_
 
 
 def test_legacy_returns_keep_original_interpretation():
-    from keepsail.core.context import entry_command, returned_stdout
+    from keepsail.store.context import entry_command, returned_stdout
 
     entry = {"harness": "codex", "entry_id": "fixture-old", "change_id": "change-a",
              "cli": "/tools/keepsail", "root": "/workspace"}

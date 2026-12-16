@@ -117,7 +117,7 @@ keepsail attest COMMAND [ARGS...]
 
 ## keepsail attest verify
 
-Fail if any changed file lacks a complete, ordered, scope-covering attestation.
+Fail if any changed file lacks a verified attestation/v4 delivery record.
 
 ```
 keepsail attest verify [OPTIONS]
@@ -127,8 +127,8 @@ keepsail attest verify [OPTIONS]
 |-------|------|---------|-------------|
 | `--base` | text | *required* | Base ref/SHA (e.g. PR base.sha). |
 | `--head` | text | *required* | Head ref/SHA (e.g. PR head.sha). |
-| `--repository-id` | text | — | Trusted host repository identity for v3 evidence. |
-| `--target-ref` | text | — | Trusted host's full target branch ref for v3 evidence. |
+| `--repository-id` | text | — | Trusted host repository identity, reported as given. |
+| `--target-ref` | text | — | Trusted host's full target branch ref, reported as given. |
 
 **Exit codes:**
 
@@ -139,7 +139,7 @@ keepsail attest verify [OPTIONS]
 
 ## keepsail attest write
 
-Snapshot the per-change event slice to .harness/attestations/<slug>.jsonl.
+Write the delivery record .harness/attestations/v4/<slug>.jsonl (attestation/v4).
 
 ```
 keepsail attest write [OPTIONS] SLUG
@@ -148,7 +148,6 @@ keepsail attest write [OPTIONS] SLUG
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `SLUG` | text | *required* |  |
-| `--format` | {v2\|v3\|v1-bootstrap} | — | Output version; an activated delivery policy selects v3 by default. Otherwise the knowledge policy selects v2 or v1. Explicit formats never fall back. v1-bootstrap is limited to reader-first upgrades. |
 | `--disclose-gate-bypass` | text | — | Disclose+justify that the gate was bypassed during this change (clears the merge-gate blocker). |
 
 **Exit codes:**
@@ -229,27 +228,6 @@ keepsail change list [OPTIONS]
 - `1` generic error
 - `3` no `.harness/`
 
-## keepsail change recover
-
-Recover retained evidence of an already verified historical merge.
-
-```
-keepsail change recover [OPTIONS] SLUG
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `SLUG` | text | *required* |  |
-| `--source-commit` | text | *required* | Actual merged Git object retaining attestation. |
-| `--pr` | integer range | *required* |  |
-| `--apply` | flag | `False` | Append after successful dry-run and revision check. |
-| `--expected-revision` | text | — | Exact dry-run physical ledger SHA256. |
-
-**Exit codes:**
-
-- `0` success
-- `1` generic error
-
 ## keepsail change recover-completion
 
 Resume an interrupted no-review completion without rewriting history.
@@ -308,184 +286,33 @@ keepsail change start [OPTIONS] SLUG
 - `1` generic error
 - `2` slug invalid or duplicate
 - `3` no `.harness/` (run `init` first)
-- `5` `state.yaml` lock contention
+- `5` state lock contention
 
-## keepsail decision
+## keepsail checks
 
-Author, ratify, and check decision records.
-
-```
-keepsail decision COMMAND [ARGS...]
-```
-
-## keepsail decision betray
-
-Record that the anchored code no longer satisfies D. Does NOT advance the baseline (D stays suspect); resolution is human-only (re-ratify or fix the code).
+Import required-check conclusions concluded by the host CI.
 
 ```
-keepsail decision betray [OPTIONS] DECISION_ID
+keepsail checks COMMAND [ARGS...]
+```
+
+## keepsail checks import
+
+Record the host CI's conclusions of CHANGE's CI-sourced required checks.
+
+```
+keepsail checks import [OPTIONS] CHANGE
 ```
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `DECISION_ID` | text | *required* |  |
-| `--justification` | text | *required* | Why the changed code no longer satisfies the criterion. |
+| `CHANGE` | text | *required* |  |
+| `--commit` | text | — | Commit whose check runs to import (default: HEAD). |
 
 **Exit codes:**
 
 - `0` success
-- `2` not a ratified tier-2 decision (or missing --justification)
-- `3` no `.harness/`
-
-## keepsail decision check
-
-Whole-repo dangling check + executable checks: up=block(2) / down=warn / record error=3.
-
-```
-keepsail decision check [OPTIONS]
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `--changed` | flag | `False` | Only run checks whose anchored files moved. |
-| `--gate-reconcile` | flag | `False` | Merge-boundary teeth: exit 2 on any suspect/unreconciled tier-2 decision (default mode only warns). |
-
-**Exit codes:**
-
-- `0` clean, or only warnings (dangling-down / tier-2 review-needed)
-- `2` dangling-up / integrity / tier-1 check failure; or (with --gate-reconcile) a suspect/unreconciled tier-2 decision
-- `3` record/config error or no `.harness/`
-
-## keepsail decision list
-
-List decisions (optionally filtered); --dangling shows the down set.
-
-```
-keepsail decision list [OPTIONS]
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `--status` | {proposed\|ratified\|superseded\|retired} | — |  |
-| `--dangling` | flag | `False` | Show ratified decisions with no code anchor. |
-
-**Exit codes:**
-
-- `0` success
-- `3` no `.harness/`
-
-## keepsail decision new
-
-Create a `proposed` decision at docs/decisions/<id>.md.
-
-```
-keepsail decision new [OPTIONS] DECISION_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `DECISION_ID` | text | *required* |  |
-| `--text` | text | *required* | One-line decision. |
-
-**Exit codes:**
-
-- `0` success
-- `2` invalid id, or id already exists (case-folded)
-- `3` no `.harness/` (run `init` first)
-
-## keepsail decision ratify
-
-Mark a proposed decision ratified (stamps who/when + bite-tests its check).
-
-```
-keepsail decision ratify [OPTIONS] DECISION_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `DECISION_ID` | text | *required* |  |
-| `--dry-run` | flag | `False` | Run the bite-test only; do not ratify. |
-
-**Exit codes:**
-
-- `0` success
-- `2` no such decision, or not in `proposed` state
-- `3` no `.harness/`
-
-## keepsail decision reconcile
-
-Record a tier-2 re-review verdict (code still satisfies D); re-stamp the baseline.
-
-```
-keepsail decision reconcile [OPTIONS] DECISION_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `DECISION_ID` | text | *required* |  |
-| `--justification` | text | `''` | Why the code still satisfies the criterion. |
-| `--kind` | {self\|independent} | `'self'` | Disclosure: self-review (same actor as the change) or independent reviewer. |
-
-**Exit codes:**
-
-- `0` success
-- `2` not a ratified tier-2 decision, or no code anchors
-- `3` no `.harness/`
-
-## keepsail decision retire
-
-Retire a decision (tombstone): no successor, not anchorable, not dangling-down.
-
-```
-keepsail decision retire [OPTIONS] DECISION_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `DECISION_ID` | text | *required* |  |
-
-**Exit codes:**
-
-- `0` success
-- `2` no such decision
-- `3` no `.harness/`
-
-## keepsail decision show
-
-Show a decision's fields + the code anchors currently pointing at it.
-
-```
-keepsail decision show [OPTIONS] DECISION_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `DECISION_ID` | text | *required* |  |
-
-**Exit codes:**
-
-- `0` success
-- `2` no such decision
-- `3` no `.harness/`
-
-## keepsail decision supersede
-
-Retire <old_id> in favor of a ratified <new_id>; link both directions.
-
-```
-keepsail decision supersede [OPTIONS] OLD_ID
-```
-
-| Param | Type | Default | Description |
-|-------|------|---------|-------------|
-| `OLD_ID` | text | *required* |  |
-| `--by` | text | *required* | The ratified successor id. |
-
-**Exit codes:**
-
-- `0` success
-- `2` missing decision, or successor not ratified
-- `3` no `.harness/`
+- `1` generic error
 
 ## keepsail doc
 
@@ -497,7 +324,7 @@ keepsail doc COMMAND [ARGS...]
 
 ## keepsail doc check
 
-Regen-and-diff every registered derived doc. Honors global --json.
+Regen-and-diff every registered derived doc, and resolve the commands the registered `command_docs` teach against this CLI. Honors global --json.
 
 ```
 keepsail doc check [OPTIONS]
@@ -533,7 +360,7 @@ keepsail doc refs [OPTIONS]
 
 ## keepsail done
 
-Verify a change and emit implementation_complete on a pass.
+Freeze the implementation as the code-review candidate (implementation_complete).
 
 ```
 keepsail done [OPTIONS] [SLUG]
@@ -542,7 +369,6 @@ keepsail done [OPTIONS] [SLUG]
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `[SLUG]` | text | — |  |
-| `--skip-verify` | flag | `False` | Skip verification; emit a synthetic verification_passed then complete. |
 | `--pr` | text | — | PR number — when no positional <slug> is given, resolves the slug from the PR body's keepsail metadata block. The raw --pr value is ALSO recorded on implementation_complete as pr_url. |
 
 **Exit codes:**
@@ -728,24 +554,42 @@ keepsail init [OPTIONS]
 
 ## keepsail knowledge
 
-Deliver explicit constraints and retain knowledge versions and impact evidence.
+Knowledge records (Git) and each Change's delivery, statements and conclusions.
 
 ```
 keepsail knowledge COMMAND [ARGS...]
 ```
 
-## keepsail knowledge check
+## keepsail knowledge bite-test
 
-Check unresolved obligations; this never grants execution permission.
+Run a record's executable check against the tree and its counterexample; writes nothing.
 
 ```
-keepsail knowledge check [OPTIONS] CHANGE
+keepsail knowledge bite-test [OPTIONS] RECORD_ID
 ```
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `CHANGE` | text | *required* |  |
-| `--paths` | text (repeatable) | — | Declared independent action paths (segment prefixes). |
+| `RECORD_ID` | text | *required* |  |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
+## keepsail knowledge check
+
+Record conformance (anchors, text locks, executable checks; up=block(2), down=warn, record error=3) and, with --change, that Change's delivery and reconcile obligations.
+
+```
+keepsail knowledge check [OPTIONS]
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `--change` | text | — | Also check this Change's knowledge delivery obligations. |
+| `--paths` | text (repeatable) | — | With --change: declared independent action paths (segment prefixes). |
+| `--changed` | flag | `False` | Only run checks whose anchored files moved. |
 
 **Exit codes:**
 
@@ -756,9 +600,29 @@ keepsail knowledge check [OPTIONS] CHANGE
 - `4` trusted Git lookup failed
 - `5` concurrent revision or operation identity conflict
 
+## keepsail knowledge close-out
+
+Record CHANGE's knowledge close-out, required by done and the merge gate.
+
+```
+keepsail knowledge close-out [OPTIONS] CHANGE
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `CHANGE` | text | *required* |  |
+| `--none` | text | — | This Change proposes no candidate; say why. |
+| `--operation-id` | text | — | Defaults to a new id. |
+| `--expected-revision` | text | — | Defaults to the Change's current knowledge revision. |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
 ## keepsail knowledge deliver
 
-Persist the exact finite constraint set before writing it to stdout.
+Retain the exact applicable set (record versions and texts) before printing it.
 
 ```
 keepsail knowledge deliver [OPTIONS] CHANGE
@@ -769,6 +633,29 @@ keepsail knowledge deliver [OPTIONS] CHANGE
 | `CHANGE` | text | *required* |  |
 | `--operation-id` | text | *required* |  |
 | `--expected-revision` | text | *required* |  |
+| `--scope` | text | — | Scope estimate the next `plan ready` will carry (same format as its --scope); replaces the stored scope for this delivery. |
+
+**Exit codes:**
+
+- `0` success (a retained reject conclusion does not grant authority)
+- `1` I/O or internal error
+- `2` malformed/unrecognized evidence, corrupt knowledge, or unmet obligation
+- `3` missing or invalid activated configuration
+- `4` trusted Git lookup failed
+- `5` concurrent revision or operation identity conflict
+
+## keepsail knowledge export
+
+Export the applicable constraints bound to the subject awaiting review (read-only).
+
+```
+keepsail knowledge export [OPTIONS] CHANGE
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `CHANGE` | text | *required* |  |
+| `--for` | {plan\|code} | *required* | The subject awaiting review whose constraints to export. |
 
 **Exit codes:**
 
@@ -781,7 +668,7 @@ keepsail knowledge deliver [OPTIONS] CHANGE
 
 ## keepsail knowledge import
 
-Import an exact recognition, applicability or impact conclusion.
+Import a conclusion about one Change: applicability (apply / not_applicable exemption) or an uphold that resolves a challenge.
 
 ```
 keepsail knowledge import [OPTIONS]
@@ -789,7 +676,7 @@ keepsail knowledge import [OPTIONS]
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `--evidence` | text | *required* | JSON operation with original conclusion: - or workspace file. |
+| `--evidence` | text | *required* | JSON operation with a recognized process's conclusion: - or workspace file. |
 
 **Exit codes:**
 
@@ -800,17 +687,101 @@ keepsail knowledge import [OPTIONS]
 - `4` trusted Git lookup failed
 - `5` concurrent revision or operation identity conflict
 
-## keepsail knowledge propose
+## keepsail knowledge list
 
-Retain an immutable candidate; this does not grant authority.
+List knowledge records with status, authority and applicability.
 
 ```
-keepsail knowledge propose [OPTIONS]
+keepsail knowledge list [OPTIONS]
 ```
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `--record` | text | *required* | JSON knowledge operation: - for stdin or workspace file. |
+| `--status` | {proposed\|ratified\|superseded\|retired} | — |  |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
+## keepsail knowledge new
+
+Propose a candidate record; it has no authority until it is recognized.
+
+```
+keepsail knowledge new [OPTIONS] RECORD_ID
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `RECORD_ID` | text | *required* |  |
+| `--text` | text | *required* | The record body (one line or more). |
+| `--authority` | {constraint\|guidance} | *required* |  |
+| `--global` | flag | `False` | Applies to all work. |
+| `--path` | text (repeatable) | — | Applies to work touching this path prefix. |
+| `--source` | text (repeatable) | *required* | Where this comes from (owner's words, review, incident); repeatable. |
+| `--change` | text | — | The Change proposing it (default: the active Change). |
+| `--revisit-after` | text | — | YYYY-MM-DD: re-check the record from then. |
+| `--revisit-when` | text | — | The condition under which to re-check it. |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
+## keepsail knowledge queue
+
+The owner's review queue (read-only): candidates, signals by record, due revisits.
+
+```
+keepsail knowledge queue [OPTIONS]
+```
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
+## keepsail knowledge recognize
+
+Recognize records: the only way a record gains, changes or loses authority.
+
+```
+keepsail knowledge recognize [OPTIONS] RECORD_IDS...
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `RECORD_IDS...` | text | *required* |  |
+| `--decision` | {ratify\|supersede\|retire\|reject} | *required* |  |
+| `--by` | text | *required* | An issuer named by the trusted policy. |
+| `--process` | text | *required* | A recognition process named by the trusted policy. |
+| `--change` | text | *required* | The governing Change that carries this recognition; other Changes see it after that Change merges into the trusted base. |
+| `--superseded-by` | text | — | Successor record for --decision supersede. |
+| `--evidence` | text | — | A recognized process's conclusion (JSON, - or file) instead of an interactive confirmation. |
+| `--revisit-after` | text | — | YYYY-MM-DD: when to re-check these records (sets revisit.after). |
+| `--revisit-when` | text | — | The condition under which to re-check them. |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
+
+## keepsail knowledge reconcile
+
+State in CHANGE's trace that tier-2 RECORD_ID still holds for the changed code.
+
+```
+keepsail knowledge reconcile [OPTIONS] CHANGE RECORD_ID
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `CHANGE` | text | *required* |  |
+| `RECORD_ID` | text | *required* |  |
+| `--reason` | text | *required* | Why the record still holds for the changed anchored code. |
+| `--operation-id` | text | — | Defaults to a new id. |
+| `--expected-revision` | text | — | Defaults to the Change's current knowledge revision. |
 
 **Exit codes:**
 
@@ -823,7 +794,7 @@ keepsail knowledge propose [OPTIONS]
 
 ## keepsail knowledge record
 
-Record acquisition, statement, challenge or execution, preserving its category.
+Record a statement, challenge, acquisition or emitted output for one Change.
 
 ```
 keepsail knowledge record [OPTIONS]
@@ -844,16 +815,16 @@ keepsail knowledge record [OPTIONS]
 
 ## keepsail knowledge show
 
-Read current and historical knowledge, original evidence and operation revision.
+Show knowledge records, the operation revision and optionally a Change's trace.
 
 ```
-keepsail knowledge show [OPTIONS] [IDENTIFIER]
+keepsail knowledge show [OPTIONS] [RECORD_ID]
 ```
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `[IDENTIFIER]` | text | — |  |
-| `--version` | text | — |  |
+| `[RECORD_ID]` | text | — |  |
+| `--change` | text | — | Also show this Change's trace and its operation revision. |
 
 **Exit codes:**
 
@@ -863,6 +834,27 @@ keepsail knowledge show [OPTIONS] [IDENTIFIER]
 - `3` missing or invalid activated configuration
 - `4` trusted Git lookup failed
 - `5` concurrent revision or operation identity conflict
+
+## keepsail knowledge signal
+
+File a doubt about a ratified record for the owner's review queue.
+
+```
+keepsail knowledge signal [OPTIONS] RECORD_ID
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `RECORD_ID` | text | *required* |  |
+| `--change` | text | *required* | The Change whose trace records the doubt. |
+| `--reason` | text | *required* | Why the record may no longer hold or have value. |
+| `--operation-id` | text | — | Defaults to a new id. |
+| `--expected-revision` | text | — | Defaults to the Change's current knowledge revision. |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
 
 ## keepsail observe
 
@@ -960,7 +952,7 @@ keepsail plan ready [OPTIONS] SLUG
 - `1` generic error
 - `2` illegal lifecycle transition or malformed `--scope`
 - `3` no `.harness/`
-- `5` `state.yaml` lock contention
+- `5` state lock contention
 
 ## keepsail plan redeclare
 
@@ -1022,6 +1014,7 @@ keepsail policy accept [OPTIONS] CHANGE
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `CHANGE` | text | *required* |  |
+| `--accept-candidate-workflows` | flag | `False` | When CHANGE modifies a workflow file of a CI-sourced required check: accept that this delivery's CI checks run under the candidate's workflow definition (without it the merge gate refuses those CI conclusions). |
 
 **Exit codes:**
 
@@ -1069,7 +1062,8 @@ keepsail pr emit-opened [OPTIONS]
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `--pr` | integer | *required* | PR number (CI passes ${{ github.event.pull_request.number }}). |
-| `--change` | text | *required* | Slug (CI passes ${{ github.head_ref }} = branch = slug, VISION convention). |
+| `--change` | text | *required* | Change slug resolved by the caller. |
+| `--bootstrap-metadata` | flag | `False` | Write metadata only when the local Change log is absent. |
 
 **Exit codes:**
 
@@ -1077,6 +1071,27 @@ keepsail pr emit-opened [OPTIONS]
 - `1` generic error
 - `3` no `.harness/`
 - `4` `gh` CLI failure
+
+## keepsail pr resolve-slug
+
+Read the Change slug from PR metadata or bootstrap it from a PR plan.
+
+```
+keepsail pr resolve-slug [OPTIONS] PR_NUMBER
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `PR_NUMBER` | integer | *required* |  |
+| `--base` | text | — | Base commit SHA for initial PR plan lookup. |
+| `--head` | text | — | Head commit SHA for initial PR plan lookup. |
+
+**Exit codes:**
+
+- `0` slug resolved
+- `2` invalid metadata, arguments, or PR plan lookup
+- `3` no `.harness/` for PR plan lookup
+- `4` missing PR metadata or `gh` CLI failure
 
 ## keepsail pr validate
 
@@ -1378,7 +1393,7 @@ keepsail sensor list [OPTIONS]
 
 ## keepsail state
 
-Inspect / rebuild the derived state.yaml.
+Inspect / rebuild the state derived from the Change logs.
 
 ```
 keepsail state COMMAND [ARGS...]
@@ -1386,7 +1401,7 @@ keepsail state COMMAND [ARGS...]
 
 ## keepsail state rebuild
 
-Re-derive state.yaml from events.jsonl.
+Rebuild every Change's summary and the list of finished Changes from the logs.
 
 ```
 keepsail state rebuild [OPTIONS]
@@ -1402,6 +1417,23 @@ keepsail state rebuild [OPTIONS]
 - `0` success
 - `1` generic error
 - `3` no `.harness/`
+
+## keepsail state switch
+
+Switch this workspace to per-Change logs (plan C1.4).
+
+```
+keepsail state switch [OPTIONS]
+```
+
+| Param | Type | Default | Description |
+|-------|------|---------|-------------|
+| `--abandon-open` | flag | `False` | Owner only: leave the former log's unfinished Changes behind (recorded). |
+
+**Exit codes:**
+
+- `0` success
+- `1` generic error
 
 ## keepsail state verify
 
@@ -1420,7 +1452,7 @@ keepsail state verify [OPTIONS]
 
 ## keepsail status
 
-Show current state for one change, all changes, or the most recently active change.
+Show current state for one change, all changes, or the change that governs the work.
 
 ```
 keepsail status [OPTIONS] [SLUG]
@@ -1489,7 +1521,7 @@ keepsail verification register [OPTIONS] ADAPTER_NAME YAML_FILE
 
 ## keepsail verify
 
-Run verification checks for a change and report the verdict.
+Run the local verification checks for a change and record their conclusions.
 
 ```
 keepsail verify [OPTIONS] [SLUG]
@@ -1501,6 +1533,7 @@ keepsail verify [OPTIONS] [SLUG]
 | `--pr` | text | — | PR number — when no positional <slug> is given, resolves the slug from the PR body's keepsail metadata block. |
 | `--layer` | {baseline\|adapter\|user} | — | Restrict the run to a single verification layer. |
 | `--check` | text (repeatable) | — | Run only checks with this id (repeatable). |
+| `--rerun` | flag | `False` | Run every local check even when a passing conclusion for the same product content and check definition is already recorded. |
 
 **Exit codes:**
 

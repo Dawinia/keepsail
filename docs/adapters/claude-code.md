@@ -23,9 +23,12 @@ machine-specific absolute path that must not be committed):
 
 Claude Code's PreToolUse contract treats process exit code `2` as a hard
 deny — that is how the harness blocks an `Edit` / `Write` without a CC
-plugin API: `keepsail-hook` decides **in-process** (loads `state.yaml`
-once → `PreToolUseGate`), then exits `2` (block, stderr → model) or `0`
-(allow). No background daemon required. JSON `permissionDecision: deny` would
+plugin API: `keepsail-hook` decides **in-process** (asks which
+unfinished Change governs → `PreToolUseGate`), then exits `2` (block, stderr →
+model) or `0` (allow). When that cannot be established, because a Change's log
+cannot be read for example, it blocks and says what to repair. With the gate
+disabled by `.harness/gate-disabled`, a bypass that could not be recorded is
+shown to you as a `systemMessage`. No background daemon required. JSON `permissionDecision: deny` would
 be cleaner but is blocked upstream (OPEN-ITEMS #3); exit-2 is the v0.1 fallback.
 
 Auto-detected when the workspace contains a `.claude/` directory. If

@@ -31,14 +31,16 @@ import yaml
 # Shared file-discovery primitives — reused so the git-aware walk cannot drift.
 from keepsail.core.anchor_scanner import _excluded, _list_files, _matches_any
 from keepsail.core.language_profile import load_identifier_pattern
+from keepsail.core.paths import doc_paths_path
 from keepsail.core.source_scope import load_source_scope
 
 # Both globs are needed: `fnmatch` does NOT match a top-level file against `**/*.md`
 # (`fnmatch("README.md", "**/*.md")` is False), so `*.md` catches root-level docs
 # (README.md, AGENTS.md — the agent-facing target) while `**/*.md` catches nested.
 DEFAULT_DOC_INCLUDE: list[str] = ["**/*.md", "*.md"]
-# Archival plan history + machine-managed derived docs (governed by `doc check`)
-# + vendored sample repos (their backtick refs resolve against their own absent source).
+# Archival plan history (dated records that keep the identifiers of their
+# time) + machine-managed derived docs (governed by `doc check`) + vendored sample
+# repos (their backtick refs resolve against their own absent source).
 DEFAULT_DOC_EXCLUDE: list[str] = [
     "docs/plans/**",
     "docs/cli-reference.md",
@@ -53,7 +55,7 @@ _TOKEN_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 
 
 def doc_paths_file(workspace_root: Path) -> Path:
-    return workspace_root / ".harness" / "doc-paths.yaml"
+    return doc_paths_path(workspace_root)
 
 
 def load_doc_scope(workspace_root: Path) -> tuple[list[str], list[str]]:

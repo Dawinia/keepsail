@@ -7,29 +7,45 @@
 # the Codex CLI on this machine cannot reach its backend. The owner made this
 # decision in the delivery task for change 2026-11-07-product-architecture-alignment.
 #
-# 2026-11-29: the owner removed the retention requirement for original evidence;
-# review evidence records subject, decision, process, issuer and provenance only.
-# Decided in change 2026-11-29-reject-local-paths (#144).
+# 2026-12-02: the owner recognized one fresh, read-only `codex exec` session
+# (`codex-exec-review`, model gpt-6.1-terra, reasoning effort high) in place of
+# `dsh-subagent-review`, because the Codex CLI reaches its backend again. The owner
+# made this decision in the delivery task for change 2026-12-02-codex-review-recognition.
+#
+# 2026-12-03: the owner required that each review packet carry the applicable
+# knowledge constraints bound to the exact subject (`keepsail knowledge export`), which
+# the reviewer checks in addition to its own judgment (codex-exec-review/v2). The owner
+# made this decision in the delivery task for change 2026-12-03-knowledge-use.
 version: review-recognition/v1
 enabled: true
 process:
-  id: dsh-subagent-review
-  version: dsh-subagent-review/v1
+  id: codex-exec-review
+  version: codex-exec-review/v2
   kinds:
     - plan
     - code
   issuers:
-    - dsh-subagent
+    - codex-exec
   evidence_forms:
     - json
   requirements:
     execution:
       boundary: outside-keepsail-core
       invoker: implementation-agent
-      reviewer: independent-dsh-subagent
+      reviewer: independent-codex-exec-session
+      transport: one-fresh-codex-exec-session-per-review
+      model: gpt-6.1-terra
+      reasoning_effort: high
+      sandbox: read-only
     subject: exact-frozen-plan-or-code-subject
+    knowledge:
+      packet: knowledge-export-for-the-exact-subject
+      reviewer_use: check-against-each-constraint-in-addition-to-own-judgment
+      not_an_upper_bound: true
+      inapplicable_or_outdated_constraint: state-explicitly
     retention:
       object_identifier: required
+      original_evidence: required
       provenance: required
       explicit_decision:
         - approve
@@ -42,13 +58,13 @@ process:
       blocking_finding: fix-and-re-review
       per_review_confirmation: not_required
     owner_recognition:
-      id: owner-recognition-2026-11-07-dsh-subagent
+      id: owner-recognition-2026-12-03-knowledge-packet
       source: owner-authorization-in-current-delivery-task
-      recorded_on: "2026-11-07"
+      recorded_on: "2026-12-03"
       decision: recognize
       scope:
         - plan-review
         - code-review
       historical_effect: no-retroactive-change-to-prior-skips
       scope_boundary: no-expansion-beyond-this-process
-  policy_digest: c8372417519184afc2917342ae600984fde4aa0fabc4b84f6eb539736f46c03c
+  policy_digest: d1bd7a0c00ff157b9a03224e17e55209ed57541e3a408368d728c52ce23bdc81

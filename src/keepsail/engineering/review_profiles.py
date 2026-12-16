@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 import yaml
 
+from keepsail.core.paths import review_profiles_path
 from keepsail.engineering.review_governance import (
     DuplicateYamlKeyError,
     ReviewGovernance,
@@ -58,7 +59,7 @@ def _required_string(value: object, field: str) -> str:
 def load_review_profiles(root: Path) -> ReviewProfiles:
     """Load the optional `.harness/review-profiles.local.yaml` file."""
 
-    path = root / ".harness" / "review-profiles.local.yaml"
+    path = review_profiles_path(root)
     if not path.is_file():
         return ReviewProfiles(version=1, sources={})
     try:

@@ -15,6 +15,6 @@ jobs:
       - name: Install package + lint tools
         run: pip install -e ".[dev]"
       - name: Run ruff
-        run: ruff check src tests
+        run: ruff check src tests scripts
       - name: Run mypy
         run: mypy

@@ -109,6 +109,7 @@ def test_json_schema_is_strict_with_nullable_optional_fields() -> None:
 
 def test_read_change_events_filters_and_tolerates(tmp_path: Path) -> None:
     from keepsail.core.review_verdict import read_change_events
+    from tests.change_logs import as_log
 
     f = tmp_path / "events.jsonl"
     f.write_text(
@@ -123,14 +124,15 @@ def test_read_change_events_filters_and_tolerates(tmp_path: Path) -> None:
         '"timestamp":"2026-06-23T00:00:02Z",'
         '"actor":{"type":"human","identifier":"t"},"framework":"plain","payload":{}}\n'
     )
-    evs = read_change_events(f, "c")
+    evs = read_change_events(as_log(f), "c")
     assert [e.event_id for e in evs] == ["e1", "e3"]  # malformed skipped, "other" filtered
 
 
 def test_read_change_events_missing_file_returns_empty(tmp_path: Path) -> None:
     from keepsail.core.review_verdict import read_change_events
+    from tests.change_logs import as_log
 
-    assert read_change_events(tmp_path / "nope.jsonl", "c") == []
+    assert read_change_events(as_log(tmp_path / "nope.jsonl"), "c") == []
 
 
 # NOTE: severity FIRST so `id:` is on its own 4-space-indented line and the

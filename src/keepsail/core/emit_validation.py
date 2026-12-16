@@ -1,4 +1,4 @@
-"""Emit-time validation for EventWriter (lifecycle-event-model §3.8.1 layered validation).
+"""Emit-time validation for the Change writer (lifecycle-event-model §3.8.1 layered validation).
 
 Two-layer policy:
 - Emit-time (this module): STRICT — reject illegal transitions BEFORE writing to
@@ -7,13 +7,15 @@ Two-layer policy:
   (events already on disk are immutable per Axiom 7).
 
 This module also encodes hard prerequisites beyond the per-state transition
-table (e.g. `implementation_complete` must follow a `verification_passed` on
-the same change_id per spec §3.4). The transition table alone can't express
+table (e.g. `code_review_not_required` must follow an `implementation_complete`
+on the same change_id). Required-check conclusions have no ordering with
+completion or review: the merge gate verifies them (plan C2/C3). The transition
+table alone can't express
 "event X requires event Y to have happened before" — only "state S accepts
 event X" — so we layer `_HARD_PREREQ_EVENTS` on top.
 
-Cost note: validate_preconditions reads events.jsonl on every emit (O(N) per
-emit where N = total event count). v0.1 accepts this. v0.2 may add in-memory
+Cost note: emit-time validation replays prior events (O(N) per emit where
+N = total event count). v0.1 accepts this. v0.2 may add in-memory
 state cache + per-change_id seen-events bitmask for O(1) emit if it shows up
 in profiling.
 """
@@ -46,7 +48,8 @@ from keepsail.core.approval import (
     validate_implementation_assessment,
     validate_plan_subject,
 )
-from keepsail.core.events import Event, EventSchemaError, effective_event_lines, parse_event_line
+from keepsail.core.change_log import ChangeLog
+from keepsail.core.events import Event, EventSchemaError, parse_event_line
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.state import ChangeState
 from keepsail.core.transitions import INVALID, compute_target_state
@@ -61,7 +64,7 @@ __all__ = [
 
 
 class EmitPreconditionError(ValueError):
-    """Raised by EventWriter when the new event would create an illegal transition."""
+    """Raised by the Change writer when the new event would create an illegal transition."""
 
 
 @dataclass(frozen=True)
@@ -92,32 +95,18 @@ class OrderingViolation:
 # Each entry: event_type -> list of event types that must have been emitted
 # previously on the same change_id.
 _HARD_PREREQ_EVENTS: dict[str, list[str]] = {
-    # implementation_complete must follow verification_passed (lifecycle §3.4)
-    "implementation_complete": ["verification_passed"],
     "code_review_not_required": ["implementation_complete"],
 }
 
 
-def ledger_snapshot(events_file: Path) -> tuple[bytes, tuple[str, ...]]:
-    """Read one byte snapshot and expand it once; callers pass both downstream."""
-    content = events_file.read_bytes() if events_file.exists() else b""
-    lines = tuple(effective_event_lines(content.decode("utf-8").splitlines(keepends=True)))
-    return content, lines
-
-
-def _current_state(events_file: Path, change_id: str, *,
-                   lines: Sequence[str] | None = None) -> str | None:
+def _current_state(lines: Sequence[str], change_id: str) -> str | None:
     """Compute the current state for a single change by replaying its events.
 
-    Cheap because each `emit` only needs the latest state; we don't build full
-    state.yaml here. Mirrors reducer-time tolerant semantics (§3.8.1): illegal
+    Cheap because each `emit` only needs the latest state; we don't build the
+    full state here. Mirrors reducer-time tolerant semantics (§3.8.1): illegal
     events on disk are skipped, not raised — emit-time strictness applies to
     the NEW event we're about to write, not to history.
     """
-    if lines is None:
-        if not events_file.exists():
-            return None
-        lines = ledger_snapshot(events_file)[1]
     current: str | None = None
     for line in lines:
         if not line.strip():
@@ -136,13 +125,8 @@ def _current_state(events_file: Path, change_id: str, *,
     return current
 
 
-def _change_event_types(events_file: Path, change_id: str, *,
-                        lines: Sequence[str] | None = None) -> set[str]:
+def _change_event_types(lines: Sequence[str], change_id: str) -> set[str]:
     """Return the set of event types previously emitted for this change_id."""
-    if lines is None:
-        if not events_file.exists():
-            return set()
-        lines = ledger_snapshot(events_file)[1]
     seen: set[str] = set()
     for line in lines:
         if not line.strip():
@@ -157,8 +141,8 @@ def _change_event_types(events_file: Path, change_id: str, *,
 
 
 def validate_preconditions(
-    events_file: Path, new_event: Event, *,
-    snapshot: tuple[bytes, tuple[str, ...]] | None = None,
+    log: ChangeLog, new_event: Event, *,
+    ledger_log: ChangeLog | None = None,
 ) -> None:
     """Raise EmitPreconditionError if the new event violates strict emit-time rules.
 
@@ -166,37 +150,33 @@ def validate_preconditions(
     1. Transition legality: (current_state, event_type) must be a legal
        transition per the table in `transitions.py`.
     2. Hard prerequisites: certain events require specific prior events on the
-       same change_id (e.g. implementation_complete needs verification_passed).
+       same change_id (e.g. code_review_not_required needs implementation_complete).
 
-    One validation reads the ledger bytes once and expands them once
-    (``snapshot`` lets the writer hand over a snapshot it already holds); the
-    whole precondition path then uses those lines.
+    ``log`` is the log value the event would be appended to (the writer's
+    in-lock read, plus any preceding candidates of the same batch); nothing is
+    read here. The Git subject's knowledge basis is computed from ``ledger_log``
+    (default: ``log``), so a batch can recompute it from the log without its
+    unappended candidates.
     """
-    if new_event.type == "historical_change_recovered":
-        from keepsail.core.recovery import validate_recovery
-
-        try:
-            validate_recovery(events_file, new_event)
-        except (ValueError, KeyError, TypeError) as exc:
-            raise EmitPreconditionError(str(exc)) from exc
-        return
-    content, lines = snapshot if snapshot is not None else ledger_snapshot(events_file)
+    lines = log.effective_lines
     held: list[Any] = []
 
     def staged_inputs() -> Any:
-        """Knowledge inputs of the snapshot under validation, built at most once."""
+        """Knowledge inputs of the log under validation, built at most once."""
         if not held:
             from keepsail.core.knowledge import read_inputs
 
-            held.append(read_inputs(events_file.parent.parent, events_file=events_file,
-                                    snapshot=(content, lines)))
+            held.append(read_inputs(log))
         return held[0]
 
-    # A writer-supplied snapshot is the live ledger's bytes, which the knowledge
-    # report inside a code-subject recomputation reads; a self-read staged
-    # snapshot is not, so that report keeps reading the live ledger as before.
-    ledger_inputs = staged_inputs if snapshot is not None else None
-    current = _current_state(events_file, new_event.change_id, lines=lines)
+    def ledger_inputs() -> Any:
+        if ledger_log is None:
+            return staged_inputs()
+        from keepsail.core.knowledge import read_inputs
+
+        return read_inputs(ledger_log)
+
+    current = _current_state(lines, new_event.change_id)
     target = compute_target_state(current, new_event.type)
     if target == INVALID:
         if current is None:
@@ -216,37 +196,34 @@ def validate_preconditions(
     # additional hard prerequisites
     required = _HARD_PREREQ_EVENTS.get(new_event.type, [])
     if required:
-        seen = _change_event_types(events_file, new_event.change_id, lines=lines)
+        seen = _change_event_types(lines, new_event.change_id)
         missing = [r for r in required if r not in seen]
         if missing:
             raise EmitPreconditionError(
                 f"event {new_event.type!r} requires prior {missing} "
                 f"(change_id={new_event.change_id})"
             )
-    _validate_authority(events_file, new_event, lines=lines, ledger_inputs=ledger_inputs)
+    _validate_authority(log, new_event, ledger_inputs=ledger_inputs)
     from keepsail.core.knowledge import KnowledgeError, validate_event
     try:
-        validate_event(events_file, new_event, snapshot=(content, lines),
-                       inputs_factory=staged_inputs)
+        validate_event(log, new_event, inputs_factory=staged_inputs)
     except KnowledgeError as exc:
         raise EmitPreconditionError(str(exc)) from exc
 
 
-def _validate_authority(events_file: Path, new_event: Event, *,
-                        lines: Sequence[str] | None = None,
-                        ledger_inputs: Callable[[], Any] | None = None) -> None:
+def _validate_authority(log: ChangeLog, new_event: Event, *,
+                        ledger_inputs: Callable[[], Any]) -> None:
     from keepsail.core.reducer import derive_state_from_lines
 
-    if lines is None:
-        lines = ledger_snapshot(events_file)[1]
+    lines = log.effective_lines
     try:
-        root = events_file.parent.parent
+        root = log.root
         current = derive_state_from_lines(list(lines), _effective=True).get(new_event.change_id)
 
         def verify_local_evidence(evidence: dict[str, Any]) -> None:
             from keepsail.core.review_basis import resolve_local_review_basis
 
-            basis = resolve_local_review_basis(root, events_file, current, evidence,
+            basis = resolve_local_review_basis(root, current, evidence,
                                                expected_base=new_event.payload.get("trusted_base"))
             claimed = new_event.payload.get("recognition_basis")
             if claimed is not None and claimed != basis:
@@ -259,8 +236,7 @@ def _validate_authority(events_file: Path, new_event: Event, *,
                 root, expected_base=new_event.payload.get("trusted_base")
             ),
             check_git=lambda subject: _validate_git_subject(
-                events_file, subject,
-                knowledge_inputs=ledger_inputs() if ledger_inputs is not None else None),
+                root, subject, knowledge_inputs=ledger_inputs()),
             review_evidence_validator=verify_local_evidence,
         )
         if (current is not None and current.effective_approval is not None
@@ -270,30 +246,19 @@ def _validate_authority(events_file: Path, new_event: Event, *,
                     "code_review_passed", "code_review_failed", "code_review_not_required"}):
             from keepsail.core.review_basis import validate_effective_plan_basis
 
-            validate_effective_plan_basis(root, events_file, current)
+            validate_effective_plan_basis(root, current)
         if (new_event.type == "implementation_complete" and current is not None
                 and current.effective_approval is not None):
-            from keepsail.core.git_objects import regular_blob_text
             from keepsail.core.transition_guard import validate_delivery_obligations
-            from keepsail.core.verification_config import (
-                parse_verification_config,
-                required_check_contract,
-            )
-            from keepsail.core.verification_evidence import verify_check_evidence
 
-            code = new_event.payload.get("code_subject")
-            basis = validate_delivery_obligations(root, events_file, current, code,
-                                                  lines=lines)
-            trusted_text = regular_blob_text(root, basis["trusted_base"],
-                                             ".harness/verification.yaml")
-            contract = required_check_contract(parse_verification_config(trusted_text))
-            assert isinstance(code, dict)
-            verify_check_evidence(current.current_verification,
-                                  subject_id=str(code["subject_id"]),
-                                  required_contract=contract,
-                                  builtin_version=basis.get("builtin_version",
-                                                            "keepsail-baseline/v1"),
-                                  trusted_base=basis["trusted_base"])
+            validate_delivery_obligations(root, log, current,
+                                          new_event.payload.get("code_subject"))
+        if new_event.type in {"verification_passed", "verification_failed"}:
+            if "verification" in new_event.payload:
+                raise ApprovalError("subject-bound verification records are retired; record "
+                                    "check conclusions (check-conclusions/v1)")
+            if isinstance(new_event.payload.get("check_conclusions"), dict):
+                _validate_live_conclusions(root, new_event.payload["check_conclusions"])
         if new_event.type == "implementation_recorded" and "coverage_basis" in new_event.payload:
             validate_generated_coverage(root, new_event.payload)
         if new_event.type == "policy_authorization_imported":
@@ -308,11 +273,12 @@ def _validate_authority(events_file: Path, new_event: Event, *,
             from keepsail.core.review_verdict import read_change_events
 
             if (current is None
-                    or new_event.payload.get("trusted_base") != resolve_contract_base(root)):
+                    or new_event.payload.get("trusted_base")
+                    != resolve_contract_base(root, fresh=True)):
                 raise ApprovalError("no-review decision does not use the current trusted base")
             verify_no_review_binding(root, new_event, current.current_code_subject)
             subject_id = new_event.payload.get("subject_id")
-            for prior in read_change_events(events_file, new_event.change_id, lines=lines):
+            for prior in read_change_events(log, new_event.change_id):
                 prior_subject = prior.payload.get("code_subject")
                 if (prior.type == "code_review_failed" and isinstance(prior_subject, dict)
                         and prior_subject.get("subject_id") == subject_id):
@@ -330,9 +296,8 @@ def validate_authority_context(
 ) -> None:
     """Shared authority predicates against preceding state, not later evidence.
 
-    The native writer supplies live policy/Git checks. Historical recovery
-    supplies retained recognition and validates immutable Git subjects separately;
-    offline replay never fetches mutable authority or grants new authoring rights.
+    The native writer supplies live policy/Git checks; offline replay never
+    fetches mutable authority or grants new authoring rights.
     """
     try:
         payload = new_event.payload or {}
@@ -466,26 +431,18 @@ def validate_authority_context(
                 change_id=new_event.change_id,
             )
         elif new_event.type in {"verification_passed", "verification_failed"}:
-            if not new_contract:
+            if payload.get("check_conclusions") is not None:
+                from keepsail.core.check_conclusions import validate_conclusions
+
+                validate_conclusions(payload["check_conclusions"])
+                if current is None or current.effective_approval is None:
+                    raise ApprovalError("check conclusions require an applicable plan approval")
                 return
-            verification = payload.get("verification")
-            if not isinstance(verification, dict):
-                raise ApprovalError("new-contract verification needs a subject record")
-            expected_outcome = "passed" if new_event.type == "verification_passed" else "failed"
-            if verification.get("outcome") != expected_outcome:
-                raise ApprovalError(
-                    f"{new_event.type} outcome does not match its verification record"
-                )
-            code_subject = validate_code_subject(
-                verification.get("code_subject"), change_id=new_event.change_id
-            )
-            if verification.get("subject_id") != code_subject.get("subject_id"):
-                raise ApprovalError("verification subject_id does not match its code subject")
-            if current is None or current.effective_approval is None:
-                raise ApprovalError("verification requires an applicable plan approval")
-            if code_subject.get("approval_id") != current.effective_approval.get("approval_id"):
-                raise ApprovalError("verification uses a different plan approval")
-            check_git(code_subject)
+            if "verification" in payload:
+                raise ApprovalError("subject-bound verification records are retired; record "
+                                    "check conclusions (check-conclusions/v1)")
+            if new_contract:
+                raise ApprovalError("new-contract verification needs check conclusions")
         elif authorizing_event(new_event.type):
             if not new_contract:
                 return
@@ -544,19 +501,6 @@ def validate_authority_context(
                             raise ApprovalError(
                                 "implementation coverage omits: " + ", ".join(missing)
                             )
-                        verification = current.current_verification
-                        if not isinstance(verification, dict):
-                            raise ApprovalError(
-                                "implementation completion requires current verification"
-                            )
-                        if verification.get("outcome") != "passed":
-                            raise ApprovalError(
-                                "implementation completion requires a passed verification"
-                            )
-                        if verification.get("subject_id") != validated_subject.get("subject_id"):
-                            raise ApprovalError(
-                                "implementation completion uses a different verification subject"
-                            )
                     elif new_event.type in {"code_review_passed", "code_review_failed"}:
                         evidence_id = payload.get("evidence_id")
                         review_evidence = (
@@ -592,9 +536,6 @@ def validate_authority_context(
                     raise ApprovalError("merge requires an existing Change")
                 if not isinstance(current.current_code_subject, dict):
                     raise ApprovalError("merge requires a current code subject")
-                verification = current.current_verification
-                if not isinstance(verification, dict) or verification.get("outcome") != "passed":
-                    raise ApprovalError("merge requires current passed verification")
         elif new_event.type == "plan_withdrawn":
             if current is None or not isinstance(current.pending_revision, dict):
                 raise ApprovalError("plan withdrawal requires a current revision candidate")
@@ -609,6 +550,22 @@ def validate_authority_context(
                 raise ApprovalError("plan withdrawal is linked to a different approval")
     except (ApprovalError, GitScopeError, TypeError, KeyError) as exc:
         raise EmitPreconditionError(str(exc)) from exc
+
+
+def _validate_live_conclusions(root: Path, conclusions: dict[str, Any]) -> None:
+    """A new conclusion names its checked commit's real product tree and the current trust."""
+    from keepsail.core.check_conclusions import product_tree, trusted_checks
+
+    # Validation right before the write: the base refs are read again.
+    trusted = trusted_checks(root, fresh=True)
+    if conclusions.get("trusted_base") != trusted.base:
+        raise ApprovalError("check conclusions do not use the current trusted base")
+    if (conclusions.get("required_checks_digest") != trusted.contract["digest"]
+            or conclusions.get("builtin_checks_version") != trusted.builtin_version):
+        raise ApprovalError("check conclusions use different required check definitions")
+    if product_tree(root, str(conclusions.get("checked_commit"))) != conclusions.get(
+            "product_tree"):
+        raise ApprovalError("check conclusions misstate the product tree of their commit")
 
 
 def _current_subject(state: object, kind: str) -> dict[str, object] | None:
@@ -634,11 +591,11 @@ def _find_evidence(state: object, evidence_id: str) -> dict[str, object] | None:
     return None
 
 
-def _validate_git_subject(events_file: Path, subject: dict[str, object], *,
-                          knowledge_inputs: Any = None) -> None:
+def _validate_git_subject(root: Path, subject: dict[str, object], *,
+                          knowledge_inputs: Any) -> None:
     """Recompute a code subject before accepting a new-contract milestone."""
     expected = make_code_subject(
-        events_file.parent.parent,
+        root,
         change_id=str(subject["change_id"]),
         approval_id=str(subject["approval_id"]),
         base=str(subject["base"]),
@@ -650,30 +607,28 @@ def _validate_git_subject(events_file: Path, subject: dict[str, object], *,
         raise ApprovalError("code subject does not match the complete Git change set")
 
 
-def is_new_contract_event(events_file: Path, event: Event, *,
-                          lines: Callable[[], Sequence[str]] | None = None) -> bool:
+def is_new_contract_event(log: ChangeLog, event: Event) -> bool:
     """Whether an event belongs to a new-contract stream.
 
     Legacy events remain replayable for historical attestations.  A subject or
     evidence payload, or a current state carrying one of the derived new
     authority fields, opts the write into the stricter contract.
     """
-    from keepsail.core.reducer import derive_state, derive_state_from_lines
+    from keepsail.core.reducer import derive_state
 
     payload = event.payload or {}
-    from keepsail.core.events import KNOWLEDGE_EVENT_TYPES
-    if event.type in KNOWLEDGE_EVENT_TYPES or event.type == "knowledge_checkpointed":
+    from keepsail.core.events import HISTORICAL_KNOWLEDGE_EVENT_TYPES, KNOWLEDGE_EVENT_TYPES
+    if event.type in KNOWLEDGE_EVENT_TYPES | HISTORICAL_KNOWLEDGE_EVENT_TYPES:
         return True
     if event.type in {"policy_authorization_imported", "policy_change_accepted"}:
         return True
     if any(
         payload.get(key) is not None
         for key in ("plan_subject", "approval", "evidence", "code_subject",
-                    "review_reference_version")
+                    "review_reference_version", "check_conclusions")
     ):
         return True
-    current = (derive_state_from_lines(list(lines()), _effective=True)
-               if lines is not None else derive_state(events_file)).get(event.change_id)
+    current = derive_state(log).get(event.change_id)
     return bool(
         current is not None
         and (
@@ -685,27 +640,27 @@ def is_new_contract_event(events_file: Path, event: Event, *,
 
 
 def find_ordering_violations(
-    events_file: Path, change_id: str, *, builtin_version: str = "keepsail-baseline/v1",
+    log: ChangeLog, change_id: str, *, builtin_version: str = "keepsail-baseline/v1",
     repository_root: Path | None = None,
 ) -> list[OrderingViolation]:
     """Apply one fixed built-in contract to the complete supplied stream."""
     return _find_ordering_violations(
-        events_file, change_id, builtin_version=builtin_version,
+        log, change_id, builtin_version=builtin_version,
         repository_root=repository_root, historical_policy_replay=False,
     )
 
 
 def find_mixed_policy_ordering_violations(
-    events_file: Path, change_id: str, *, builtin_version: str = "keepsail-baseline/v1",
+    log: ChangeLog, change_id: str, *, builtin_version: str = "keepsail-baseline/v1",
     repository_root: Path | None = None,
 ) -> list[OrderingViolation]:
     """Replay older no-review epochs under their own trusted v2 policy."""
-    return _find_ordering_violations(events_file, change_id, builtin_version=builtin_version,
+    return _find_ordering_violations(log, change_id, builtin_version=builtin_version,
                                      repository_root=repository_root, historical_policy_replay=True)
 
 
 def _find_ordering_violations(
-    events_file: Path, change_id: str, *, builtin_version: str = "keepsail-baseline/v1",
+    log: ChangeLog, change_id: str, *, builtin_version: str = "keepsail-baseline/v1",
     repository_root: Path | None = None, historical_policy_replay: bool,
 ) -> list[OrderingViolation]:
     """Forward-walk a change's events; report transitions the table rejects.
@@ -731,12 +686,12 @@ def _find_ordering_violations(
     Malformed lines are skipped (tolerant, like the reducer / `_current_state`).
 
     Args:
-        events_file: the `.harness/events.jsonl` path (may not exist).
+        log: the log value to walk (empty for a Change with no log).
         change_id: restrict the walk to this change's events.
 
     Returns:
-        Violations in append order. Empty list for a clean stream (or a
-        nonexistent file / a change with no events).
+        Violations in append order. Empty list for a clean stream (or an
+        empty log / a change with no events).
 
     The default applies the chosen built-in contract to the whole input. Local
     whole-history callers may instead replay superseded no-review decisions
@@ -744,21 +699,20 @@ def _find_ordering_violations(
     """
     if builtin_version not in {"keepsail-baseline/v1", "keepsail-baseline/v2"}:
         raise ValueError("unsupported built-in checks version")
-    if not events_file.exists():
+    if not log.exists:
         return []
     current_no_review: object = None
     if builtin_version == "keepsail-baseline/v1" and historical_policy_replay:
         from keepsail.core.reducer import derive_state
 
-        state = derive_state(events_file).get(change_id)
+        state = derive_state(log).get(change_id)
         if state is not None and state.current_state not in {"ARCHIVED", "ABANDONED"}:
             current_no_review = state.no_review_decision
     violations: list[OrderingViolation] = []
     current: str | None = None
     seen: set[str] = set()
     completed_subject: object = None
-    lines = events_file.read_bytes().decode("utf-8").splitlines(keepends=True)
-    for line in effective_event_lines(lines):
+    for line in log.effective_lines:
         if not line.strip():
             continue
         try:
@@ -778,7 +732,7 @@ def _find_ordering_violations(
                 from keepsail.core.no_review import verify_no_review_binding
 
                 try:
-                    verify_no_review_binding(repository_root or events_file.parent.parent,
+                    verify_no_review_binding(repository_root or log.root,
                                              ev, completed_subject)
                 except (ApprovalError, GitScopeError, TypeError, KeyError, ValueError) as exc:
                     error = str(exc)

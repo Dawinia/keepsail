@@ -7,6 +7,8 @@ from typing import Any
 
 import click
 
+from keepsail.core.paths import verification_yaml_path
+
 
 def adoption_options(function: Any) -> Any:
     """Shared adoption choices for `init` and `policy enable`."""
@@ -70,7 +72,7 @@ def confirm_required_checks(root: Path, *, interactive: bool) -> None:
     from keepsail.core.policy_adoption import required_check_summary
 
     summary = required_check_summary(
-        (root / ".harness/verification.yaml").read_text(encoding="utf-8"))
+        verification_yaml_path(root).read_text(encoding="utf-8"))
     click.echo("Required checks from .harness/verification.yaml:")
     for line in summary or ["(none)"]:
         click.echo(f"  - {line}")

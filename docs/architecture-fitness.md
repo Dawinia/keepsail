@@ -37,7 +37,7 @@ edge** can be wired in:
 2. At `ratify`, keepsail runs a two-sided *bite-test*: the check must pass on
    your current code **and** fail when the counterexample is injected. If it
    doesn't bite, ratify is refused — no hollow checks.
-3. `decision check` (local and in CI) then runs the check on every invocation;
+3. `knowledge check` (local and in CI) then runs the check on every invocation;
    violating code is blocked.
 
 See the decision-record lifecycle in [getting started](getting-started.md) §10;
@@ -62,7 +62,7 @@ this guide is about the *check* you put inside it.
 ## Worked example — Python (import-linter)
 
 This is the example keepsail runs on *itself*: the `d-keepsail-core-is-base`
-decision (`docs/decisions/d-keepsail-core-is-base.md`) enforces an import-graph
+record (`docs/knowledge/d-keepsail-core-is-base.md`) enforces an import-graph
 contract on every PR via CI. Reproduce the shape in your repo.
 
 Declare the contract in `.importlinter`:

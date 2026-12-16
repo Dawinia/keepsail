@@ -36,32 +36,35 @@ API stability: **experimental** (v0.1).
 from __future__ import annotations
 
 import contextvars
-import json
 import os
 import subprocess
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from keepsail.core.approval import ApprovalError, make_code_subject, resolve_contract_base
+from keepsail.core.approval import ApprovalError, resolve_contract_base
 from keepsail.core.baseline_contract import builtin_check_contract
+from keepsail.core.change_log import ChangeLog
+from keepsail.core.check_conclusions import (
+    local_record,
+    make_conclusions,
+    product_tree,
+    require_clean_worktree,
+    reusable_records,
+)
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import find_mixed_policy_ordering_violations
 from keepsail.core.events import Actor, Event
+from keepsail.core.git_diff import canonical_path
 from keepsail.core.git_objects import regular_blob_text
-from keepsail.core.paths import (
-    events_path,
-    verification_results_dir,
-    verification_yaml_path,
-)
+from keepsail.core.paths import verification_yaml_path
 from keepsail.core.reducer import derive_state
-from keepsail.core.scope_match import GitScopeError
+from keepsail.core.review_verdict import read_change_events
+from keepsail.core.scope_match import GitScopeError, resolve_commit
 from keepsail.core.shell_runner import run_command, scrubbed_environ
-from keepsail.engineering.attestation import canonical_path
 from keepsail.engineering.verification_config import (
     CheckSpec,
     Command,
@@ -79,6 +82,8 @@ from keepsail.sensors import (
     SensorResult,
     WorkspaceContext,
 )
+from keepsail.store import changes
+from keepsail.store.verification_results import RunArchive, new_run
 
 if TYPE_CHECKING:
     from keepsail.sensors import SensorStatus
@@ -137,6 +142,9 @@ class CheckResult:
     must_pass: bool
     command: Command
     output_path: str | None
+    # The suffixes of the outputs this result archived, in order: the archive's key
+    # for its content (`output_path` is display and evidence text only).
+    archived: tuple[str, ...] = ()
 
 
 def run_check(
@@ -144,7 +152,7 @@ def run_check(
     *,
     workdir: Path,
     env: dict[str, str],
-    archive_dir: Path,
+    archive_dir: RunArchive,
     variables: dict[str, str],
 ) -> CheckResult:
     """Run a single `CheckSpec` as a subprocess and return its `CheckResult`.
@@ -176,8 +184,7 @@ def run_check(
         workdir: Ready (caller-resolved) working directory for the subprocess.
         env: Pre-merged environment for the subprocess (replaces, not layers).
             Must include `PATH`.
-        archive_dir: Directory to write `<id>.stdout` / `<id>.stderr` into. It
-            is created (with parents) if missing.
+        archive_dir: The run's archive that keeps `<id>.stdout` / `<id>.stderr`.
         variables: Interpolation variables for `check.command`.
 
     Returns:
@@ -193,7 +200,7 @@ def run_check(
             `${NAME}` placeholder (propagated from `interpolate`).
     """
     cmd = interpolate(check.command, variables)
-    archive_dir.mkdir(parents=True, exist_ok=True)
+    archive_dir.prepare()
 
     res = run_command(
         cmd,
@@ -223,17 +230,15 @@ def run_check(
         exit_code = res.exit_code
 
     output_path: str | None = None
+    archived: list[str] = []
     if check.capture in ("stdout", "both"):
-        (archive_dir / f"{check.id}.stdout").write_text(out_text, encoding="utf-8")
+        output_path = archive_dir.write_output(check.id, "stdout", out_text)
+        archived.append("stdout")
     if check.capture in ("stderr", "both"):
-        (archive_dir / f"{check.id}.stderr").write_text(err_text, encoding="utf-8")
-
-    if check.capture == "stdout":
-        output_path = str(archive_dir / f"{check.id}.stdout")
-    elif check.capture == "stderr":
-        output_path = str(archive_dir / f"{check.id}.stderr")
-    elif check.capture == "both":
-        output_path = str(archive_dir)
+        output_path = archive_dir.write_output(check.id, "stderr", err_text)
+        archived.append("stderr")
+    if check.capture == "both":
+        output_path = archive_dir.text
 
     return CheckResult(
         id=check.id,
@@ -243,6 +248,7 @@ def run_check(
         must_pass=check.must_pass,
         command=cmd,
         output_path=output_path,
+        archived=tuple(archived),
     )
 
 
@@ -334,7 +340,7 @@ def _make_baseline_result(
     t0: float,
     command: str,
     report: str | None,
-    archive: Path,
+    archive: RunArchive,
 ) -> CheckResult:
     """Construct a `CheckResult` for an in-process baseline.
 
@@ -345,10 +351,7 @@ def _make_baseline_result(
     """
     output_path: str | None = None
     if report:
-        archive.mkdir(parents=True, exist_ok=True)
-        report_file = archive / f"{check_id}.txt"
-        report_file.write_text(report, encoding="utf-8")
-        output_path = str(report_file)
+        output_path = archive.write_output(check_id, "txt", report)
     return CheckResult(
         id=check_id,
         status="pass" if passed else "fail",
@@ -357,6 +360,7 @@ def _make_baseline_result(
         must_pass=must_pass,
         command=command,
         output_path=output_path,
+        archived=("txt",) if report else (),
     )
 
 
@@ -364,7 +368,8 @@ def _baseline_lifecycle_ordering(
     change_id: str,
     *,
     context: WorkspaceContext,
-    archive: Path,
+    archive: RunArchive,
+    log: ChangeLog,
     builtin_version: str = "keepsail-baseline/v1",
 ) -> CheckResult:
     """Baseline: the change's event stream has no illegal transitions.
@@ -376,7 +381,8 @@ def _baseline_lifecycle_ordering(
     """
     t0 = time.perf_counter()
     violations = find_mixed_policy_ordering_violations(
-        events_path(context.workspace_root), change_id, builtin_version=builtin_version,
+        log, change_id,
+        builtin_version=builtin_version,
         repository_root=context.workspace_root,
     )
     report = None
@@ -404,7 +410,8 @@ def _baseline_scope_vs_plan(
     change_id: str,
     *,
     context: WorkspaceContext,
-    archive: Path,
+    archive: RunArchive,
+    log: ChangeLog,
 ) -> CheckResult:
     """Baseline (advisory): changed files fall within the declared plan scope.
 
@@ -421,7 +428,7 @@ def _baseline_scope_vs_plan(
     crying wolf or crashing.
     """
     t0 = time.perf_counter()
-    states = derive_state(events_path(context.workspace_root))
+    states = derive_state(log)
     cs = states.get(change_id)
     declared_files = list(cs.scope.get("files", [])) if cs is not None else []
     if not declared_files:
@@ -532,10 +539,11 @@ def baseline_check_tasks(
     cfg: VerificationConfig,
     *,
     context: WorkspaceContext,
-    archive: Path,
+    archive: RunArchive,
     variables: dict[str, str],
     only_ids: list[str] | None = None,
     builtin_version: str = "keepsail-baseline/v1",
+    log: ChangeLog | None = None,
 ) -> list[CheckTask]:
     """Build the baseline-layer `CheckTask`s (Task 8.5): the 2 in-process checks.
 
@@ -567,8 +575,12 @@ def baseline_check_tasks(
     def _included(check_id: str) -> bool:
         return wanted is None or check_id in wanted
 
-    # The lifecycle/scope baselines re-derive state inside their own closures.
+    # Both baselines derive from one view of the Change's log: the run's view when
+    # the caller passes it (`verify` reads the log once), else one read here.
     tasks: list[CheckTask] = []
+    if not (_included(_BASELINE_LIFECYCLE) or _included(_BASELINE_SCOPE)):
+        return tasks
+    view = log if log is not None else changes.read(context.workspace_root, change_id)
 
     # Each `_run` binds its per-baseline values via default args to dodge
     # late-binding (mirrors `_config_check_task`). Named defs (not lambdas) so
@@ -578,10 +590,11 @@ def baseline_check_tasks(
         def _run_lifecycle(
             change_id: str = change_id,
             context: WorkspaceContext = context,
-            archive: Path = archive,
+            archive: RunArchive = archive,
+            view: ChangeLog = view,
         ) -> CheckResult:
             return _baseline_lifecycle_ordering(change_id, context=context, archive=archive,
-                                                builtin_version=builtin_version)
+                                                log=view, builtin_version=builtin_version)
 
         tasks.append(CheckTask(id=_BASELINE_LIFECYCLE, must_pass=True, run=_run_lifecycle,
                                source="baseline"))
@@ -591,9 +604,10 @@ def baseline_check_tasks(
         def _run_scope(
             change_id: str = change_id,
             context: WorkspaceContext = context,
-            archive: Path = archive,
+            archive: RunArchive = archive,
+            view: ChangeLog = view,
         ) -> CheckResult:
-            return _baseline_scope_vs_plan(change_id, context=context, archive=archive)
+            return _baseline_scope_vs_plan(change_id, context=context, archive=archive, log=view)
 
         tasks.append(CheckTask(id=_BASELINE_SCOPE, must_pass=False, run=_run_scope,
                                source="baseline"))
@@ -606,7 +620,7 @@ def _config_check_task(
     *,
     context: WorkspaceContext,
     cfg: VerificationConfig,
-    archive: Path,
+    archive: RunArchive,
     variables: dict[str, str],
     source: str,
 ) -> CheckTask:
@@ -623,17 +637,6 @@ def _config_check_task(
     """
     resolved = (context.workspace_root / spec.workdir).resolve()
     merged_env = {**scrubbed_environ(), **cfg.defaults.env, **spec.env}
-    if _is_project_check(spec.command):
-        toolchain = _project_toolchain_dir(context.workspace_root)
-        if toolchain is None:
-            # Do not let a globally installed or harness-installed Python make
-            # a missing repository runtime look like a completed check.
-            merged_env["PATH"] = ""
-        else:
-            existing_path = merged_env.get("PATH", "")
-            merged_env["PATH"] = (
-                f"{toolchain}{os.pathsep}{existing_path}" if existing_path else str(toolchain)
-            )
 
     # The default args snapshot this iteration's values to dodge late-binding.
     # `spec`/`workdir`/`env` are per-task-fresh, but `archive` and `variables`
@@ -646,7 +649,7 @@ def _config_check_task(
         spec: CheckSpec = spec,
         workdir: Path = resolved,
         env: dict[str, str] = merged_env,
-        archive_dir: Path = archive,
+        archive_dir: RunArchive = archive,
         variables: dict[str, str] = variables,
     ) -> CheckResult:
         return run_check(
@@ -661,32 +664,16 @@ def _config_check_task(
                      timeout_seconds=spec.timeout_seconds, source=source)
 
 
-def _is_project_check(command: Command) -> bool:
-    """Whether a direct command invokes the repository project-check launcher."""
-    if not isinstance(command, tuple):
-        return False
-    return "scripts.run_project_check" in command or "scripts/run_project_check.py" in command
-
-
-def _project_toolchain_dir(root: Path) -> Path | None:
-    """Return the repository's native venv tool directory, if present."""
-    names = ("Scripts", "bin") if os.name == "nt" else ("bin", "Scripts")
-    for name in names:
-        candidate = root / ".venv" / name
-        if candidate.is_dir():
-            return candidate
-    return None
-
-
 def collect_checks(
     cfg: VerificationConfig,
     *,
     context: WorkspaceContext,
-    archive: Path,
+    archive: RunArchive,
     variables: dict[str, str],
     layer: str | None = None,
     only_ids: list[str] | None = None,
     builtin_version: str = "keepsail-baseline/v1",
+    log: ChangeLog | None = None,
 ) -> list[CheckTask]:
     """Collect runnable `CheckTask`s across the three verification layers.
 
@@ -723,6 +710,7 @@ def collect_checks(
                 variables=variables,
                 only_ids=only_ids,
                 builtin_version=builtin_version,
+                log=log,
             )
         )
 
@@ -730,14 +718,14 @@ def collect_checks(
         tasks.extend(
             _config_check_task(spec, context=context, cfg=cfg, archive=archive, variables=variables,
                                source="adapter:" + (spec.provided_by or "<unidentified>"))
-            for spec in cfg.adapter_provided
+            for spec in cfg.adapter_provided if spec.ci is None
         )
 
     if want_user and cfg.layers.user_checks:
         tasks.extend(
             _config_check_task(spec, context=context, cfg=cfg, archive=archive, variables=variables,
                                source="user")
-            for spec in cfg.checks
+            for spec in cfg.checks if spec.ci is None
         )
 
     if only_ids is not None:
@@ -779,9 +767,9 @@ def collectable_check_ids(cfg: VerificationConfig, *, layer: str | None = None) 
     if want_baseline and cfg.layers.baseline:
         ids.update(BASELINE_CHECK_IDS)
     if want_adapter and cfg.layers.framework_adapter:
-        ids.update(spec.id for spec in cfg.adapter_provided)
+        ids.update(spec.id for spec in cfg.adapter_provided if spec.ci is None)
     if want_user and cfg.layers.user_checks:
-        ids.update(spec.id for spec in cfg.checks)
+        ids.update(spec.id for spec in cfg.checks if spec.ci is None)
     return ids
 
 
@@ -869,7 +857,7 @@ def run_checks(
 
 
 def write_summary_json(
-    archive: Path,
+    archive: RunArchive,
     results: list[CheckResult],
     verdict: str,
 ) -> None:
@@ -888,11 +876,10 @@ def write_summary_json(
     directory's `ts` component (the run-START time) by the run duration.
 
     Args:
-        archive: The per-run archive dir (`verification_results_dir(...)`).
+        archive: The run's archive (`store.verification_results.new_run`).
         results: Every `CheckResult` produced this run.
         verdict: `"passed"` or `"failed"`.
     """
-    archive.mkdir(parents=True, exist_ok=True)
     summary = {
         "verdict": verdict,
         "generated_at": utc_now_iso(),
@@ -910,13 +897,13 @@ def write_summary_json(
             for r in results
         ],
     }
-    (archive / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    archive.write_summary(summary)
 
 
 def verify_data_block(
     change_id: str,
     results: list[CheckResult],
-    archive: Path,
+    archive: RunArchive,
     workspace_root: Path,
 ) -> dict[str, Any]:
     """Build the FROZEN `verify --json` data block (cli-command-surface §3.4).
@@ -960,7 +947,7 @@ def verify_data_block(
             }
             for r in results
         ],
-        "summary_path": _repo_relative(str(archive / "summary.json"), workspace_root),
+        "summary_path": _repo_relative(archive.summary_text, workspace_root),
     }
 
 
@@ -981,8 +968,8 @@ def make_verification_event(
     evt_type: Literal["verification_passed", "verification_failed"],
     change_id: str,
     results: list[CheckResult],
-    archive: Path,
-    verification: dict[str, Any] | None = None,
+    archive: RunArchive,
+    conclusions: dict[str, Any] | None = None,
 ) -> Event:
     """Build the `verification_passed` / `verification_failed` event to emit.
 
@@ -990,8 +977,9 @@ def make_verification_event(
 
     - `verification_passed`: `{"checks_run", "all_pass_must"}`.
     - `verification_failed`: `{"failed_checks": [{"id","command","exit_code",
-      "output_path"}], "suggested_fix"}` — one entry per *must_pass* check that
-      did not pass.
+      "output_path","status"}], "suggested_fix"}` — one entry per *must_pass*
+      check that did not pass; `status` is the runner status (`fail`, `timeout`
+      or `spawn_error`; added later, so older events lack it).
 
     The dispatcher (`SensorDispatcher._handle`) STAMPS `event_id` (when blank),
     `timestamp` (when blank), and ALWAYS overwrites `actor`. So we leave
@@ -1004,6 +992,8 @@ def make_verification_event(
         change_id: The run's change id (becomes `Event.change_id`).
         results: Every `CheckResult` from the run.
         archive: Per-run archive dir (reserved; not in either payload).
+        conclusions: For a Change with an effective plan approval, the
+            `check-conclusions/v1` object bound to the checked product tree.
 
     Returns:
         The `Event` for `SensorResult.emit_events`.
@@ -1022,6 +1012,7 @@ def make_verification_event(
                     "command": r.command,
                     "exit_code": r.exit_code,
                     "output_path": r.output_path,
+                    "status": r.status,
                 }
                 for r in failed
             ],
@@ -1030,8 +1021,8 @@ def make_verification_event(
                 "then re-run `keepsail verify`."
             ),
         }
-    if verification is not None:
-        payload["verification"] = dict(verification)
+    if conclusions is not None:
+        payload["check_conclusions"] = conclusions
 
     return Event(
         # event_id / timestamp left blank — the dispatcher stamps them.
@@ -1051,112 +1042,11 @@ def _all_pass_must(results: list[CheckResult]) -> bool:
     return all(r.status == "pass" for r in results if r.must_pass)
 
 
-def _git_bytes(root: Path, *args: str) -> bytes:
-    """Run a Git query without decoding arbitrary workspace bytes."""
-    try:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=root,
-            capture_output=True,
-            check=True,
-        )
-    except (OSError, subprocess.CalledProcessError) as exc:
-        raise GitScopeError(f"`git {' '.join(args)}` failed: {exc}") from exc
-    return proc.stdout
-
-
-def _working_tree_digest(root: Path, declared_paths: list[str]) -> str:
-    """Hash relevant dirty state and untracked content for verification."""
-    if not declared_paths:
-        return sha256(b"").hexdigest()
-    parts = [
-        _git_bytes(
-            root,
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=all",
-            "--",
-            *sorted(declared_paths),
-        ),
-        _git_bytes(root, "diff", "--binary", "HEAD", "--", *sorted(declared_paths)),
-    ]
-    untracked = _git_bytes(
-        root,
-        "ls-files",
-        "--others",
-        "--exclude-standard",
-        "-z",
-        "--",
-        *sorted(declared_paths),
-    )
-    for raw_path in untracked.split(b"\0"):
-        if not raw_path:
-            continue
-        path = root / os.fsdecode(raw_path)
-        try:
-            content = path.read_bytes()
-        except OSError as exc:
-            raise GitScopeError(f"cannot read untracked file {path}: {exc}") from exc
-        parts.extend((raw_path, b"\0", content))
-    return sha256(b"\0".join(parts)).hexdigest()
-
-
-def _verification_identity_snapshot(
-    root: Path,
-    *,
-    change_id: str,
-    approval_id: str,
-    declared_paths: list[str],
-) -> dict[str, Any]:
-    """Capture the identity that a new-contract verification actually tests."""
-    code_subject = make_code_subject(
-        root,
-        change_id=change_id,
-        approval_id=approval_id,
-        base=resolve_contract_base(root),
-    )
-    try:
-        config_digest = sha256(verification_yaml_path(root).read_bytes()).hexdigest()
-    except FileNotFoundError:
-        config_digest = None
-    return {
-        "subject_id": code_subject["subject_id"],
-        "code_subject": code_subject,
-        "config_digest": config_digest,
-        "working_tree_digest": _working_tree_digest(root, declared_paths),
-    }
-
-
-def check_evidence(
-    cfg: VerificationConfig, tasks: list[CheckTask], results: list[CheckResult], *,
-    builtin_version: str, trusted_base: str,
-) -> dict[str, Any]:
-    """Bind each observed result to its source and effective check definition."""
-    if len(results) > len(tasks):
-        raise ApprovalError("verification returned more results than scheduled checks")
-    configured = required_check_contract(cfg)
-    builtin = builtin_check_contract(builtin_version)
-    definitions = {(row["source"], row["id"]): row["definition_digest"]
-                   for row in [*configured["checks"], *builtin["checks"]]}
-    observed = []
-    for task, result in zip(tasks, results, strict=False):
-        if task.id != result.id or task.must_pass != result.must_pass:
-            raise ApprovalError("verification result does not match its scheduled check")
-        observed.append({"source": task.source, "id": task.id, "status": result.status,
-                         "exit_code": result.exit_code, "must_pass": result.must_pass,
-                         "definition_digest": definitions.get((task.source, task.id))})
-    return {"version": "verification-check-evidence/v1",
-            "required_checks_digest": configured["digest"],
-            "trusted_base": trusted_base,
-            "builtin_checks_version": builtin_version, "builtin_checks_digest": builtin["digest"],
-            "results": observed}
-
-
 class VerificationRunner(Sensor):
     """Sensor that runs `.harness/verification.yaml` checks and emits a verdict.
 
-    Triggered by the `cli_done` / `cli_verify` activities (the `verify` / `done`
-    CLI commands). Loads the config, collects `CheckTask`s across the three
+    Triggered by the `cli_verify` activity (the `verify` CLI command; `done` no
+    longer runs project checks). Loads the config, collects `CheckTask`s across the three
     layers (in-process `baseline` / adapter-provided / user `checks`), runs them
     per `execution.{mode,max_parallelism,fail_fast}`, archives a `summary.json`,
     and emits `verification_passed` / `verification_failed`.
@@ -1168,10 +1058,7 @@ class VerificationRunner(Sensor):
     name: ClassVar[str] = "verification-runner"
     version: ClassVar[str] = "0.1.0"
     triggers_on_events: ClassVar[tuple[str, ...]] = ()
-    triggers_on_activities: ClassVar[tuple[ActivityType, ...]] = (
-        "cli_done",
-        "cli_verify",
-    )
+    triggers_on_activities: ClassVar[tuple[ActivityType, ...]] = ("cli_verify",)
     determinism: ClassVar[Determinism] = "computational"
 
     def __init__(
@@ -1190,7 +1077,13 @@ class VerificationRunner(Sensor):
             )
 
         root = context.workspace_root
-        state_before = derive_state(events_path(root)).get(change_id)
+        # One view of the Change's log for the whole run: the approval, the reusable
+        # conclusions and both baseline checks are derived from it (the command's
+        # own view when the caller passes it in the context).
+        held = context.change_log
+        log = (held if held is not None and held.change_id == change_id
+               else changes.read(root, change_id))
+        state_before = derive_state(log).get(change_id)
         approval_before = state_before.effective_approval if state_before is not None else None
         trusted_base: str | None = None
         builtin_version = "keepsail-baseline/v1"
@@ -1235,180 +1128,155 @@ class VerificationRunner(Sensor):
                 message = "no such trusted check: " + ", ".join(unknown)
                 return SensorResult(status="fail", summary=message)
 
-        before_snapshot: dict[str, Any] | None = None
-        snapshot_error: str | None = None
-        if isinstance(approval_before, dict):
-            try:
-                declared_paths = [
-                    path
-                    for path in (state_before.scope.get("files", []) if state_before else [])
-                    if isinstance(path, str)
-                ]
-                before_snapshot = _verification_identity_snapshot(
-                    root,
-                    change_id=change_id,
-                    approval_id=str(approval_before["approval_id"]),
-                    declared_paths=declared_paths,
-                )
-                if resolve_contract_base(root) != trusted_base:
-                    raise ApprovalError("trusted baseline changed before verification")
-            except (ApprovalError, GitScopeError, KeyError, OSError, ValueError) as exc:
-                snapshot_error = str(exc)
+        if isinstance(approval_before, dict) and trusted_base is not None:
+            return self._verify_new_contract(
+                trigger, context, cfg, change_id=change_id, trusted_base=trusted_base,
+                builtin_version=builtin_version, variables=variables, layer=layer,
+                only_ids=only_ids, rerun=payload.get("rerun") is True, log=log)
 
-        archive_timestamp = utc_now_iso().replace(":", "-")
-        archive = verification_results_dir(root, change_id, archive_timestamp)
-        tasks = collect_checks(
-            cfg,
-            context=context,
-            archive=archive,
-            variables=variables,
-            layer=layer,
-            only_ids=only_ids,
-            builtin_version=builtin_version,
-        )
-        results = run_checks(
-            tasks,
-            mode=cfg.execution.mode,
-            max_workers=cfg.execution.max_parallelism,
-            fail_fast=cfg.execution.fail_fast,
-            progress=self.progress,
-        )
-
+        archive = new_run(root, change_id)
+        tasks = collect_checks(cfg, context=context, archive=archive, variables=variables,
+                               layer=layer, only_ids=only_ids, builtin_version=builtin_version,
+                               log=log)
+        results = run_checks(tasks, mode=cfg.execution.mode,
+                             max_workers=cfg.execution.max_parallelism,
+                             fail_fast=cfg.execution.fail_fast, progress=self.progress)
         must_pass_failed = [r for r in results if r.must_pass and r.status != "pass"]
         verdict = "passed" if not must_pass_failed else "failed"
-
-        verification: dict[str, Any] | None = None
-        if isinstance(approval_before, dict):
-            if before_snapshot is None:
-                verdict = "failed"
-                verification = {
-                    "outcome": "failed",
-                    "snapshot_unchanged": False,
-                    "snapshot_error": snapshot_error or "unable to capture verification subject",
-                    "checks": [result.id for result in results],
-                }
-            else:
-                try:
-                    state_after = derive_state(events_path(root)).get(change_id)
-                    approval_after = (
-                        state_after.effective_approval if state_after is not None else None
-                    )
-                    declared_paths_after = [
-                        path
-                        for path in (state_after.scope.get("files", []) if state_after else [])
-                        if isinstance(path, str)
-                    ]
-                    after_snapshot = _verification_identity_snapshot(
-                        root,
-                        change_id=change_id,
-                        approval_id=str(approval_before["approval_id"]),
-                        declared_paths=declared_paths_after,
-                    )
-                    unchanged = (
-                        isinstance(approval_after, dict)
-                        and approval_after.get("approval_id") == approval_before.get("approval_id")
-                        and resolve_contract_base(root) == trusted_base
-                        and before_snapshot["subject_id"] == after_snapshot["subject_id"]
-                        and before_snapshot["config_digest"] == after_snapshot["config_digest"]
-                        and before_snapshot["working_tree_digest"]
-                        == after_snapshot["working_tree_digest"]
-                    )
-                except (ApprovalError, GitScopeError, KeyError, OSError, ValueError) as exc:
-                    after_snapshot = None
-                    unchanged = False
-                    snapshot_error = str(exc)
-                if not unchanged:
-                    verdict = "failed"
-                subject_snapshot = after_snapshot or before_snapshot
-                verification = {
-                    "subject_id": subject_snapshot["subject_id"],
-                    "code_subject": subject_snapshot["code_subject"],
-                    "config_digest": subject_snapshot["config_digest"],
-                    "outcome": verdict,
-                    "checks": [result.id for result in results],
-                    "snapshot_unchanged": unchanged,
-                    "before_subject_id": before_snapshot["subject_id"],
-                    "after_subject_id": (
-                        after_snapshot["subject_id"] if after_snapshot is not None else None
-                    ),
-                    "before_config_digest": before_snapshot["config_digest"],
-                    "after_config_digest": (
-                        after_snapshot["config_digest"] if after_snapshot is not None else None
-                    ),
-                    "before_working_tree_digest": before_snapshot["working_tree_digest"],
-                    "after_working_tree_digest": (
-                        after_snapshot["working_tree_digest"]
-                        if after_snapshot is not None
-                        else None
-                    ),
-                    **({"snapshot_error": snapshot_error} if snapshot_error else {}),
-                }
-
-        if verification is not None and trusted_base is not None:
-            try:
-                verification["check_evidence"] = check_evidence(
-                    cfg, tasks, results, builtin_version=builtin_version,
-                    trusted_base=trusted_base,
-                )
-            except (ApprovalError, ValueError) as exc:
-                # Legacy output is retained; v3 cannot claim missing check evidence.
-                verification["check_evidence_error"] = str(exc)
-
-        partial = False
-        if verification is not None and trusted_base is not None and verdict == "passed":
-            from keepsail.core.policy_obligations import check_definitions
-            from keepsail.core.verification_evidence import verify_check_evidence
-
-            try:
-                contract = required_check_contract(cfg)
-                layers, expected = check_definitions(contract)
-                if layers["baseline"]:
-                    expected.update({(row["source"], row["id"]): row["definition_digest"]
-                                     for row in builtin_check_contract(builtin_version)["checks"]
-                                     if row["must_pass"]})
-                scheduled = {(task.source, task.id) for task in tasks}
-                missing = frozenset(expected.keys() - scheduled)
-                verify_check_evidence(
-                    verification, subject_id=str(verification.get("subject_id")),
-                    required_contract=contract,
-                    builtin_version=builtin_version, trusted_base=trusted_base,
-                    permitted_missing=missing if layer is not None or only_ids is not None
-                    else frozenset(),
-                )
-                partial = bool(missing)
-            except ApprovalError as exc:
-                verdict = "failed"
-                verification["outcome"] = verdict
-                verification["check_evidence_error"] = str(exc)
-
         write_summary_json(archive, results, verdict)
-
-        if partial:
-            return SensorResult(status="pass", summary="partial verification passed; "
-                                "no lifecycle verification recorded",
-                                details=verify_data_block(change_id, results, archive, root),
-                                suggested_action="Run all required checks for completion.")
-
         evt_type: Literal["verification_passed", "verification_failed"] = (
             "verification_passed" if verdict == "passed" else "verification_failed"
         )
         status: SensorStatus = "pass" if verdict == "passed" else "fail"
-        evidence_error = (verification or {}).get("check_evidence_error")
-        suffix = f"; check evidence invalid: {evidence_error}" if evidence_error else ""
         return SensorResult(
             status=status,
-            summary=(
-                f"verification {verdict} ({len(results)} checks, {len(must_pass_failed)} failed)"
-                + suffix
-            ),
+            summary=(f"verification {verdict} ({len(results)} checks, "
+                     f"{len(must_pass_failed)} failed)"),
             details=verify_data_block(change_id, results, archive, root),
-            emit_events=[
-                make_verification_event(
-                    evt_type,
-                    change_id,
-                    results,
-                    archive,
-                    verification=verification,
-                )
-            ],
+            emit_events=[make_verification_event(evt_type, change_id, results, archive)],
         )
+
+    def _verify_new_contract(
+        self, trigger: Event | Activity, context: WorkspaceContext, cfg: VerificationConfig, *,
+        change_id: str, trusted_base: str, builtin_version: str, variables: dict[str, str],
+        layer: str | None, only_ids: list[str] | None, rerun: bool, log: ChangeLog,
+    ) -> SensorResult:
+        """Run the trusted LOCAL checks for the committed product content and record conclusions.
+
+        The worktree must be clean at the start and at the end, and HEAD must not
+        move: the conclusions are bound to HEAD's product tree.  The observation
+        boundary is these two snapshots -- a change made and reverted during the
+        run is not observable.  A passing local conclusion already recorded for
+        the same product tree and the same check definition is reused, not rerun
+        (``rerun`` forces execution); CI-sourced checks are never run here.
+
+        A partial run (``--layer`` / ``--check``) records nothing, so it needs
+        no clean worktree and reuses nothing: it only runs the selected trusted checks.
+        """
+        root = context.workspace_root
+        if layer is not None or only_ids is not None:
+            return self._run_partial(context, cfg, change_id=change_id,
+                                     builtin_version=builtin_version, variables=variables,
+                                     layer=layer, only_ids=only_ids, log=log)
+        try:
+            checked_commit = resolve_commit(root)
+            require_clean_worktree(root)
+            tree = product_tree(root, checked_commit)
+            contract = required_check_contract(cfg)
+            definitions = {(row["source"], row["id"]): row for row in [
+                *contract["checks"], *builtin_check_contract(builtin_version)["checks"]]}
+        except (ApprovalError, GitScopeError, OSError, ValueError) as exc:
+            return SensorResult(status="fail", summary=f"verification not started: {exc}")
+        events = read_change_events(log, change_id)
+        reusable = {} if rerun else reusable_records(events, tree, origin="local")
+
+        archive = new_run(root, change_id)
+        tasks = collect_checks(cfg, context=context, archive=archive, variables=variables,
+                               layer=layer, only_ids=only_ids, builtin_version=builtin_version,
+                               log=log)
+        reused: list[dict[str, Any]] = []
+        to_run: list[CheckTask] = []
+        for task in tasks:
+            row = definitions.get((task.source, task.id))
+            key = (task.source, task.id, row["definition_digest"]) if row else None
+            if task.source != "baseline" and key is not None and key in reusable:
+                reused.append(reusable[key])
+            else:
+                to_run.append(task)
+        results = run_checks(to_run, mode=cfg.execution.mode,
+                             max_workers=cfg.execution.max_parallelism,
+                             fail_fast=cfg.execution.fail_fast, progress=self.progress)
+        must_pass_failed = [r for r in results if r.must_pass and r.status != "pass"]
+        verdict = "passed" if not must_pass_failed else "failed"
+        write_summary_json(archive, results, verdict)
+        details = verify_data_block(change_id, results, archive, root)
+        reuse_note = f"; {len(reused)} reused from earlier runs" if reused else ""
+        summary = (f"verification {verdict} ({len(results)} checks, "
+                   f"{len(must_pass_failed)} failed){reuse_note}")
+        try:
+            require_clean_worktree(root)
+            unchanged = (resolve_commit(root) == checked_commit
+                         and resolve_contract_base(root, fresh=True) == trusted_base)
+        except (ApprovalError, GitScopeError) as exc:
+            return SensorResult(status="fail", details=details,
+                                summary=f"{summary}; no conclusion recorded: {exc}")
+        if not unchanged:
+            return SensorResult(status="fail", details=details,
+                                summary=f"{summary}; no conclusion recorded: HEAD or the trusted "
+                                        "base moved during verification")
+        records = [*reused]
+        for task, result in zip(to_run, results, strict=False):
+            row = definitions.get((task.source, task.id))
+            if row is None:
+                continue  # an advisory project check has no trusted definition
+            records.append(local_record(
+                source=task.source, check_id=task.id, checked_commit=checked_commit,
+                definition_digest=row["definition_digest"],
+                result={"id": result.id, "status": result.status,
+                        "exit_code": result.exit_code, "duration_ms": result.duration_ms,
+                        "must_pass": result.must_pass,
+                        "output_digest": archive.output_digest(result.id,
+                                                               result.archived)}))
+        local_keys = {(record["source"], record["id"]) for record in records}
+        for key, record in reusable_records(events, tree, origin="ci").items():
+            row = definitions.get(key[:2])
+            if (key[:2] not in local_keys and row is not None
+                    and row["definition_digest"] == key[2]):
+                records.append(record)
+        conclusions = make_conclusions(checked_commit=checked_commit, tree=tree,
+                                       trusted_base=trusted_base, contract=contract,
+                                       builtin_version=builtin_version, records=records)
+        evt_type: Literal["verification_passed", "verification_failed"] = (
+            "verification_passed" if verdict == "passed" else "verification_failed"
+        )
+        return SensorResult(
+            status="pass" if verdict == "passed" else "fail",
+            summary=summary,
+            details=details,
+            emit_events=[make_verification_event(evt_type, change_id, results, archive,
+                                                 conclusions=conclusions)],
+        )
+
+    def _run_partial(
+        self, context: WorkspaceContext, cfg: VerificationConfig, *, change_id: str,
+        builtin_version: str, variables: dict[str, str], layer: str | None,
+        only_ids: list[str] | None, log: ChangeLog,
+    ) -> SensorResult:
+        root = context.workspace_root
+        archive = new_run(root, change_id)
+        tasks = collect_checks(cfg, context=context, archive=archive, variables=variables,
+                               layer=layer, only_ids=only_ids, builtin_version=builtin_version,
+                               log=log)
+        results = run_checks(tasks, mode=cfg.execution.mode,
+                             max_workers=cfg.execution.max_parallelism,
+                             fail_fast=cfg.execution.fail_fast, progress=self.progress)
+        must_pass_failed = [r for r in results if r.must_pass and r.status != "pass"]
+        verdict = "passed" if not must_pass_failed else "failed"
+        write_summary_json(archive, results, verdict)
+        status: SensorStatus = "pass" if verdict == "passed" else "fail"
+        return SensorResult(
+            status=status, details=verify_data_block(change_id, results, archive, root),
+            summary=(f"partial verification {verdict} ({len(results)} checks, "
+                     f"{len(must_pass_failed)} failed); no lifecycle verification recorded"),
+            suggested_action="Run all required checks for completion.")
+
