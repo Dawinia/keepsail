@@ -8,6 +8,10 @@ stage: plan
 关联：#145。基线：main 31b2d3e。owner 于 2026-12-17 选定 issue 中的 (b)，并在看过下面"对 Claude Code 的影响"后，
 于同日确认了三点：VERDICT 中"不放行"的含义、ONE-RULE 中子目录工作区的处理、修订 `d-gate-governs-git-product` 的正文。
 
+> 修订 1（2026-12-17）：计划评审 `codex-plan-750ffad7b75a-fef6c27-20261217` 拒绝。按其发现：写明四类位置的判断顺序与嵌套工作树的归属；
+> 写明"受管理"取自 owner 选定的 (b) 原文；把"没有 Change 时不变"与"解析不了照样拦"的关系说清；把各入口一致的范围限定为位置规则，
+> 保留 `--context` 现有的上下文就绪检查；补全影响与测试预期。owner 的选择未变。
+
 ## 问题
 
 `d-gate-governs-git-product` 说门只管会作为产品进入 Git 的文件，但现在的门对仓库外的文件也下结论，而且三个入口不一致。
@@ -27,16 +31,24 @@ stage: plan
 
 ### LOCATION 先判断目标在哪里
 
-目标按解析后的真实位置（`..` 与符号链接都已展开）归入且只归入一类：
+目标按解析后的真实位置（`..` 与符号链接都已展开）**依次**判断，归入第一个符合的类别，因此只属于一类：
 
-1. **仓库内**：在当前工作区里，或在工作区所在的同一个 Git 工作树里。换一种写法（大小写、盘符前缀、别名）指到这里的也算；
+1. **仓库内**：在当前工作区目录里（含嵌套在其中的其他工作树，例如 `.claude/worktrees/`），或在工作区所在的同一个 Git 工作树里。换一种写法（大小写、盘符前缀、别名）指到这里的也算；
    当前工作区的 `.harness/` 内容、`.claude/settings.local.json` 或 `.codex/hooks.json` 经链接落到外面的真实文件也算。
 2. **受管理的其他位置**，满足任一条：
-   - 在某个 Git 工作树里，而从目标向上到该工作树根之间有 `.harness/` 目录；
+   - 从目标向上逐级查找，到某个 Git 工作树的根为止（含根）有 `.harness/` 目录，外层的工作树也算；
    - 在与当前工作区属于同一仓库的 Git 工作树里，**无论它有没有 `.harness/`**（改名前的旧提交没有）；
    - 在当前仓库自己的 Git 目录里（hooks、refs 等，各 worktree 共用），且不在当前工作区目录之内。
-3. **解析不了**：路径解析失败，或者无法判断它是否属于第 2 类（例如某级 `.git` 读不出）。
+3. **解析不了**：路径解析失败，或者无法判断它是否属于前两类（例如某级 `.git` 读不出）。
 4. **仓库外**：其余全部。没有 `.harness/` 的无关 Git 仓库属于这一类，这是 (b) 与 (c) 的区别。
+
+两处边界由 owner 的决定而来：
+
+- **嵌套在工作区目录里的工作树按仓库内处理。** "仓库内的规则一律不变"优先于"其他 worktree 不放行"；门现在就按工作区目录管这些文件，既不
+  因本 Change 放宽，也不收紧。owner 确认影响时看到的清单写明它不受影响。
+- **"受管理"用 owner 选定的 (b) 的原文定义**："outside paths are allowed unless walking up from the target finds a Git work tree containing
+  `.harness/`"，即从目标向上能找到管它的 `.harness/`，与 keepsail 自己查找工作区的方式相同。owner 另外加严了一点：当前仓库的其他 worktree
+  没有 `.harness/` 也算。从目标向上找不到 `.harness/` 的其他仓库，按这个定义不受管理（见 LIMITS）。
 
 仓库内指向外面的符号链接按它的目标归类：Git 只记录链接本身。外面指向仓库内的链接按仓库内处理。
 
@@ -49,6 +61,8 @@ stage: plan
 | 解析不了 | **阻止** | 放行（不变） |
 | 仓库外 | **放行**，说明理由 | 放行（不变） |
 
+- 右列是现状：没有 Change 就没有约束，门对任何目标都放行。本 Change 不改这一点；"解析不了的照样拦"指有 Change 管着工作时，
+  owner 确认影响时看到的清单写明没有未结束 Change 的工作区不受影响。
 - "不放行"的准确含义：**在任何状态下都阻止**，包括 `PLAN_APPROVED`、`IMPLEMENTATION_IN_PROGRESS`、`CODE_REVIEW_REJECTED`。当前
   工作区的 Change 只批准了本工作树里的改动，不能为另一个工作树授权。（owner 已确认）
 - 仓库外的放行不取决于 Change 的状态，也不要求知识上下文已取回。它不跳过各集成自己的前置身份检查：子代理、回调身份不符、
@@ -59,11 +73,13 @@ stage: plan
 
 ### ONE-RULE 规则只有一份
 
-四类位置的结论写在 `gates/decisions.py`，Claude Code（含 `--context`）、Codex（`--context`）、positional 模式和 `gate check` 都读它，同一
-目标、同一状态得到同一结论。判断位置的代码只回答"在哪里"，不决定放行与否。
+四类位置的结论写在 `gates/decisions.py`，Claude Code（含 `--context`）、Codex（`--context`）、positional 模式和 `gate check` 都读它，对同一
+目标得到同一分类；后三类的结论在各入口完全相同。仓库内的文件各入口用同一张状态表，`--context` 模式照旧另外要求知识上下文就绪，这是它
+现有的、只会更严的前置检查，本 Change 不改。判断位置的代码只回答"在哪里"，不决定放行与否。
 
-工作区是 Git 仓库的子目录时，同一工作树里、工作区目录之外的文件属于仓库内，按状态表。Codex 现在一律阻止这类文件，为了一致会
-改为按状态表。（owner 已确认）
+工作区是 Git 仓库的子目录时，同一工作树里、工作区目录之外的文件属于仓库内，按状态表。Codex 与 Claude Code 的
+`--context` 模式现在一律阻止这类文件，为了一致会改为按状态表加上下文就绪检查。（owner 已确认按状态表处理）知识的适用路径都相对工作区，
+按路径限定的记录不会适用于工作区之外的文件，所以这类文件只受全局记录约束。
 
 ### PROTECTED 受保护的本地文件
 
@@ -74,9 +90,9 @@ stage: plan
 
 仓库内的编辑不增加 Git 进程；仓库外的判断只做从目标向上逐级的文件系统检查，不启动 Git 进程，不扫描目录内容。
 
-## 对 Claude Code 的影响（收紧）
+## 对 Claude Code 的影响
 
-只发生在当前工作区有未结束的 Change，且状态是 `PLAN_APPROVED`、`IMPLEMENTATION_IN_PROGRESS` 或 `CODE_REVIEW_REJECTED` 时；其他状态本来就
+放宽：仓库外的文件，以及 `--context` 模式下子目录工作区之外的同仓库文件（见 ONE-RULE）。收紧只发生在当前工作区有未结束的 Change，且状态是 `PLAN_APPROVED`、`IMPLEMENTATION_IN_PROGRESS` 或 `CODE_REVIEW_REJECTED` 时；其他状态本来就
 阻止。
 
 | 原来放行、以后阻止 | 出路 |
@@ -93,7 +109,8 @@ stage: plan
 - 不改仓库内的任何放行、状态表和事件格式；不管 Bash 等其他工具。
 - `gate_bypassed` 事件记录绝对路径的问题另开 Change。
 - 写入 `docs/limitations.md` 的已知边界：
-  - 另一个仓库若只在目标的旁支子目录里有 `.harness/`，或检出的是没有 `.harness/` 的旧提交，不会被认出（同一仓库的 worktree 不受此限）；
+  - 按 (b) 的定义，从目标向上找不到 `.harness/` 的其他仓库不算受管理，即使它的旁支子目录或别的检出里有 `.harness/`；在那个位置开会话，
+    keepsail 同样不会管它。当前仓库的 worktree 不受此限；
   - 硬链接照旧不识别；
   - 用户级的 agent 配置（例如用户主目录下的 agent 设置）属于仓库外，会放行；其中可能有能关掉 hook 的开关。本地环境属于
     owner，不为此加防护（`p-owner-env-not-adversary`）。
@@ -110,17 +127,19 @@ stage: plan
 
 ## 验收
 
-每条都有测试；跨入口的用同一张用例表，分别经 Claude Code、Claude Code `--context`、Codex `--context`（Edit 与 patch）、positional、`gate check` 运行并比较
-结论。
+每条都有测试；跨入口的用同一张用例表，分别经 Claude Code、Claude Code `--context`、Codex `--context`（Edit 与 patch）、positional、`gate check` 运行，
+比较后三类位置的结论；仓库内的比较在上下文已就绪时进行，未就绪时 `--context` 照旧阻止。以下的"阻止"都指有 Change 管着工作时。
 
 - 仓库外的普通文件：10 个状态、状态无法确立、没有 Change，都放行且有理由；在无关且没有 `.harness/` 的 Git 仓库里也放行。
-- 阻止（10 个状态和状态无法确立）：有 `.harness/` 的兄弟 worktree；**没有 `.harness/` 的旧 worktree**；另一个受管理的仓库；当前工作区是 linked
+- 阻止（10 个状态和状态无法确立）：工作区目录之外、有 `.harness/` 的兄弟 worktree；**没有 `.harness/` 的旧 worktree**；另一个受管理的仓库；当前工作区是 linked
   worktree 时的主检出；本仓库共用的 Git 目录；这些位置里尚不存在的文件和目录。
 - 解析不了的：链接成环、含 NUL、某级 `.git` 读不出，都阻止；没有路径的调用结论与基线相同。
+- 没有未结束的 Change：四类位置都放行，与基线相同。
 - 符号链接：仓库内链接指向外面的普通文件，放行；指向兄弟 worktree，阻止；外面的链接指向仓库内，与直接编辑目标的结论相同；换写法
   指向仓库内，不会被当成仓库外。
 - 受保护的四个文件：直接、`..`、经链接、自身或目录链接到外面，结论都与现有的仓库内规则相同：在阻止编辑的状态下都阻止。
-- 仓库内：现有的门测试结论不变。唯一需要改的预期是 `test_codex_context_hook.py` 中 `../outside.md` 由阻止变为放行。
+- 仓库内：现有的门测试结论不变。嵌套在工作区目录里的工作树结论不变。需要改的既有预期只有
+  `test_codex_context_hook.py` 中对 `../outside.md` 的断言（patch、Edit、Write）：由阻止变为放行。
 - Codex 的混合 patch：内外各一且都允许时放行；含兄弟 worktree 的整体阻止；移动操作的来源和去向都判断。
 - 调用身份不符（子代理、错误的 turn）时，仓库外的目标照旧阻止。
 - `knowledge check`、`doc check`、`keepsail verify` 与 CI 通过。需要符号链接而平台不支持的用例在该平台跳过，由 CI 的 Linux 与 macOS 执行。
