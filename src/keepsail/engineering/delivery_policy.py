@@ -72,7 +72,7 @@ def risk_boundary_details(root: Path, state: Any, *,
     """Show a committed risk-boundary change, its differences and the owner's record.
 
     `recorded_acceptance` is the Change's latest acceptance as kept in its
-    state.yaml report summary (None: none recorded) for listing commands that
+    summary's report facts (None: none recorded) for listing commands that
     must not read Change logs; the default (False) uses the Change's own log
     (`log`, read when not given).
     """

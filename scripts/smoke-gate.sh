@@ -2,8 +2,8 @@
 # scripts/smoke-gate.sh — manual smoke test for the pre-tool-use gate (Phase 5).
 #
 # Spins up a throwaway workspace, starts the daemon, and verifies the gate
-# BLOCKS (exit 2) in a blocking lifecycle state and ALLOWS (exit 0) after the
-# state advances — via BOTH paths:
+# BLOCKS (exit 2) in a blocking lifecycle state and ALLOWS (exit 0) once no
+# Change is unfinished — via BOTH paths:
 #   - `keepsail gate check pre-tool-use`        (in-process decision)
 #   - `keepsail-hook --agent claude-code`       (the EXACT path Claude Code
 #                                                     drives: JSON on stdin -> exit code)
@@ -62,25 +62,10 @@ check "gate check" 2 $?
 ( cd "$WS" && printf '%s' "$PAYLOAD" | keepsail-hook --agent claude-code ) >/dev/null 2>&1
 check "hook shim " 2 $?
 
-# Advance to a permitting state. No CLI emits plan_approved yet, so write
-# state.yaml with the production writer; the daemon picks it up via mtime reload.
-python - "$WS" <<'PY'
-import sys
-from pathlib import Path
-from keepsail.core.state import ChangeState
-from keepsail.core.state_yaml import read_state_yaml, write_state_yaml
+# A finished Change no longer constrains edits.
+keepsail --workspace "$WS" change abandon demo >/dev/null || { echo "ERROR: change abandon failed" >&2; exit 1; }
 
-p = Path(sys.argv[1]) / ".harness" / "state.yaml"
-data = read_state_yaml(p)
-changes = data["changes"]
-cid = next(iter(changes))
-rec = dict(changes[cid])
-rec["current_state"] = "PLAN_APPROVED"
-write_state_yaml(p, {cid: ChangeState(**rec)}, last_reduced_event_id="manual")
-PY
-sleep 0.4
-
-echo "== state PLAN_APPROVED (expect ALLOW / exit 0) =="
+echo "== no unfinished Change (expect ALLOW / exit 0) =="
 keepsail --workspace "$WS" gate check pre-tool-use --tool Edit --file foo.py >/dev/null 2>&1
 check "gate check" 0 $?
 ( cd "$WS" && printf '%s' "$PAYLOAD" | keepsail-hook --agent claude-code ) >/dev/null 2>&1
@@ -88,7 +73,7 @@ check "hook shim " 0 $?
 
 echo ""
 if [ "$fail" = 0 ]; then
-  echo "ALL PASS — gate blocks in INTENT_DECLARED, allows in PLAN_APPROVED."
+  echo "ALL PASS — gate blocks in INTENT_DECLARED, allows once no Change is unfinished."
   echo "Manual next step (can't automate): open a real Claude Code session in a"
   echo "workspace with 'keepsail adapter install claude-code' + a blocking"
   echo "state, ask it to Edit a file, and confirm the edit is blocked. Record the"

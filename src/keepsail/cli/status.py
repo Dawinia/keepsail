@@ -3,23 +3,21 @@
 Per cli-command-surface §3.5. Three call shapes:
 - `status <slug>`     → render that one change (empty result if slug unknown).
 - `status --all`      → render every change, including terminal states.
-- `status` (no args)  → fall back to the MOST RECENTLY active change.
+- `status` (no args)  → the Change that governs the work here.
 
-The no-args fallback resolves the most recently active non-terminal change (by
-`last_event_at`), via the shared `core.active_change.pick_active_change` — the
-same definition the gate/resume/done use, so they never drift. (It was formerly
-"first/oldest active", a v0.1 placeholder that let a stale merged-but-not-archived
-change hijack the resolution — HG-STALE-MERGED-CHANGE.) NOT git-branch parsing.
+The no-args shape asks `changes.governing_change`, the same question the gate,
+resume and done ask, so they never drift: the unfinished Change named by
+`KEEPSAIL_CHANGE_ID`, else the most recently active one. NOT git-branch parsing.
+When that cannot be established the output says why and what to do (exit 2); it is
+never shown as "no active Change".
 
-Because this command never emits, it does NOT call `post_emit_refresh` — that
-helper exists solely to keep state.yaml current after a write. Reads always
-recompute from events.jsonl (same trade-off as `change list`: freshness over
-O(1) state.yaml lookup; Phase 8 daemon hot path will read state.yaml instead).
+This command never emits; listing shapes complete the derived caches they read.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -29,7 +27,7 @@ import click
 
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
-from keepsail.core.active_change import pick_active_change
+from keepsail.core.events import EventSchemaError
 from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
@@ -46,7 +44,7 @@ from keepsail.engineering.delivery_policy import (
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 from keepsail.gates.decisions import SUGGESTIONS
 from keepsail.store import changes
-from keepsail.store.changes import ChangeLog
+from keepsail.store.changes import ChangeLog, NotEstablished
 
 
 class _ReviewProgress(TypedDict):
@@ -178,6 +176,18 @@ def _echo_risk_boundary(details: dict[str, Any] | None) -> None:
                    f"{'matches' if acceptance['matches'] else 'STALE: run policy accept again'}")
 
 
+def _echo_not_established(ctx: click.Context, exc: NotEstablished) -> None:
+    if ctx.obj.get("json"):
+        click.echo(json_envelope(command="status", status="fail", exit_code=EXIT_VALIDATION,
+                                 errors=[{"code": "not_established", "message": exc.message,
+                                          "hint": exc.hint}]))
+        return
+    click.echo(f"keepsail: {exc.message}.")
+    click.echo("  This does not mean there is none: product edits are blocked until it can be "
+               "established.")
+    click.echo(f"  next: {exc.hint}")
+
+
 @click.command("status")
 @click.argument("slug", required=False)
 @click.option(
@@ -188,7 +198,7 @@ def _echo_risk_boundary(details: dict[str, Any] | None) -> None:
 )
 @click.pass_context
 def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
-    """Show current state for one change, all changes, or the most recently active change."""
+    """Show current state for one change, all changes, or the change that governs the work."""
     # Mutex: `status <slug> --all` is incoherent — `--all` is a list-everything
     # flag, `<slug>` is a single-object selector. Reject at parse time with an
     # actionable error rather than silently letting one shadow the other.
@@ -233,7 +243,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
         known = None
         if one_log is not None and one_log.exists:
             changes.refresh(root, slug, after=one_log)
-            known = derive_state(one_log).get(slug)
+            known = derive_state(one_log).get(slug) if one_log.begun else None
         # Identifier semantics: a specific slug is an object identifier, NOT a
         # filter. When the user names a specific object that doesn't exist, exit
         # with EXIT_VALIDATION + actionable error — matches `change resume
@@ -252,17 +262,22 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
             sys.exit(EXIT_VALIDATION)
         target = [known]
     else:
-        listed = load_summaries(root)
-        derived = {cid: index_state(s["state"]) for cid, s in listed.items()
-                   if isinstance(s["state"], dict)}
-        # No args → the most recently active non-terminal change, via the shared
-        # resolver (same definition gate/resume/done use — never drifts).
-        active_id = pick_active_change(
-            (cid, cs.current_state, cs.last_event_at) for cid, cs in derived.items()
-        )
-        # An unfinished Change's summary (and its state.yaml entry) carries its
-        # full derived state: no log is folded while that summary is current.
-        target = [derived[active_id]] if active_id else []
+        try:
+            governing = changes.governing_change(root)
+        except NotEstablished as exc:
+            _echo_not_established(ctx, exc)
+            sys.exit(EXIT_VALIDATION)
+        target = [] if governing is None else [governing]
+        # Named: only that Change's files are looked at. Not named, the question was
+        # about the whole workspace, so its caches are completed like by any listing.
+        # What fails there does not matter to the answer: the Change's own log still tells.
+        named = (governing is not None
+                 and os.environ.get("KEEPSAIL_CHANGE_ID") == governing.change_id)
+        try:
+            listed = load_summaries(root, governing.change_id if governing and named else None)
+        except (OSError, EventSchemaError):
+            if governing is not None:
+                one_log = changes.read(root, governing.change_id)
 
     def _summary(cs: Any) -> dict[str, Any] | None:
         return listed.get(cs.change_id) if listed is not None else None

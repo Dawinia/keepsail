@@ -93,7 +93,7 @@ def _init_workspace(ws: Path, *, yaml_text: str, slug: str | None = None) -> Non
     When `slug` is given, drive it through the lifecycle to
     IMPLEMENTATION_IN_PROGRESS so its own log is a realistic stream the
     sensor's baselines (if enabled) could read; for verify the change just needs
-    to exist so read_active_change_id resolves it when no explicit slug is passed.
+    to exist so governing_change resolves it when no explicit slug is passed.
     """
     (ws / ".harness").mkdir(parents=True, exist_ok=True)
     (ws / ".harness" / "verification.yaml").write_text(yaml_text)
@@ -241,7 +241,7 @@ def test_verify_no_slug_no_active_exit_2(tmp_path: Path) -> None:
 
 
 def test_verify_resolves_active_change(tmp_path: Path) -> None:
-    # No explicit slug → resolve the most recently active non-terminal change from state.yaml.
+    # No explicit slug → resolve the most recently active unfinished change from the Change records.
     _init_workspace(tmp_path, yaml_text=_PASS_YAML, slug="active-one")
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "verify"])
     assert r.exit_code == EXIT_OK, r.output
@@ -395,7 +395,7 @@ def test_verify_json_paths_are_repo_relative(tmp_path: Path) -> None:
 #   1. positional <slug>            → use directly
 #   2. --pr <num> (no positional)   → fetch PR body, parse metadata block,
 #                                     extract Change field, validate slug
-#   3. read_active_change_id(root)  → fallback
+#   3. governing_change(root)  → fallback
 #   4. None                         → exit 2 "no change specified"
 #
 # Exit-code matrix for --pr-only resolution failures (intentionally DIFFERS

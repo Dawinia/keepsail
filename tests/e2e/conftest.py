@@ -19,9 +19,9 @@ modules thanks to the fixture-style ``yield``-and-inject pattern below):
 - ``_run`` — strict ``subprocess.run(check=True, capture_output=True)``
 - ``_last_event_type`` — read the latest event of the per-Change logs
 - ``_events_contain_type`` — scan every per-Change log
-- ``_derive_and_read`` — parse ``state.yaml`` directly (no rebuild subprocess)
+- ``_derive_and_read`` — read a Change's summary directly (no rebuild subprocess)
 - ``_emit_via_writer`` — emit a single event with
-  ``skip_validation=True`` and refresh ``state.yaml`` synchronously
+  ``skip_validation=True`` and refresh its caches synchronously
 - ``_wait_for_returncode`` — lifted verbatim from
   ``test_pre_tool_use_claude_code.py`` (the existing race-absorbing poll)
 - ``_wait_for_completed_process`` — sibling variant that returns the full
@@ -49,7 +49,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 # ---------------------------------------------------------------------------
 # Helpers (importable from test modules; not pytest fixtures)
@@ -109,33 +108,19 @@ def _events_contain_type(demo_repo: Path, event_type: str) -> bool:
 
 
 def _derive_and_read(demo_repo: Path, slug: str) -> str:
-    """Read state.yaml directly and return ``changes[slug].current_state``.
-
-    state.yaml carries unfinished Changes only (plan C1.2); a terminal Change's
-    state is read from its derived ``.harness/changes/<slug>/summary.json``.
+    """The Change's state as its derived ``.harness/changes/<slug>/summary.json`` has it.
 
     Does NOT spawn ``keepsail state rebuild`` — every shipped emit
     site already calls ``changes.refresh``, and so does
     ``_emit_via_writer`` below. A subprocess per assertion would add
     ~100-200 ms each (Phase 14 cold-start measurement).
     """
-    state_file = demo_repo / ".harness" / "state.yaml"
-    assert state_file.is_file(), f"state.yaml missing at {state_file}"
-    data = yaml.safe_load(state_file.read_text(encoding="utf-8")) or {}
-    changes = data.get("changes") or {}
-    entry = changes.get(slug)
     summary_file = demo_repo / ".harness" / "changes" / slug / "summary.json"
-    if entry is None and summary_file.is_file():
-        entry = (json.loads(summary_file.read_text(encoding="utf-8")).get("state") or {})
-        if entry.get("current_state") not in {"ARCHIVED", "ABANDONED"}:
-            entry = None  # an unfinished Change must be in state.yaml
-    assert entry is not None, (
-        f"state.yaml has no entry for change {slug!r}; known changes: "
-        f"{sorted(changes.keys())}"
-    )
-    current_state = entry.get("current_state")
+    assert summary_file.is_file(), f"no summary for change {slug!r} at {summary_file}"
+    state = json.loads(summary_file.read_text(encoding="utf-8")).get("state") or {}
+    current_state = state.get("current_state")
     assert isinstance(current_state, str), (
-        f"state.yaml entry for {slug!r} missing/non-str 'current_state': {entry!r}"
+        f"summary of {slug!r} missing/non-str 'current_state': {state!r}"
     )
     return current_state
 
@@ -148,7 +133,7 @@ def _emit_via_writer(
     actor_type: str = "human",
     actor_identifier: str = "e2e-seed",
 ) -> str:
-    """Append one event with ``skip_validation=True`` and refresh state.yaml.
+    """Append one event with ``skip_validation=True`` and refresh the caches.
 
     Used to bridge the three v0.1 lifecycle gaps (``plan_approved`` /
     ``implementation_started`` / ``code_review_passed``) that have no
@@ -195,7 +180,7 @@ def _poll_until(
 ) -> subprocess.CompletedProcess[Any]:
     """Shared polling primitive for the two wait-for-* helpers below.
 
-    Absorbs residual filesystem-visibility lag: a state.yaml write followed by
+    Absorbs residual filesystem-visibility lag: a write followed by
     an immediate hook subprocess can, on a loaded runner, race the write's
     durability. Re-polls every ``interval`` seconds until either
     ``run().returncode == expected`` or ``timeout`` elapses, then returns the

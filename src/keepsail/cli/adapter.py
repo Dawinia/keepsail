@@ -297,7 +297,7 @@ def adapter_scan_once(ctx: click.Context, name: str) -> None:
         sys.exit(EXIT_GENERIC)
 
     # MIRROR cli/change.py's emit pattern: append each event to its Change's log,
-    # then refresh that Change's summary so state.yaml never lags. We
+    # then refresh that Change's derived caches. We
     # emit in YIELDED order (observe yields intent_declared before plan_ready, so
     # the plan_ready emit-time precondition — a preceding intent_declared — holds).
     from keepsail.store import changes  # function-local: resolving `adapter` stays light
@@ -323,7 +323,7 @@ def adapter_scan_once(ctx: click.Context, name: str) -> None:
                 err=True,
             )
             sys.exit(EXIT_VALIDATION)
-        # B-3 wiring: keep state.yaml current after every emit (mirrors change.py).
+        # B-3 wiring: keep the derived caches current after every emit (mirrors change.py).
         changes.refresh(root, ev.change_id, after=after)
         emitted += 1
 

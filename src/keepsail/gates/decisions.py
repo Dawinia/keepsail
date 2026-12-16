@@ -96,7 +96,7 @@ SUGGESTIONS: dict[str, str] = {
     # Both name `implementation reopen`, because both are states an agent reaches with
     # working code and a reason to touch it again — a finding to fold in, or something it
     # spotted while the reviewer was out. Before the verb existed the only route back was
-    # `plan redeclare` into a full plan cycle, and this repository's own state.yaml
+    # `plan redeclare` into a full plan cycle, and this repository's own history
     # carries two redeclares whose recorded reason is that there was nothing else.
     "AWAITING_CODE_REVIEW": (
         "Code is frozen during review; address feedback once it lands. To edit before "
@@ -115,5 +115,5 @@ SUGGESTIONS: dict[str, str] = {
 def entry_context_block(reasons: tuple[str, ...], *, state_available: bool = True) -> str | None:
     """Selected entry prerequisites only tighten an otherwise authorized edit."""
     if not state_available:
-        return "selected Change state unavailable"
+        return "selected Change state unavailable: " + "; ".join(reasons)
     return "context prerequisites: " + "; ".join(reasons) if reasons else None

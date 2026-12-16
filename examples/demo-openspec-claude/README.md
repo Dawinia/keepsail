@@ -51,7 +51,7 @@ The bare names are deliberate for the committed copy:
 - OpenSpec layout under `openspec/`:
   - `changes/demo-add-greeter/proposal.md` + `tasks.md` (the seed change).
   - `specs/greeter/spec.md` (initial capability spec the change targets).
-- keepsail initialized: `.harness/state.yaml`, `changes/demo-add-greeter/events.jsonl`,
+- keepsail initialized: `.harness/changes/demo-add-greeter/events.jsonl`,
   `verification.yaml`, `gates.yaml`, `source-paths.yaml`, etc.
 - OpenSpec + Claude Code adapters installed: `.harness/adapters.yaml`.
 - Lifecycle pre-seeded to `IMPLEMENTATION_IN_PROGRESS`:
@@ -118,8 +118,8 @@ demo-add-greeter: IMPLEMENTATION_IN_PROGRESS
    without advancing state; `done` calls the same checks first, so you do
    not need to invoke `verify` separately.)
 
-   Watch `.harness/changes/<change>/events.jsonl` grow and `.harness/state.yaml` track the new
-   `current_state`.
+   Watch `.harness/changes/<change>/events.jsonl` grow and `keepsail status` show the new
+   state.
 
 ## Troubleshooting
 

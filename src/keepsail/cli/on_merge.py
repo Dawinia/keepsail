@@ -8,7 +8,7 @@ Flow:
 2. Resolve `change_id`: explicit `--change <slug>` (CI passes
    ``${{ github.head_ref }}`` = branch = slug, VISION convention) → fallback
    parse of the merge-commit subject (`Merge pull request #N from owner/branch`)
-   → unresolved → exit 1 (actionable). NOT ``read_active_change_id`` (meaningless
+   → unresolved → exit 1 (actionable). NOT ``governing_change`` (meaningless
    in CI; OI-1 branch-inference deferral is scoped to local commands only).
 3. Emit `merged{change_id, merge_commit_sha}` via the strict append +
    `changes.refresh`. ``merged`` transitions the change directly

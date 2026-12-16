@@ -551,21 +551,15 @@ def build_init_plan(
     else:
         github_decision = GitHubDecision.SKIP
 
-    events_text, state_text = runtime_area.init_display_texts()
-    events_path, state_path, adapters_path = Path(events_text), Path(state_text), _ADAPTERS_PATH
+    events_text = runtime_area.init_display_text()
+    events_path, adapters_path = Path(events_text), _ADAPTERS_PATH
     events_content = preflight.existing_file_bytes.get(events_text)
-    state_content = preflight.existing_file_bytes.get(state_text)
     adapters_content = preflight.existing_file_bytes.get(adapters_path.as_posix())
     actions: list[PlannedFileAction] = [
         PlannedFileAction(
             events_path,
             FileAction.PRESERVE if events_content is not None else FileAction.CREATE,
             events_content if events_content is not None else b"",
-        ),
-        PlannedFileAction(
-            state_path,
-            FileAction.PRESERVE if state_content is not None else FileAction.SKIP,
-            state_content,
         ),
         PlannedFileAction(
             adapters_path,

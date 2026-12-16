@@ -40,7 +40,7 @@ def parse_ts(value: object) -> datetime | None:
     feeds the gate hot path via ``active_change`` — a raise there exits the hook
     1, which Claude Code treats as non-blocking = silent fail-open).
 
-    Accepts the shapes a state.yaml / events.jsonl value can take:
+    Accepts the shapes a recorded value can take:
     - ``datetime`` → converted to aware UTC (naive gets UTC attached; a non-UTC
       offset is converted to the same instant in UTC).
     - ISO ``str`` with ``Z`` or ``+00:00`` (or any offset, or tz-less) → parsed,

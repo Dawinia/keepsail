@@ -37,7 +37,7 @@ Threading model:
 Caller contract:
 - `on_event_emit` / `on_activity` must be called from a single-writer context.
   v0.1's daemon is single-threaded; v0.2's multi-daemon design requires an
-  external mutex on state.yaml.
+  external mutex on the derived caches.
 - Sensor crashes / timeouts emit `sensor_crashed` / `sensor_timeout_exceeded`
   with `skip_validation=True` because these are system events that may
   legitimately precede `intent_declared` (e.g., a sensor fires on activity
@@ -126,7 +126,7 @@ class SensorDispatcher:
     - Sensor raises any exception → emit `sensor_crashed` with `reason=str(e)`.
 
     After any successful sensor-emitted event the dispatcher refreshes that
-    Change's summary (`changes.refresh`) so state.yaml never lags the
+    Change's derived caches (`changes.refresh`) so they never lag the
     event stream (B-3 wiring).
 
     Return value — both `on_event_emit` and `on_activity` return the
@@ -290,7 +290,7 @@ class SensorDispatcher:
                     err,
                 )
         for change_id, after in emitted.items():
-            # B-3 wiring: refresh state.yaml after sensor-emitted events.
+            # B-3 wiring: refresh the derived caches after sensor-emitted events.
             changes.refresh(self.context.workspace_root, change_id, after=after)
 
     def _require_own(self, change_id: str) -> None:

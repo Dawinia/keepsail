@@ -11,7 +11,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+
+from tests.change_logs import seed
 
 
 def _hook(root: Path, tool: str, file: str) -> int:
@@ -25,21 +26,8 @@ def _hook(root: Path, tool: str, file: str) -> int:
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    (tmp_path / ".harness").mkdir()
     (tmp_path / "docs" / "plans").mkdir(parents=True)
-    (tmp_path / ".harness" / "state.yaml").write_text(
-        yaml.safe_dump({
-            "changes": {
-                "my-change": {
-                    "change_id": "my-change",
-                    "current_state": "INTENT_DECLARED",
-                    "last_event_at": "2026-07-29T00:00:00Z",
-                    "plan_artifacts": [],
-                }
-            }
-        }),
-        encoding="utf-8",
-    )
+    seed(tmp_path, "my-change", "INTENT_DECLARED")
     return tmp_path
 
 

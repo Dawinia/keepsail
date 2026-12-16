@@ -40,7 +40,9 @@ def test_path_helpers(tmp_path: Path):
         tmp_path / ".harness" / "changes" / "c1" / "events.jsonl"
     )
     assert not _layout.changes_dir(tmp_path).exists()  # computing a path creates nothing
-    assert _layout.state_index(tmp_path) == tmp_path / ".harness" / "state.yaml"
+    assert _layout.finished_changes(tmp_path) == (
+        tmp_path / ".harness" / "changes" / ".finished.json"
+    )
     assert _layout.state_lock(tmp_path) == tmp_path / ".harness" / ".state.lock"
 
 

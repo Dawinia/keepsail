@@ -648,9 +648,9 @@ def test_report_json_carries_every_reopen_record(tmp_path):
     ]
 
 
-def test_report_reads_no_change_log_once_the_index_is_current(tmp_path, monkeypatch):
-    """Plan C1.2: report is a listing command; it uses the per-Change summaries
-    kept in state.yaml, so once the index is current it opens no Change log."""
+def test_report_reads_no_change_log_once_the_summaries_are_current(tmp_path, monkeypatch):
+    """Plan C1.2: report is a listing command; it uses the per-Change summaries,
+    so once they are current it opens no Change log."""
     import io
     from pathlib import Path
 

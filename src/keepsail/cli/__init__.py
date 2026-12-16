@@ -95,11 +95,11 @@ COMMAND_SPECS = {
     ),
     "state": CommandSpec(
         "keepsail.cli.state:state_group",
-        "Inspect / rebuild the derived state.yaml.",
+        "Inspect / rebuild the state derived from the Change logs.",
     ),
     "status": CommandSpec(
         "keepsail.cli.status:status_cmd",
-        "Show current state for one change, all changes, or the most recently active change.",
+        "Show current state for one change, all changes, or the change that governs the work.",
     ),
     "sync": CommandSpec(
         "keepsail.cli.sync:sync_cmd",

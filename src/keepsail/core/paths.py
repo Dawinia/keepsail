@@ -8,7 +8,32 @@ Per cli-command-surface §3.1 (workspace resolution) + lifecycle-event-model
 §2 (canonical file locations under `.harness/`).
 """
 
+import os
+import stat
 from pathlib import Path
+
+
+def path_mode(path: Path, *, follow: bool = True) -> int | None:
+    """The `st_mode` of what is at PATH (of a link itself when not FOLLOW), None when
+    nothing is there. Any other failure raises: what cannot be looked at is not absent,
+    as `os.path.exists` and, depending on the Python version, `Path.exists` and
+    `Path.is_file` report it."""
+    try:
+        return os.stat(path, follow_symlinks=follow).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def file_at(path: Path) -> bool:
+    """`Path.is_file`, raising when that cannot be told (`path_mode`)."""
+    mode = path_mode(path)
+    return mode is not None and stat.S_ISREG(mode)
+
+
+def directory_at(path: Path) -> bool:
+    """`Path.is_dir`, raising when that cannot be told (`path_mode`)."""
+    mode = path_mode(path)
+    return mode is not None and stat.S_ISDIR(mode)
 
 
 class HarnessNotInitialized(RuntimeError):
@@ -86,7 +111,7 @@ def find_harness_root(start: Path) -> Path:
     """
     current = start.resolve()
     while True:
-        if (current / ".harness").is_dir():
+        if directory_at(current / ".harness"):
             return current
         if current.parent == current:
             # Pass ONLY the one-line error portion — the remediation lives on

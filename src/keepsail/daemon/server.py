@@ -1,13 +1,13 @@
 """Framework-observer host process — `keepsail-daemon` entry-point.
 
 Demoted from a UDS gate server to a pure observation host (design 2026-07-03):
-the PreToolUse gate now decides in-process (store.state_index +
+the PreToolUse gate now decides in-process (store.governing +
 gates.pre_tool_use). This process's ONLY job is to host watchdog Observers that
 watch framework artifacts and emit lifecycle events (daemon.framework_observer,
 #67 flock on the write path). Liveness is the pidfile flock that `daemonize()`
 holds for the process lifetime; there is no socket, no protocol, and no
 request/response interface. The decision plane never talks to this process —
-they meet only through events.jsonl / state.yaml.
+they meet only through the Change records.
 """
 from __future__ import annotations
 

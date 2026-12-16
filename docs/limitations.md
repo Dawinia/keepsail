@@ -41,6 +41,21 @@ conclusions follow that host semantics. Whether branch protection requires
 those jobs is the host's responsibility. A candidate cannot upgrade an old
 trusted verifier.
 
+**What the edit gate's answer covers:** The gate asks which unfinished Change
+governs, from the Changes' own logs. Its answer stays right after an interruption
+at any single point, with keepsail processes running at the same time, and with
+caches that are missing, truncated, damaged, behind their log or of another
+format (a summary carries a checksum of its content). Outside that guarantee:
+- A hook that did not run, or was terminated before it answered. It can neither
+  block nor tell you that a bypass was not recorded.
+- A cache that is well-formed but untrue, such as a summary edited by hand to
+  another state with the right log size. keepsail does not detect forgery here.
+- Logs changed by programs other than keepsail.
+- A file system that leaves out long-existing entries when a directory is listed.
+
+The gate lists the directory names of all Changes, so its cost grows with their
+number, but it opens no file of a Change already listed as finished.
+
 **Derived Change summaries:** Listing commands (`change list`, `status`,
 `report`) read each Change's derived `.harness/changes/<id>/summary.json`; a
 deleted or stale derived summary is rebuilt from its log once.

@@ -59,11 +59,31 @@ from keepsail.core.events import (
     EventSchemaError,
     serialize_event,
 )
+from keepsail.core.paths import directory_at, file_at
 from keepsail.store import _layout
 from keepsail.store._lock import exclusive_file_lock
 
-__all__ = ["ChangeWriter", "EmitPreconditionError", "read_log_bytes"]
+__all__ = ["AppendUncertain", "ChangeWriter", "EmitPreconditionError", "LogUnreadable",
+           "read_log_bytes"]
 _BINARY = getattr(os, "O_BINARY", 0)
+
+
+class AppendUncertain(OSError):
+    """Writing an event failed after it began: whether it reached the log is not known."""
+
+
+class _NothingWritten(OSError):
+    """The first write of an append failed: no byte of it reached the file."""
+
+
+class LogUnreadable(OSError):
+    """A Change's log exists but its content cannot be read."""
+
+    def __init__(self, change_id: str, why: OSError) -> None:
+        super().__init__(f"the log of Change {change_id!r}, .harness/changes/{change_id}/"
+                         f"events.jsonl, cannot be read ({why})")
+        self.message = str(self)
+        self.hint = "Make that log readable again or restore it."
 
 
 def _remove_staged(path: Path) -> None:
@@ -186,45 +206,69 @@ class ChangeWriter:
                     b"".join((serialize_event(event) + "\n").encode("utf-8") for event in events))
         except EventSchemaError as exc:
             raise EmitPreconditionError(str(exc)) from exc
-        with self._lock:  # per-instance thread guard (see class docstring)
-            # The process lock spans validate+append so no writer validates a
-            # stale stream then appends over another writer's transition.
-            with exclusive_file_lock(self._lock_path):
-                if self._completion_journal.exists():
-                    raise EmitPreconditionError("completion transaction pending; recover it first")
-                prefix = ChangeLog(self.root, self.change_id, read_log_bytes(self.path))
-                if prefix.content and not prefix.content.endswith(b"\n"):
-                    raise EmitPreconditionError("event log has an incomplete trailing line")
-                # This write's one in-lock read; its lines are expanded at most once
-                # and only if needed (the value caches them).
-                guarded = [
-                    event
-                    for event in events
-                    if authorizing_event(event.type)
-                    or is_new_contract_event(prefix, event)
-                ]
-                if skip_validation and guarded and not historical_replay:
-                    event = guarded[0]
-                    raise EmitPreconditionError(
-                        f"skip_validation cannot write authorizing or new-contract "
-                        f"event {event.type!r}; use the strict writer or explicit "
-                        "historical_replay"
-                    )
-                if not skip_validation:
-                    self._validate_batch(prefix, events)
-                if completion:
-                    self._prepare_completion(prefix.content, data)
-                    self._finish_completion(data, b"")
+        writing = False
+        try:
+            with self._lock:  # per-instance thread guard (see class docstring)
+                # The process lock spans validate+append so no writer validates a
+                # stale stream then appends over another writer's transition.
+                with exclusive_file_lock(self._lock_path):
+                    if file_at(self._completion_journal):
+                        raise EmitPreconditionError(
+                            "completion transaction pending; recover it first")
+                    prefix = ChangeLog(self.root, self.change_id, read_log_bytes(self.path))
+                    if prefix.content and not prefix.content.endswith(b"\n"):
+                        raise EmitPreconditionError("event log has an incomplete trailing line")
+                    if not prefix.content or events[0].type == "intent_declared":
+                        self._refuse_alias()
+                    # This write's one in-lock read; its lines are expanded at most once
+                    # and only if needed (the value caches them).
+                    guarded = [
+                        event
+                        for event in events
+                        if authorizing_event(event.type)
+                        or is_new_contract_event(prefix, event)
+                    ]
+                    if skip_validation and guarded and not historical_replay:
+                        event = guarded[0]
+                        raise EmitPreconditionError(
+                            f"skip_validation cannot write authorizing or new-contract "
+                            f"event {event.type!r}; use the strict writer or explicit "
+                            "historical_replay"
+                        )
+                    if not skip_validation:
+                        self._validate_batch(prefix, events)
+                    if completion:
+                        self._prepare_completion(prefix.content, data)
+                        self._finish_completion(data, b"")
+                        return prefix.appended(data)
+                    fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _BINARY, 0o644)
+                    writing = True
+                    try:
+                        # Every byte is written before the value after the append is
+                        # returned: a short write continues, no progress raises.
+                        _write_all(fd, memoryview(data), "append")
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
                     return prefix.appended(data)
-                fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _BINARY, 0o644)
-                try:
-                    # Every byte is written before the value after the append is
-                    # returned: a short write continues, no progress raises.
-                    _write_all(fd, memoryview(data), "append")
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-                return prefix.appended(data)
+        except OSError as exc:
+            # From the first byte on, also while the file or the lock is released.
+            if writing and not isinstance(exc, _NothingWritten):
+                raise AppendUncertain(str(exc)) from exc
+            raise
+
+    def _refuse_alias(self) -> None:
+        """Refuse a first event when the file system shows this Change's directory under
+        another name: where case is ignored, `Foo` and `foo` are one directory, and two
+        Changes would share one log."""
+        names = os.listdir(_layout.changes_dir(self.root))
+        if self.change_id in names:
+            return
+        other = next((n for n in names if n.casefold() == self.change_id.casefold()), None)
+        raise EmitPreconditionError(
+            f"Change id {self.change_id!r} names the directory of "
+            + (f"{other!r} on this file system; use that id or a different one" if other
+               else "another id on this file system; use a different one"))
 
     @staticmethod
     def _validate_batch(prefix: ChangeLog, events: list[Event]) -> None:
@@ -238,7 +282,7 @@ class ChangeWriter:
 
     def _prepare_completion(self, prefix: bytes, data: bytes) -> None:
         folder = self._completion_journal.parent
-        created = not folder.exists()
+        created = not directory_at(folder)
         folder.mkdir(parents=True, exist_ok=True)
         if created:
             _sync_directory(folder.parent)
@@ -282,7 +326,7 @@ class ChangeWriter:
         """`recover_completion`, returning the log value after the recovery (None when
         nothing was pending)."""
         with self._lock, exclusive_file_lock(self._lock_path):
-            if not self._completion_journal.exists():
+            if not file_at(self._completion_journal):
                 return None  # A repeated recovery after success is a no-op.
             try:
                 journal = load_json_record(self._completion_journal)
@@ -316,10 +360,15 @@ class ChangeWriter:
 
 def _write_all(fd: int, data: memoryview, what: str) -> None:
     """Write every byte of DATA to FD, continuing after a short write."""
+    failure: type[OSError] = _NothingWritten
     while data:
-        written = os.write(fd, data)
+        try:
+            written = os.write(fd, data)
+        except OSError as exc:
+            raise failure(f"{what} failed ({exc})") from exc
         if written <= 0 or written > len(data):
-            raise OSError(f"{what} made no progress")
+            raise failure(f"{what} made no progress")
+        failure = OSError
         data = data[written:]
 
 
@@ -329,6 +378,8 @@ def read_log_value(path: Path) -> bytes | None:
         return path.read_bytes()
     except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise LogUnreadable(path.parent.name, exc) from exc
 
 
 def read_log_bytes(path: Path) -> bytes:

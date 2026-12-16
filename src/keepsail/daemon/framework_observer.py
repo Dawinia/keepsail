@@ -11,10 +11,9 @@ Design contract (mirrors `cli/adapter.py::adapter_scan_once`'s emit idiom):
 - `_observe_and_emit(adapter, workspace_root)` is the shared scan-and-emit core:
   append each yielded event to its Change's log in YIELDED order (observe yields
   `intent_declared` before `plan_ready` so the plan_ready emit precondition —
-  a preceding intent_declared — holds), then refresh that Change's summary so the
-  decision plane's next `state.yaml` read observes the update (the gate decides
-  in-process — no shared memory needed; the two planes meet only through the
-  files on disk).
+  a preceding intent_declared — holds), then refresh that Change's derived caches
+  (the gate decides in-process from the Change records — no shared memory needed;
+  the two planes meet only through the files on disk).
 - CRITICAL difference from `scan-once`: `scan-once` is a one-shot CLI that EXITS
   on an `EmitPreconditionError` (e.g. a malformed change with `tasks.md` but no
   `proposal.md` → a lone `plan_ready`). The daemon is LONG-RUNNING — a single
@@ -99,9 +98,8 @@ def _observe_and_emit_once(adapter: FrameworkAdapter, workspace_root: Path) -> N
                 },
             )
             continue
-        # Keep state.yaml current after every emit so the decision plane's next
-        # in-process state.yaml read serves an up-to-date gate decision (mirrors
-        # scan-once).
+        # Keep the derived caches current after every emit, so the decision plane's
+        # next read need not fold the log (mirrors scan-once).
         changes.refresh(workspace_root, ev.change_id, after=after)
 
 

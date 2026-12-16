@@ -20,12 +20,16 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 from keepsail.core.clock import utc_now_iso
+from keepsail.core.paths import file_at, path_mode
 from keepsail.store import _layout
 from keepsail.store._lock import exclusive_file_lock
 
@@ -47,13 +51,13 @@ class LogSwitchError(RuntimeError):
 
 def switch_recorded(root: Path) -> bool:
     """Whether this workspace has switched to per-Change logs."""
-    return _layout.switch_record(root).is_file()
+    return file_at(_layout.switch_record(root))
 
 
 def read_switch_record(root: Path) -> dict[str, Any] | None:
     """The switch record, or None before the switch."""
     path = _layout.switch_record(root)
-    if not path.is_file():
+    if not file_at(path):
         return None
     record: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     return record
@@ -62,9 +66,10 @@ def read_switch_record(root: Path) -> dict[str, Any] | None:
 def open_legacy_changes(root: Path) -> tuple[str | None, list[str]]:
     """(sha256 of the former log or None, unfinished Changes in it)."""
     legacy = _layout.legacy_log(root)
-    if not os.path.lexists(legacy):
+    mode = path_mode(legacy, follow=False)
+    if mode is None:
         return None, []
-    if legacy.is_symlink() or not legacy.is_file():
+    if not stat.S_ISREG(mode):
         # A directory, a dangling or any symlink is not an absent former log:
         # it may stand for history that cannot be read here.
         raise LogSwitchError(
@@ -110,35 +115,15 @@ def _write_record(root: Path, record: dict[str, Any]) -> None:
         raise
 
 
-def _drop_unlogged_index_entries(root: Path) -> None:
-    """Drop every state.yaml Change entry that has no per-Change log.
-
-    Run while holding the switch lock and BEFORE the switch record is published:
-    the former index's entries (including Changes the owner abandoned with the
-    former log) must never reach the PreToolUse hook or the active-Change pick, and
-    a crash between the two steps leaves no record, so the next run decides (and
-    drops) again. Lock order is switch -> state; no state-lock holder waits for
-    the switch lock (post_emit decides the switch before taking the state lock).
-    """
-    from keepsail.store._index import read_entries, write_entries
-
-    path = _layout.state_index(root)
-    if not path.exists():
-        return
-    with exclusive_file_lock(_layout.state_lock(root)):
-        if not path.exists():
-            return
-        entries = read_entries(path)
-        kept = {cid: record for cid, record in entries.items()
-                if isinstance(cid, str) and _has_log(root, cid)}
-        write_entries(path, kept)
-
-
-def _has_log(root: Path, change_id: str) -> bool:
+@contextmanager
+def _deciding() -> Iterator[None]:
+    """Files that cannot be read or written refuse the switch."""
     try:
-        return _layout.change_log(root, change_id).is_file()
-    except ValueError:
-        return False
+        yield
+    except OSError as exc:
+        raise LogSwitchError(
+            f"the one-time switch to per-Change logs cannot be decided ({exc})",
+            "Make .harness/changes readable and writable, then run the command again.") from exc
 
 
 def ensure_switched(root: Path) -> None:
@@ -147,12 +132,13 @@ def ensure_switched(root: Path) -> None:
     The decision is serialized by a lock under .harness/changes/ and the record
     is re-checked once the lock is held, so concurrent first runs decide once.
     """
-    if switch_recorded(root):
-        return
-    with exclusive_file_lock(_layout.switch_lock(root)):
+    with _deciding():
         if switch_recorded(root):
             return
-        _decide(root)
+        with exclusive_file_lock(_layout.switch_lock(root)):
+            if switch_recorded(root):
+                return
+            _decide(root)
 
 
 def _decide(root: Path) -> None:
@@ -164,7 +150,6 @@ def _decide(root: Path) -> None:
             "Finish or abandon them with the previous keepsail release, or, as the owner, "
             "run `keepsail state switch --abandon-open` to leave them behind.",
             open_changes)
-    _drop_unlogged_index_entries(root)
     _write_record(root, {"version": SWITCH_VERSION, "decided_at": utc_now_iso(),
                          "legacy_sha256": digest, "abandoned": [], "owner_confirmation": None})
 
@@ -179,7 +164,7 @@ def switch_abandoning(root: Path, *, confirmed: list[str],
     between), nothing is recorded and LogSwitchError is raised. An empty
     `confirmed` list is accepted only when nothing is unfinished.
     """
-    with exclusive_file_lock(_layout.switch_lock(root)):
+    with _deciding(), exclusive_file_lock(_layout.switch_lock(root)):
         existing = read_switch_record(root)
         if existing is not None:
             return existing
@@ -200,6 +185,5 @@ def _decide_abandoning(root: Path, confirmed: list[str],
     record = {"version": SWITCH_VERSION, "decided_at": utc_now_iso(), "legacy_sha256": digest,
               "abandoned": open_changes, "owner_confirmation": confirmation if open_changes
               else None}
-    _drop_unlogged_index_entries(root)
     _write_record(root, record)
     return record

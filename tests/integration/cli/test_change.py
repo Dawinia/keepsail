@@ -347,7 +347,7 @@ def test_change_resume_scope_with_newlines_escapes_safely(tmp_path: Path):
 # -------------------- Task 8: `change resume` no-arg active-change mode ------
 #
 # `change resume` with NO slug resolves the active change (most recently active non-terminal
-# change per `core.active_change.read_active_change_id`). This powers the Claude
+# change per `store.changes.governing_change`). This powers the Claude
 # Code SessionStart hook (best-effort context injection). Semantics:
 # - active change present  → prints that change's dump (same as `resume <slug>`)
 # - no active change       → empty stdout + exit 0 (nothing to inject)
@@ -381,7 +381,7 @@ def test_change_resume_no_arg_no_active_change_is_empty(tmp_path: Path):
 def test_change_resume_no_arg_active_terminal_only_is_empty(tmp_path: Path):
     """No-slug `resume` when the only change is terminal → empty + exit 0.
 
-    `read_active_change_id` returns None when every change is terminal
+    `governing_change` returns None when every change is terminal
     (ABANDONED here), so there is no active change to dump.
     """
     _init(tmp_path)
@@ -393,23 +393,24 @@ def test_change_resume_no_arg_active_terminal_only_is_empty(tmp_path: Path):
     assert r.output == ""
 
 
-def test_change_resume_no_arg_skew_does_not_trigger_exit_2(tmp_path: Path):
-    """If state.yaml names an active change absent from derived events (skew),
-    the no-arg path prints nothing + exits 0 — it must NOT fall through to the
-    explicit-slug unknown-slug exit-2 guard.
-
-    Setup: start ch1 (so state.yaml resolves ch1 active), then truncate
-    ch1's log so derive_state no longer knows ch1. The no-arg resolution
-    still finds ch1 in state.yaml but it's missing from derived state.
-    """
+def test_change_resume_no_arg_says_when_the_active_change_is_unknown(tmp_path: Path):
+    """When which Change governs cannot be established, the no-arg path (the
+    SessionStart hook) says so on stdout with exit 0, so the hook delivers it:
+    never silence, which a session would read as "no active Change"."""
     _init(tmp_path)
     runner = CliRunner()
     runner.invoke(main, ["--workspace", str(tmp_path), "change", "start", "ch1"])
-    # Truncate events so derive_state() yields {} — state.yaml still names ch1.
-    log(tmp_path, "ch1").write_text("")
+    log(tmp_path, "ch1").unlink()  # its summary still says it exists
     r = runner.invoke(main, ["--workspace", str(tmp_path), "change", "resume"])
     assert r.exit_code == 0
-    assert r.output == ""
+    assert "the active Change is unknown" in r.stdout
+    assert "'ch1'" in r.stdout and "Restore the log" in r.stdout
+    assert "no active Change" not in r.stdout
+    r = runner.invoke(main, ["--workspace", str(tmp_path), "--json", "change", "resume"])
+    assert r.exit_code == 0
+    envelope = json.loads(r.stdout)
+    assert envelope["status"] == "fail"
+    assert envelope["errors"][0]["code"] == "not_established"
 
 
 def test_change_resume_explicit_unknown_slug_still_exits_2(tmp_path: Path):

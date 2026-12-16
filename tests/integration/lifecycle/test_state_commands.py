@@ -1,6 +1,6 @@
 """Integration tests for `state rebuild`, `state verify`, and `event log` CLI.
 
-Task 1.8 — wires the previously-built reducer (1.6) + state.yaml writer (1.7)
+Task 1.8 — wires the previously-built reducer (1.6) + the derived caches (1.7)
 + event parser (1.2) into operator-facing subcommands. These tests exercise
 the full CliRunner path including `--workspace`, `--json`, and exit codes.
 
@@ -24,7 +24,6 @@ the full CliRunner path including `--workspace`, `--json`, and exit codes.
    event injected past the reducer).
 """
 import json
-from dataclasses import replace
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -57,33 +56,17 @@ def test_state_rebuild_dry_run_outputs_yaml(tmp_path: Path) -> None:
     assert "INTENT_DECLARED" in r.output
 
 
-def test_state_rebuild_writes_file(tmp_path: Path) -> None:
+def test_state_rebuild_writes_the_summaries_and_the_finished_list(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir()
-    emit(tmp_path, _make_event("c1"))
+    emit(tmp_path, _make_event("c1"), _make_event("c2"), _make_event("c2", "intent_abandoned"))
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "state", "rebuild"])
     assert r.exit_code == 0
-    assert (tmp_path / ".harness" / "state.yaml").exists()
-
-
-def test_state_rebuild_records_last_event_in_file_not_dict_order(tmp_path: Path) -> None:
-    """last_reduced_event_id must reflect the newest event, not Change-id order.
-
-    With per-Change logs there is no single file tail: the index records the last
-    event of the most recently active Change. Stream: c1, c2, c1 → sorted Change
-    order is {c1, c2}; correct last_reduced_event_id is c1's 2nd event (the newest),
-    NOT c2's only event (the last Change in id order).
-    """
-    import yaml
-    (tmp_path / ".harness").mkdir()
-    e1 = replace(_make_event("c1", "intent_declared"), timestamp="2026-05-27T10:00:00Z")
-    e2 = replace(_make_event("c2", "intent_declared"), timestamp="2026-05-27T10:01:00Z")
-    e3 = replace(_make_event("c1", "plan_ready"), timestamp="2026-05-27T10:02:00Z")
-    emit(tmp_path, e1, e2, e3)
-    r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "state", "rebuild"])
-    assert r.exit_code == 0
-    state_yaml = yaml.safe_load((tmp_path / ".harness" / "state.yaml").read_text())
-    # The newest event across every Change log is e3 (c1.plan_ready)
-    assert state_yaml["last_reduced_event_id"] == e3.event_id
+    folder = tmp_path / ".harness" / "changes"
+    assert (folder / "c1" / "summary.json").is_file()
+    assert (folder / "c2" / "summary.json").is_file()
+    finished = json.loads((folder / ".finished.json").read_text(encoding="utf-8"))
+    assert finished["changes"] == ["c2"]
+    assert not (tmp_path / ".harness" / "state.yaml").exists()
 
 
 def test_event_log_json(tmp_path: Path) -> None:

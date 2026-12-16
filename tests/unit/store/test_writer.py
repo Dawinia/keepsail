@@ -329,3 +329,66 @@ def test_writer_accepts_empty_string_timestamp(tmp_path: Path):
     events_file = w.path
     w.emit(dataclasses.replace(_make_event("c1"), timestamp=""), skip_validation=True)
     assert events_file.read_text().count("\n") == 1
+
+
+@pytest.mark.parametrize("listed, hint", [(["Foo"], "'Foo'"), (["something"], "another id")])
+def test_a_first_event_is_refused_in_a_directory_listed_under_another_name(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listed: list[str], hint: str) -> None:
+    """What a file system that ignores case shows when `foo` is written after `Foo`."""
+    writer = ChangeWriter(tmp_path, "foo")
+    monkeypatch.setattr("keepsail.store._writer.os.listdir", lambda _path: listed)
+    with pytest.raises(EmitPreconditionError, match=hint):
+        writer.emit(_make_event("foo"))
+    assert not writer.path.exists()
+
+
+def test_two_changes_never_share_a_log(tmp_path: Path) -> None:
+    """On this machine's own file system, whichever kind it is."""
+    ChangeWriter(tmp_path, "Foo").emit(_make_event("Foo"))
+    other = ChangeWriter(tmp_path, "foo")
+    if other.path.exists():
+        with pytest.raises(EmitPreconditionError, match="'Foo'"):
+            other.emit(_make_event("foo"))
+    else:
+        other.emit(_make_event("foo"))
+    assert b'"foo"' not in ChangeWriter(tmp_path, "Foo").path.read_bytes()
+
+
+def test_a_failure_before_the_first_byte_is_not_uncertain(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from keepsail.store._writer import AppendUncertain
+
+    writer = ChangeWriter(tmp_path, "c1")
+
+    def denied(*_args: object) -> int:
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr("keepsail.store._writer.os.open", denied)
+    with pytest.raises(PermissionError) as caught:
+        writer.emit(_make_event("c1"))
+    assert not isinstance(caught.value, AppendUncertain)
+
+
+@pytest.mark.parametrize("failing_write, uncertain", [(1, False), (2, True)])
+@pytest.mark.parametrize("raises", [True, False])
+def test_an_append_is_uncertain_from_its_first_written_byte(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raises: bool, failing_write: int,
+        uncertain: bool) -> None:
+    from keepsail.store._writer import AppendUncertain
+
+    real, calls = os.write, []
+
+    def failing(fd: int, data: bytes) -> int:
+        calls.append(fd)
+        if len(calls) < failing_write:
+            return real(fd, bytes(data[:5]))
+        if raises:
+            raise OSError("no space left")
+        return 0
+
+    writer = ChangeWriter(tmp_path, "c1")
+    monkeypatch.setattr("keepsail.store._writer.os.write", failing)
+    with pytest.raises(OSError) as caught:
+        writer.emit(_make_event("c1"))
+    assert isinstance(caught.value, AppendUncertain) is uncertain
+    assert len(writer.path.read_bytes()) == (5 if uncertain else 0)

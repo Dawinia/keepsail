@@ -1,7 +1,7 @@
 """Event dataclasses + JSON serialization for keepsail.
 
 Per lifecycle-event-model §2 (events.jsonl format) + §3 (5 core + 18 extension
-event types). Events are the single source of truth; state.yaml is derived.
+event types). Events are the single source of truth; state is derived.
 
 Public surface:
 - CORE_EVENT_TYPES / EXTENSION_EVENT_TYPES / KNOWN_EVENT_TYPES — frozensets
