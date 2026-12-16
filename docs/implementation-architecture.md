@@ -48,12 +48,12 @@ immutable event. Nothing mutates events; new facts are appended.
 Current state is **derived, never authoritative**: each Change's `summary.json` is a cache
 produced by a **pure fold** over the Change's log (`compute_target_state`), and the list of
 finished Changes (`changes/.finished.json`) records a fact that cannot expire, since no event
-leaves a terminal state. Neither can make a Change look absent: an unusable summary is
-re-folded, and a Change missing from the list is only read once more. Any state can be
-reproduced by replaying the log (`keepsail state rebuild`), which is also how
-correctness is checked (`state verify`). This is the backbone that makes the gates
-trustworthy — there is no hidden mutable state for an agent to corrupt; the trail is
-the truth.
+leaves a terminal state. Neither can make a Change look absent: a summary that is damaged
+anywhere (its checksum tells), stale or of another form is re-folded, and a Change missing
+from the list is only read once more. Any state can be reproduced by replaying the log
+(`keepsail state rebuild`), which is also how correctness is checked (`state verify`).
+This is the backbone that makes the gates trustworthy — there is no hidden mutable state
+for an agent to corrupt; the trail is the truth.
 
 ```
 acts → append → changes/<id>/events.jsonl ──pure fold──▶ summary.json (cache)

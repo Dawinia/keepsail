@@ -11,7 +11,7 @@ from click.testing import CliRunner, Result
 
 from keepsail.cli import main
 from keepsail.store import _layout, changes
-from tests.change_logs import append_raw, seed
+from tests.change_logs import append_raw, event_line, seed
 
 NEW_RECORD = ("knowledge", "new", "some-record", "--text", "text", "--authority", "guidance",
               "--global", "--source", "test")
@@ -56,6 +56,16 @@ def test_status_explains(unreadable: Path) -> None:
     envelope = json.loads(_run(unreadable, "--json", "status").stdout)
     assert envelope["status"] == "fail"
     assert envelope["errors"][0]["code"] == "not_established"
+
+
+def test_a_first_event_cut_off_before_its_line_ended_is_unknown_everywhere(
+        tmp_path: Path) -> None:
+    changes.ensure_switched(tmp_path)
+    append_raw(tmp_path, "c1", event_line("c1", "intent_declared").rstrip("\n"))
+    assert _run(tmp_path, "status").exit_code == 0
+    assert "c1" not in _run(tmp_path, "change", "list").stdout
+    named = _run(tmp_path, "status", "c1")
+    assert named.exit_code == 2 and "unknown change slug" in named.stderr
 
 
 def test_session_start_explains(unreadable: Path) -> None:

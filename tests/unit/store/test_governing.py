@@ -18,6 +18,7 @@ import pytest
 
 from keepsail.core.reducer import derive_state
 from keepsail.store import _layout, changes, governing
+from keepsail.store._summary import sealed
 from keepsail.store.governing import NotEstablished, governing_change
 from tests.change_logs import EVENTS_TO, append_raw, event_line, seed, value
 from tests.unit.store.test_index import _track_opens
@@ -40,6 +41,9 @@ def _summary(root: Path, change_id: str = "c1") -> dict:
 
 
 def _write_summary(root: Path, data: object, change_id: str = "c1") -> None:
+    """DATA as keepsail would store it: only its form can give it away, not its checksum."""
+    if isinstance(data, dict):
+        data = sealed(data)
     _layout.change_summary(root, change_id).write_text(json.dumps(data), encoding="utf-8")
 
 
@@ -77,14 +81,20 @@ def test_only_finished_changes(tmp_path: Path, cached: bool) -> None:
     assert governing_change(tmp_path) is None
 
 
-@pytest.mark.parametrize("content", [None, "", '{"type": "intent_decl'])
+@pytest.mark.parametrize("cached", [True, False])
+@pytest.mark.parametrize("content", [
+    None, "", '{"type": "intent_decl', event_line("c1", "intent_declared").rstrip("\n")],
+    ids=["no log", "empty", "cut off", "cut off before its newline"])
 def test_a_directory_without_a_complete_event_is_not_a_change(
-        tmp_path: Path, content: str | None) -> None:
+        tmp_path: Path, content: str | None, cached: bool) -> None:
     """A refused command, or a first write that was interrupted."""
     _layout.change_dir(tmp_path, "c1").mkdir(parents=True)
     if content is not None:
         append_raw(tmp_path, "c1", content)
+    if cached:
+        changes.refresh(tmp_path)
     assert governing_change(tmp_path) is None
+    assert changes.load_change_index(tmp_path) == {}
     seed(tmp_path, "c2", "PLAN_REJECTED")
     assert _id(tmp_path) == "c2"
 
@@ -212,6 +222,18 @@ def test_an_event_whose_refresh_never_ran(tmp_path: Path) -> None:
     append_raw(tmp_path, "c1", event_line("c1", "implementation_complete"))
     found = governing_change(tmp_path)
     assert found is not None and found.current_state == "AWAITING_CODE_REVIEW"
+
+
+def test_a_first_write_cut_off_after_any_byte(tmp_path: Path) -> None:
+    """It is a Change from the moment its first event is whole, not a byte before."""
+    written = event_line("c1", "intent_declared").encode("utf-8")
+    log = _layout.change_log(tmp_path, "c1")
+    log.parent.mkdir(parents=True)
+    for size in range(len(written)):
+        log.write_bytes(written[:size])
+        assert governing_change(tmp_path) is None, size
+    log.write_bytes(written)
+    assert _id(tmp_path) == "c1"
 
 
 def test_a_last_event_that_stopped_half_way(tmp_path: Path) -> None:
@@ -387,10 +409,10 @@ def test_every_field_of_a_summary_is_decoded(tmp_path: Path) -> None:
                                     "actor": {"type": "human", "identifier": "x"}}
     assert good["report"]["events"], "a reported event is covered too"
     _write_summary(tmp_path, good)
-    assert read_summary(tmp_path, "c1") == good
+    assert read_summary(tmp_path, "c1") == sealed(good)
 
     accepted = []
-    for path in _leaves(good):
+    for path in _leaves({name: part for name, part in good.items() if name != "checksum"}):
         bad = deepcopy(good)
         target = bad
         for step in path[:-1]:

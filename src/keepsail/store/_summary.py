@@ -10,11 +10,15 @@ Two caches exist, both disposable:
 
 Both are decoded strictly and the same way for every reader: anything that is not
 exactly the current structure counts as no cache, and the reader goes to the log.
+Much of a summary is what the log's payloads held, to any depth, so a summary also
+carries a checksum of its whole content: damage anywhere in it shows, whether or not
+the damaged part has a form of its own to check. It finds damage, not forgery.
 This module only reads, and stays light because the PreToolUse hook loads it.
 """
 from __future__ import annotations
 
 import json
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, get_args
@@ -25,7 +29,10 @@ from keepsail.core.report_facts import REPORT_SUMMARY_VERSION
 from keepsail.core.state import STATES, TERMINAL_STATES, ChangeState
 from keepsail.store import _layout
 
-SUMMARY_VERSION = "change-summary/v1"
+# Raise it whenever what a summary holds changes, at any depth: an older one is then
+# folded again instead of being read as the current form.
+SUMMARY_VERSION = "change-summary/v2"
+_UNSEALED_VERSION = "change-summary/v1"  # before summaries had a checksum
 FINISHED_VERSION = "finished-changes/v1"
 
 # The fields a terminal Change keeps in its summary (and `status --all` shows for it).
@@ -160,6 +167,31 @@ def _names_another_change(report: dict[str, Any]) -> bool:
             or any(isinstance(item, list) for item in report["other_ts"]))
 
 
+def _checksum(summary: dict[str, Any]) -> int | None:
+    """None for content nested too deeply to be written by anything here."""
+    content = {name: value for name, value in summary.items() if name != "checksum"}
+    try:
+        return zlib.crc32(json.dumps(content, sort_keys=True).encode("utf-8"))
+    except RecursionError:
+        return None
+
+
+def sealed(summary: dict[str, Any]) -> dict[str, Any]:
+    """SUMMARY with the checksum of its content, as it is stored."""
+    return {**summary, "checksum": _checksum(summary)}
+
+
+def _whole(data: dict[str, Any]) -> bool:
+    """Whether DATA is undamaged. Without a checksum only a finished Change's summary
+    can tell: each field of its state has a form, which is checked. Refusing those too
+    would have the hook fold every past Change's log after an upgrade."""
+    if data["version"] == _UNSEALED_VERSION and "checksum" not in data:
+        return isinstance(data["state"], dict) and data["state"].get("current_state") in [
+            *TERMINAL_STATES]
+    return (data["version"] == SUMMARY_VERSION and type(data.get("checksum")) is int
+            and data["checksum"] == _checksum(data))
+
+
 def _load(path: Path) -> object:
     """The JSON value of a cache file, or None when it cannot be read or parsed."""
     try:
@@ -169,14 +201,15 @@ def _load(path: Path) -> object:
 
 
 def read_summary(root: Path, change_id: str) -> dict[str, Any] | None:
-    """The Change's stored summary, or None unless every field is as written now.
+    """The Change's stored summary, or None unless it is whole and every field is as
+    written now.
 
     Whether it is current is the caller's question: `log_size` must equal the size
     of the log it stands for."""
     data = _load(_layout.change_summary(root, change_id))
     if (not isinstance(data, dict)
-            or set(data) != {"version", "log_size", "state", "report", "checks"}
-            or data["version"] != SUMMARY_VERSION
+            or set(data) - {"checksum"} != {"version", "log_size", "state", "report", "checks"}
+            or not _whole(data)
             or type(data["log_size"]) is not int
             or not (data["state"] is None or decode_state(change_id, data["state"]))
             or not _report(data["report"]) or not _checks(data["checks"])

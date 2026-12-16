@@ -39,6 +39,12 @@ class ChangeLog:
         """Whether the Change's log existed when this value was read."""
         return self.present if self.present is not None else bool(self.content)
 
+    @property
+    def begun(self) -> bool:
+        """Whether an event was ever completely written: a line is whole only once its
+        newline is, also when a write stopped right before it."""
+        return b"\n" in self.content
+
     @cached_property
     def lines(self) -> tuple[str, ...]:
         """The raw lines (newline kept), as stored."""

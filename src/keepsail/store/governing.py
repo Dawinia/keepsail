@@ -194,6 +194,8 @@ def _read(root: Path, change_id: str) -> _Reading:
         return _Reading(None, problem=NotEstablished(
             f"the log of Change {change_id!r}, {shown}, cannot be read "
             f"({type(exc).__name__}: {exc})", _way_out(root, change_id), change_id))
+    if not log.begun:
+        return _Reading(log.size)  # the first write stopped before its line was whole
     state = states.get(change_id)
     if state is None and any(line.strip() for line in log.content.split(b"\n")[:-1]):
         return _Reading(log.size, problem=NotEstablished(

@@ -45,6 +45,7 @@ from keepsail.store._summary import (
     SUMMARY_VERSION,
     read_finished,
     read_summary,
+    sealed,
     usable_conclusions,
 )
 from keepsail.store._switch import ensure_switched
@@ -114,14 +115,16 @@ def fold(log: ChangeLog) -> dict[str, Any]:
 
     states = derive_state(log)
     # A log that also holds another Change's events stands for neither: no state, so
-    # the Change is neither listed nor recorded as finished.
-    derived = states.get(log.change_id) if len(states) == 1 else None
+    # the Change is neither listed nor recorded as finished. Before its first event is
+    # completely written there is no Change.
+    derived = states.get(log.change_id) if len(states) == 1 and log.begun else None
     events = read_change_events(log, log.change_id)
-    return {"version": SUMMARY_VERSION, "log_size": log.size,
-            "state": None if derived is None else state_record(derived),
-            "report": report_summary(list(log.lines), log.change_id),
-            "checks": {tree: found for tree, found in conclusions_by_tree(events).items()
-                       if usable_conclusions(found["check_conclusions"])}}
+    return sealed({
+        "version": SUMMARY_VERSION, "log_size": log.size,
+        "state": None if derived is None else state_record(derived),
+        "report": report_summary(list(log.lines), log.change_id),
+        "checks": {tree: found for tree, found in conclusions_by_tree(events).items()
+                   if usable_conclusions(found["check_conclusions"])}})
 
 
 def _log_size(root: Path, change_id: str) -> int | None:

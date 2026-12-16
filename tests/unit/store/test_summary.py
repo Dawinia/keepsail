@@ -2,15 +2,95 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from dataclasses import fields
 from pathlib import Path
-from typing import Literal, get_args, get_origin, get_type_hints
+from typing import Any, Literal, get_args, get_origin, get_type_hints
 
 import pytest
 
 from keepsail.core.state import TERMINAL_STATES, ChangeState
 from keepsail.store import _layout, _summary, changes
 from tests.change_logs import EVENTS_TO, seed, value
+
+
+def _store(path: Path, data: dict) -> None:
+    """DATA as keepsail would store it: only its form can give it away."""
+    path.write_text(json.dumps(_summary.sealed(data)))
+
+
+def _positions(value: object, path: tuple = ()) -> list[tuple]:
+    """The path of every value inside VALUE, containers included."""
+    items = (value.items() if isinstance(value, dict)
+             else enumerate(value) if isinstance(value, list) else ())
+    return [found for key, item in items
+            for found in [(*path, key), *_positions(item, (*path, key))]]
+
+
+def test_damage_at_any_depth_makes_a_summary_unusable(tmp_path: Path) -> None:
+    """Most of an unfinished Change's state is payload content with no form checked here."""
+    seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.refresh(tmp_path)
+    path = _layout.change_summary(tmp_path, "c1")
+    good = json.loads(path.read_text())
+    row = {"status": "M", "path": "src/a.py", "old": {"mode": "100644", "blob": "b"}, "new": {}}
+    good["state"].update(
+        scope={"files": ["src"], "components": {"a": [1]}},
+        effective_approval={"approval_id": "a", "commitments": [{"id": "C1", "text": "t"}]},
+        pending_revision={"plan": {"path": "p"}},
+        legacy_plan_approval={"by": "x"},
+        no_review_decision={"policy": {"mode": "off"}},
+        current_code_subject={"subject_id": "s", "manifest": [row]},
+        implementation_assessments=[{"reasons": [{"path": "p", "links": ["C1"]}]}],
+        coverage_manifest=[row],
+        evidence_references=[{"evidence_id": "e", "process": {"id": "i"}}],
+        redeclaration_history=[{"payload": {"reason": "r"}}])
+    _store(path, good)
+    usable = _summary.read_summary(tmp_path, "c1")
+    assert usable is not None and usable["state"] == good["state"]
+
+    accepted = []
+    for position in _positions(usable):
+        for wrong in (None, {"not": "this"}):
+            bad = deepcopy(usable)
+            target: Any = bad
+            for step in position[:-1]:
+                target = target[step]
+            if target[position[-1]] == wrong:
+                continue
+            target[position[-1]] = wrong
+            path.write_text(json.dumps(bad))
+            if _summary.read_summary(tmp_path, "c1") is not None:
+                accepted.append(position)
+    assert accepted == []
+
+
+@pytest.mark.parametrize("state, used", [("IMPLEMENTATION_IN_PROGRESS", False),
+                                         ("ARCHIVED", True), ("ABANDONED", True)])
+def test_a_summary_from_before_checksums(tmp_path: Path, state: str, used: bool) -> None:
+    """Every field a finished Change's state has is checked on its own."""
+    seed(tmp_path, "c1", state)
+    changes.refresh(tmp_path)
+    path = _layout.change_summary(tmp_path, "c1")
+    data = json.loads(path.read_text())
+    older = {k: v for k, v in data.items() if k != "checksum"} | {"version": "change-summary/v1"}
+    path.write_text(json.dumps(older))
+    assert (_summary.read_summary(tmp_path, "c1") is not None) == used
+    for change in ({"checksum": data["checksum"]}, {"version": data["version"]},
+                   {"state": {**data["state"], "current_state": ["ARCHIVED"]}}):
+        path.write_text(json.dumps(older | change))
+        assert _summary.read_summary(tmp_path, "c1") is None
+
+
+@pytest.mark.parametrize("depth", [100, 300, 500, 900, 5000, 100_000])
+def test_a_deeply_nested_summary_is_only_unusable(tmp_path: Path, depth: int) -> None:
+    seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
+    changes.refresh(tmp_path)
+    path = _layout.change_summary(tmp_path, "c1")
+    data = json.loads(path.read_text())
+    data["state"]["scope"] = {"files": "here"}
+    path.write_text(json.dumps(data).replace('"here"', "[" * depth + "]" * depth))
+    assert _summary.read_summary(tmp_path, "c1") is None
 
 
 def test_every_field_of_a_state_has_a_check() -> None:
@@ -65,7 +145,7 @@ def test_a_summary_with_another_malformed_part_is_refused(
     changes.refresh(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
     data = json.loads(path.read_text())
-    path.write_text(json.dumps({**data, field: bad}))
+    _store(path, {**data, field: bad})
     assert _summary.read_summary(tmp_path, "c1") is None
     changes.refresh(tmp_path, "c1")  # and replaced by the next refresh
     assert json.loads(path.read_text()) == data
@@ -85,9 +165,9 @@ def test_malformed_report_facts_are_refused(tmp_path: Path, part: str, bad: obje
     changes.refresh(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
     data = json.loads(path.read_text())
-    path.write_text(json.dumps({**data, "report": {**data["report"], "events": [_EVENT]}}))
+    _store(path, {**data, "report": {**data["report"], "events": [_EVENT]}})
     assert _summary.read_summary(tmp_path, "c1") is not None
-    path.write_text(json.dumps({**data, "report": {**data["report"], part: bad}}))
+    _store(path, {**data, "report": {**data["report"], part: bad}})
     assert _summary.read_summary(tmp_path, "c1") is None
 
 
@@ -98,7 +178,7 @@ def test_conclusions_status_could_not_show_are_folded_again(
     changes.refresh(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
     data = json.loads(path.read_text())
-    path.write_text(json.dumps({**data, "checks": {
-        "tree": {"event_id": "e", "check_conclusions": conclusions}}}))
+    _store(path, {**data, "checks": {
+        "tree": {"event_id": "e", "check_conclusions": conclusions}}})
     assert changes.load_summaries(tmp_path)["c1"] == data
     assert json.loads(path.read_text()) == data
