@@ -189,6 +189,9 @@ def test_codex_agents_md_mentions_source_profiles():
     assert ".harness/review-profiles.local.yaml" in sub
     assert "explicit model" in sub
     assert "supporting context" in sub
+    assert "original evidence" not in sub
+    assert "copy review transcripts" in sub
+    assert "repo-relative path" in sub
 
 
 def test_codex_agents_md_teaches_compiled_review_contract():

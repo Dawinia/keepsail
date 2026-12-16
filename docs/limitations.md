@@ -77,8 +77,9 @@ deleted or stale derived summary is rebuilt from its log once.
 
 **Process / orchestration:**
 - Reviewer execution and supervision. The owner-recognized external process runs
-  reviews and retains original conclusions. keepsail validates subject,
-  explicit decision and recognition/provenance; it does not invoke reviewers,
+  reviews; the imported evidence need not carry its original output. keepsail
+  validates subject, explicit decision and recognition/provenance; it does not
+  invoke reviewers,
   select models, organize rounds or authorize retries. This boundary is intentional.
 - Host-native subagents are an external workflow choice, not a universal core
   primitive. The CLI consumes recognized evidence regardless of how that process

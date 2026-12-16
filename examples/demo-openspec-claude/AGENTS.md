@@ -78,9 +78,10 @@ For each review epoch:
 
 1. Commit the exact in-scope change and preserve the complete plan/code subject.
 2. Obtain a conclusion from the owner-recognized external process. The conclusion
-   must identify the current subject, explicit decision, provenance, and retained
-   original evidence; the core does not infer approval from a model, failed call,
-   empty result, or skip.
+   must identify the current subject, explicit decision, and provenance; the core
+   does not infer approval from a model, failed call, empty result, or skip. Do not
+   copy review transcripts, session logs, working directories or other local
+   locations into the evidence; refer to files by repo-relative path or identifier.
 3. Import that exact record with `keepsail review import <change>
    --evidence <path>`. Review execution, retries, and substantive judgment stay
    outside keepsail.

@@ -16,6 +16,10 @@
 # knowledge constraints bound to the exact subject (`keepsail knowledge export`), which
 # the reviewer checks in addition to its own judgment (codex-exec-review/v2). The owner
 # made this decision in the delivery task for change 2026-12-03-knowledge-use.
+#
+# 2026-12-16: the owner removed the requirement to retain original evidence; a review
+# record carries the subject, decision, process, issuer and provenance. Nothing else in
+# this process changes. Decided in change 2026-11-29-reject-local-paths (#144).
 version: review-recognition/v1
 enabled: true
 process:
@@ -45,7 +49,6 @@ process:
       inapplicable_or_outdated_constraint: state-explicitly
     retention:
       object_identifier: required
-      original_evidence: required
       provenance: required
       explicit_decision:
         - approve
@@ -67,4 +70,4 @@ process:
         - code-review
       historical_effect: no-retroactive-change-to-prior-skips
       scope_boundary: no-expansion-beyond-this-process
-  policy_digest: d1bd7a0c00ff157b9a03224e17e55209ed57541e3a408368d728c52ce23bdc81
+  policy_digest: 610b3531ebf8caecb1ac8daa3eb86b4b51660c5d0beff1414fb2059eef1c3f99
