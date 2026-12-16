@@ -16,14 +16,20 @@ stage: plan
   （`.harness/review-recognition.yaml`、`docs/implementation-architecture.md`）先取 main 的版本；其余文件自动合并，已含旧实现。
   代码评审覆盖相对 main 的全部差异，不沿用旧结论。
 
+## 修订说明（修订 1，2026-12-16）
+
+代码评审 `codex-code-4600e35d192d-56a3f58-20261216` 拒绝：验收写着提交中没有邮箱，而每个 Git 提交都带作者邮箱，署名行也带地址，
+这条标准按字面无法满足。它本意是约束写进公开内容的文字。owner 同意改为不含 Git 作者信息和署名行。同时处理两条非阻塞意见：
+DOC 增加 `docs/limitations.md`；"问题"一节更准确地说明原件的作用。核心行为、策略、风险边界与不做的事都不变。
+
 ## 问题
 
 `core/approval.py` 的 `validate_evidence` 要求评审证据的 `original_evidence` 非空，认可策略也写着
 `retention.original_evidence: required`。导入者为满足它，把评审原文、会话日志位置、工作目录整段抄进证据，这些内容随
 attestation 进入公开仓库，其中有本机路径和用户名。
 
-原件不参与任何判断：门禁和合并判定用的是 subject、决定、process、issuer 和 provenance；`original_evidence` 在评审证据中只被检查
-是否非空，`engineering/value_report.py` 明确不解析它。证据由 agent 组装，按 `p-owner-env-not-adversary` 不做防伪，
+原件的内容不参与实质判断：门禁和合并判定用的是 subject、决定、process、issuer 和 provenance；`original_evidence` 在评审证据中只被检查
+是否非空，`engineering/value_report.py` 明确不解析它。它随整条证据计入证据摘要，所以已绑定证据里的原件不能改写，本 Change 也不改写。证据由 agent 组装，按 `p-owner-env-not-adversary` 不做防伪，
 原件也就不增加保证。owner 因此决定去掉这个要求，而不是检测或脱敏路径（2026-11-29 决定，2026-12-16 确认目标不变）。
 
 ## 承诺
@@ -55,7 +61,8 @@ Claude Code 与 Codex 的评审协议模板第 2 步改为：结论标明当前 
 ### DOC 文档
 
 `docs/concepts.md`、`docs/getting-started.md`、`docs/implementation-architecture.md`、`docs/adapters/claude-code.md`、
-`docs/adapters/codex.md` 中关于评审证据"保留原件"的说法改为与 EVIDENCE、GUIDE 一致，并说明不抄本机位置是指引，keepsail 不检查。
+`docs/adapters/codex.md`、`docs/limitations.md` 中关于评审证据"保留原件"的说法改为与 EVIDENCE、GUIDE 一致；前五份说明不抄本机位置是
+指引，keepsail 不检查。
 `docs/implementation-architecture.md` 保留 main 对 attestation/v4 的全部说明。
 
 ### LIMITS 不做
@@ -81,11 +88,12 @@ Claude Code 与 Codex 的评审协议模板第 2 步改为：结论标明当前 
 - `tests/unit/adapters/test_claude_code.py`、`tests/unit/adapters/test_codex.py`：协议含新指引，不再含 "original evidence"。
 - 相对基线的策略差异只有 POLICY 所列内容；必需检查无差异。
 - `keepsail knowledge check`、`keepsail doc check`、`keepsail verify` 通过；必需检查的结论从候选提交的 CI 导入。
-- 提交、PR 描述和新 attestation 中没有本机路径、用户名或邮箱。
+- 相对基线的文件改动、提交消息正文、PR 描述和新 attestation 中没有本机路径、本机用户名或邮箱。Git 的作者与提交者信息，以及
+  `Co-Authored-By` 署名行，不在此列。
 
 ## 范围（估计）
 
-`.harness/review-recognition.yaml`、`AGENTS.md`、`examples/demo-openspec-claude/AGENTS.md`、本计划、上述五份文档、
+`.harness/review-recognition.yaml`、`AGENTS.md`、`examples/demo-openspec-claude/AGENTS.md`、本计划、上述六份文档、
 `src/keepsail/core/approval.py`、`src/keepsail/adapters/agent/claude_code.py`、`src/keepsail/adapters/agent/codex.py`、
 上述五个测试文件和 `tests/integration/lifecycle/policy_repo.py`。
 
