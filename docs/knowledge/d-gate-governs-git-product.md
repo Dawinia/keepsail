@@ -2,8 +2,8 @@
 id: d-gate-governs-git-product
 status: ratified
 ratified_by: keepsail-product-owner
-ratified_at: '2026-12-03T13:26:17.580753Z'
-ratified_text_hash: sha256:2788bc7a5ab8e875b13fe4175566319285cbfd1e5f843354c76880738ce7d418
+ratified_at: '2026-12-17T09:43:42.101271Z'
+ratified_text_hash: sha256:082c87be4d58bf4603f35daae89617020dadc2ce74434ecbf187df4774ad0e28
 authority: constraint
 applies_to:
   global: true
@@ -14,17 +14,14 @@ recognition:
   decision: ratify
   by: keepsail-product-owner
   process: keepsail-owner-knowledge
-  at: '2026-12-03T13:26:17.580753Z'
-  change_id: 2026-12-03-knowledge-use
-  fields_digest: sha256:37b0be918170ef9b875a307d6434b855316e4593c1575524601a62103085a7f4
+  at: '2026-12-17T09:43:42.101271Z'
+  change_id: 2026-12-17-gate-outside-repo
+  fields_digest: sha256:e0f8a4d16c513deac900e8ab201296450910657ae3eaa115ff4ccbeab28cf0db
   human_authorization:
     by: keepsail-product-owner
-    at: '2026-12-03T13:26:17.580753Z'
-    statement: interactive confirmation 'recognize 9' of ratify for d-dangling-check
-      (text_hash), d-events-append-only (text_hash), d-fixed-transition-matrix (text_hash),
-      d-gate-governs-git-product (text_hash), d-keepsail-identity-resolution-order
-      (text_hash), d-keepsail-pitfall-is-proposed-decision (text_hash), d-keepsail-single-gate-policy
-      (text_hash), d-knowledge-records (text_hash), d-state-pure-fold (text_hash)
+    at: '2026-12-17T09:43:42.101271Z'
+    statement: interactive confirmation 'recognize 1' of ratify for d-gate-governs-git-product
+      (text_hash)
 ---
 The pre-tool-use gate governs files that will enter git as product; its allowances inside the repository are hard-coded path whitelists, never derived from gitignore status.
 
