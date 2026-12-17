@@ -62,16 +62,27 @@ def _locate_beyond(target: Path, own_tree: Path | None) -> Location:
             trees.append(level)
     if own_tree is None or not trees:
         return "outside"
-    own = named_common_dir(own_tree)
-    commons = [named_common_dir(tree) for tree in trees]
+    own = _common_dir(own_tree)
+    commons = [_common_dir(tree) for tree in trees]
     if own is None or None in commons:
         return "unresolvable"
-    # The records of a linked work tree are gone once Git has pruned it; its `.git`
-    # file then still names its place below the common directory.
-    if any(common is not None and (_same(common, own) or _same(common.parent, own / "worktrees"))
-           for common in commons):
+    if any(common is not None and _same(common, own) for common in commons):
         return "governed_elsewhere"
     return "outside"
+
+
+def _common_dir(tree: Path) -> Path | None:
+    """The common Git directory of TREE's repository, or None when it cannot be told.
+
+    The records of a linked work tree are gone once Git has pruned it, or may be
+    incomplete; its `.git` file then still names their place, `worktrees/<name>` below
+    the common directory. A `.git` file that names a place where nothing is, as after
+    the repository was moved, does not tell which repository it is."""
+    common = named_common_dir(tree)
+    if (common is not None and common.parent.name == "worktrees"
+            and not directory_at(common / "objects")):
+        common = common.parent.parent
+    return common if common is not None and directory_at(common) else None
 
 
 def _has_git(level: Path) -> bool:

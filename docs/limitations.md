@@ -65,8 +65,9 @@ number, but it opens no file of a Change already listed as finished.
 - Links are judged by what they resolve to. A protected file such as
   `.harness/gate-disabled`, or a directory holding one, that was made a link beforehand is
   allowed when it leads outside, or into an area that is writable anyway.
-- With a bare repository, the Git directory its work trees share is in no work tree; it is
-  allowed unless a `.harness/` is found above it.
+- A Git directory that lies in none of its repository's work trees (a bare repository, a
+  submodule, `--separate-git-dir`) is judged by where it lies, like any other file: it is
+  allowed unless a governed work tree is found around it.
 - When the workspace is a subdirectory of its Git work tree, files of that work tree
   outside the workspace are always blocked with a session context (`--context`), and
   follow the state table without one.

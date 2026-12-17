@@ -90,11 +90,33 @@ def test_another_work_tree_of_the_repository(tmp_path: Path, repo: Path, harness
 
 
 def test_a_pruned_work_tree_is_still_the_repositorys(tmp_path: Path, repo: Path) -> None:
+    sibling, other = tmp_path / "sibling", tmp_path / "other"
+    for tree in (sibling, other):
+        git(repo, "worktree", "add", "-q", str(tree))
+    plain = repository(tmp_path / "plain", harness=False)
+    for tree in (repo, sibling, other):  # the edited file's side tells nothing by itself
+        shutil.rmtree(tree / ".harness")
+    (repo / ".git/worktrees/sibling/commondir").unlink()  # incomplete, then gone
+    for _ in range(2):
+        for workspace, tree in ((repo, sibling), (sibling, repo), (sibling, other),
+                                (other, sibling)):
+            assert locate(workspace, str(tree / "src/a.py")) == "governed_elsewhere", (
+                workspace, tree)
+        assert locate(sibling, str(repo / ".git/config")) == "governed_elsewhere"
+        assert locate(sibling, str(plain / "src/a.py")) == "outside"
+        shutil.rmtree(repo / ".git/worktrees", ignore_errors=True)
+
+
+def test_a_work_tree_whose_repository_was_moved(tmp_path: Path, repo: Path) -> None:
     sibling = tmp_path / "sibling"
     git(repo, "worktree", "add", "-q", str(sibling))
     shutil.rmtree(sibling / ".harness")
-    shutil.rmtree(repo / ".git/worktrees/sibling")
-    assert locate(repo, str(sibling / "src/a.py")) == "governed_elsewhere"
+    shutil.rmtree(repo / ".harness")
+    moved = repo.rename(tmp_path / "moved")
+    assert locate(sibling, str(moved / "src/a.py")) == "unresolvable"
+    assert locate(moved, str(sibling / "src/a.py")) == "unresolvable"
+    assert locate(sibling, "src/a.py") == "in_repository"
+    assert locate(sibling, str(tmp_path / "note.md")) == "outside"
 
 
 def test_another_repository(tmp_path: Path, repo: Path) -> None:
