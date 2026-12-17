@@ -173,6 +173,31 @@ _GIT_DIR_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
 _INTERPRETATION_ENV = ("GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE")
 
 
+def named_common_dir(tree: Path) -> Path | None:
+    """The common Git directory that ``tree/.git`` names, or None when it names none.
+
+    Only what the files say: whether that directory is there is not looked at, no
+    environment variable is considered and Git is not run. Raises when a file that is
+    there cannot be read.
+    """
+    dot = tree / ".git"
+    if dot.is_dir():
+        git_dir = dot
+    elif dot.is_file():
+        text = dot.read_text(encoding="utf-8").strip()
+        if not text.startswith("gitdir:"):
+            return None
+        target = Path(text[len("gitdir:"):].strip())
+        git_dir = target if target.is_absolute() else (tree / target)
+    else:
+        return None
+    common_file = git_dir / "commondir"
+    if common_file.is_file():
+        target = Path(common_file.read_text(encoding="utf-8").strip())
+        return (target if target.is_absolute() else (git_dir / target)).resolve()
+    return git_dir.resolve()
+
+
 def git_common_dir(root: Path) -> Path | None:
     """The common Git directory of a standard layout at ``root``, or None if unsure.
 
@@ -183,26 +208,9 @@ def git_common_dir(root: Path) -> Path | None:
     """
     if any(os.environ.get(name) for name in _GIT_DIR_ENV):
         return None
-    dot = root / ".git"
     try:
-        if dot.is_dir():
-            git_dir = dot
-        elif dot.is_file():
-            text = dot.read_text(encoding="utf-8").strip()
-            if not text.startswith("gitdir:"):
-                return None
-            target = Path(text[len("gitdir:"):].strip())
-            git_dir = target if target.is_absolute() else (root / target)
-        else:
-            return None
-        common_file = git_dir / "commondir"
-        if common_file.is_file():
-            target = Path(common_file.read_text(encoding="utf-8").strip())
-            common = target if target.is_absolute() else (git_dir / target)
-        else:
-            common = git_dir
-        common = common.resolve()
-        if not (common / "objects").is_dir() or not (common / "refs").is_dir():
+        common = named_common_dir(root)
+        if common is None or not (common / "objects").is_dir() or not (common / "refs").is_dir():
             return None
         return common
     except (OSError, UnicodeDecodeError):

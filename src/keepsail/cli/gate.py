@@ -203,7 +203,7 @@ def gate_check(
         click.echo(f"{result.decision.value}: {result.reason}")
         if not allow and result.suggested_action:
             click.echo(f"  next: {result.suggested_action}")
-        if result.notice:
+        if result.notice and result.reason not in result.notice:
             click.echo(result.notice, err=True)
 
     sys.exit(EXIT_OK if allow else EXIT_VALIDATION)

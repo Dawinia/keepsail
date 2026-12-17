@@ -56,6 +56,23 @@ format (a summary carries a checksum of its content). Outside that guarantee:
 The gate lists the directory names of all Changes, so its cost grows with their
 number, but it opens no file of a Change already listed as finished.
 
+**Where the edit gate draws its boundary** (see
+[What the gate governs](concepts.md#what-the-gate-governs)):
+- Another repository counts as governed only when a `.harness/` is found walking up from
+  the edited file. One whose `.harness/` lies in a directory beside it, or whose
+  checked-out commit has none, is treated as outside and its files are allowed. Other
+  work trees of the current repository are recognized without it.
+- Links are judged by what they resolve to. A protected file such as
+  `.harness/gate-disabled`, or a directory holding one, that was made a link beforehand is
+  allowed when it leads outside, or into an area that is writable anyway.
+- With a bare repository, the Git directory its work trees share is in no work tree; it is
+  allowed unless a `.harness/` is found above it.
+- When the workspace is a subdirectory of its Git work tree, files of that work tree
+  outside the workspace are always blocked with a session context (`--context`), and
+  follow the state table without one.
+- User-level agent configuration usually lies outside, so the gate does not judge it.
+- Hard links are not recognized.
+
 **Derived Change summaries:** Listing commands (`change list`, `status`,
 `report`) read each Change's derived `.harness/changes/<id>/summary.json`; a
 deleted or stale derived summary is rebuilt from its log once.

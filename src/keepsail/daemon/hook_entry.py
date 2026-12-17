@@ -44,6 +44,8 @@ daemon on the decision path.
 - No unfinished Change: ALLOW. One: the decision table. An answer that cannot be
   established, or any error on the way to it: BLOCK, in every mode, saying why and
   the way out (a missing answer is not "no constraint").
+- A file that is not in this repository: by where it really is, in every state
+  (`gates.decisions.LOCATION_DECISIONS`).
 - A call shape we don't understand still ALLOWs (Axiom 1: prevent, don't punish):
   empty argv, no .harness/, stdin that is not a JSON object and an unknown --agent.
   Input that could not be read is not one: it is an error on the way and BLOCKs.
@@ -58,6 +60,7 @@ process's control and require separate activation/latency evidence.
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -270,7 +273,7 @@ def decide_codex_edit(root: Path, session: str, turn: str, tool: str,
     from keepsail.core.plan_paths import patterns_for_state
     from keepsail.gates import GateDecision, GateResult, ProposedAction
     from keepsail.gates.decisions import PLAN_PATH_ALLOW_STATES
-    from keepsail.gates.pre_tool_use import PreToolUseGate
+    from keepsail.gates.pre_tool_use import PreToolUseGate, decide_location
     from keepsail.store.context import (
         codex_patch_paths,
         codex_root_turn,
@@ -292,16 +295,33 @@ def decide_codex_edit(root: Path, session: str, turn: str, tool: str,
             raise ValueError("selected Codex Change/session mismatch")
         codex_root_turn(root, entry["entry_id"], {"session_id": session, "turn_id": turn})
         if tool == "apply_patch":
-            paths = codex_patch_paths(root, tool_input.get("command"))
+            files = codex_patch_paths(tool_input.get("command"))
         else:
             file = tool_input.get("file_path")
             if not isinstance(file, str) or not file:
                 raise ValueError("selected edit file path unavailable")
-            path = canonical_relpath(root, file)
-            if path is None or path == ".":
-                raise ValueError("selected edit path outside workspace or unresolved")
-            paths = [path]
+            files = [file]
+        # The files that are not in this repository are judged by where they are, and
+        # take no part in the context prerequisites of those that are.
+        paths: list[str] = []
+        blocked = outside = None
+        for file in files:
+            located = decide_location(root, file)
+            if located is None:
+                path = canonical_relpath(root, file)
+                if path is None or path == ".":
+                    raise ValueError("selected edit path outside workspace or unresolved")
+                if path not in paths:
+                    paths.append(path)
+            elif located.decision is GateDecision.BLOCK:
+                blocked = blocked or located
+            else:
+                outside = located
+        if outside is not None and blocked is None and not paths:
+            return outside, None  # no state and no context is asked for
         state, readiness = context_gate_inputs(root, entry["change_id"], session, paths)
+        if blocked is not None:
+            return blocked, state
         patterns = patterns_for_state(root, state, PLAN_PATH_ALLOW_STATES)
         gate = PreToolUseGate(plan_path_patterns=patterns, entry_context=readiness,
                               bound_change=entry["change_id"])
@@ -310,7 +330,7 @@ def decide_codex_edit(root: Path, session: str, turn: str, tool: str,
                                  state, [])
             if result.decision is GateDecision.BLOCK:
                 return result, state
-        return result, state
+        return (replace(result, notice=outside.notice) if outside else result), state
     except Exception as exc:  # no failure on the way to a decision may allow the edit
         return GateResult(
             decision=GateDecision.BLOCK, reason="Codex context unavailable: " + str(exc),
@@ -363,26 +383,36 @@ def decide_edit(
     command line). With one, the Change that session is bound to is used, and naming
     another (CONTEXT_CHANGE) blocks; a session that is bound to none is decided on
     CONTEXT_CHANGE, as not ready. Whatever goes wrong on the way to the answer blocks.
+
+    A file that is not in this repository is decided by where it is, whatever the state
+    is and also when it cannot be established; only when no unfinished Change governs
+    is everything allowed as before.
     """
     # Function-local: keeps the `keepsail-hook` cold start light when no decision is
     # reached (empty argv / unknown --agent return before this point).
     from keepsail.core.plan_paths import patterns_for_state
     from keepsail.gates import GateDecision, GateResult, ProposedAction
     from keepsail.gates.decisions import PLAN_PATH_ALLOW_STATES
-    from keepsail.gates.pre_tool_use import PreToolUseGate
+    from keepsail.gates.pre_tool_use import PreToolUseGate, decide_location
     from keepsail.store.governing import NotEstablished, governing_change
 
     change_id, state, entry_context = context_change, None, None
+    located: GateResult | None = None
     try:
+        located = decide_location(root, file)
         resolved = canonical_relpath(root, file)
         action = ProposedAction(kind="edit", file=file, resolved_path=resolved)
         if context_session is None:
             try:
                 state = governing_change(root, designated=designated)
             except NotEstablished as exc:
+                if located is not None:
+                    return located, exc.change_id, None
                 return PreToolUseGate(bound_change=exc.change_id).decide_unestablished(
                     action, exc.message, f"{exc.hint} {_OVERRIDE_HINT}"), exc.change_id, None
             change_id = state.change_id if state is not None else None
+            if located is not None and state is not None:
+                return located, change_id, state
         else:
             from keepsail.store.context import bound_change, context_gate_inputs
 
@@ -390,12 +420,18 @@ def decide_edit(
             if bound is not None:
                 change_id = bound
                 if context_change and context_change != bound:
+                    if located is not None:
+                        return located, bound, None
                     return PreToolUseGate(bound_change=bound).decide_unestablished(
                         action, f"this session is bound to Change {bound!r}, but "
                         f"KEEPSAIL_CHANGE_ID names {context_change!r}",
                         "Start a session for the Change you mean."), bound, None
+            if located is not None and located.decision is GateDecision.ALLOW:
+                return located, change_id, None  # no state and no context is asked for
             state, entry_context = context_gate_inputs(
                 root, change_id or "", context_session, resolved)
+            if located is not None:
+                return located, change_id, state
         # Deferral (design 2026-07-29) lives inside `patterns_for_state` — see its
         # docstring in `core/plan_paths.py`.
         patterns = patterns_for_state(root, state, PLAN_PATH_ALLOW_STATES)
@@ -403,8 +439,10 @@ def decide_edit(
                                 bound_change=change_id).decide(action, state, [])
         return result, change_id, state
     except Exception as exc:
-        return GateResult(decision=GateDecision.BLOCK, reason=_failure_reason(exc),
-                          suggested_action=_OVERRIDE_HINT), change_id, state
+        # The state is not known then; where the file is may be.
+        return located or GateResult(
+            decision=GateDecision.BLOCK, reason=_failure_reason(exc),
+            suggested_action=_OVERRIDE_HINT), change_id, state
 
 
 def _failure_reason(exc: Exception) -> str:
@@ -451,7 +489,7 @@ def _decide(
                 reason=result.reason,
             )
             return Verdict("block", result.reason, result.suggested_action)
-        return Verdict("allow", result.reason, result.suggested_action)
+        return Verdict("allow", result.reason, result.suggested_action, result.notice)
     except Exception as exc:
         return Verdict("block", _failure_reason(exc), _OVERRIDE_HINT)
 

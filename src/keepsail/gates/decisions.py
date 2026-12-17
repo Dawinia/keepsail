@@ -5,7 +5,8 @@ This module is the **canonical** home of lifecycle-event-model §3.7's "Gate
 per-state default `(decision, reason)` matrix) and its narrowings
 `PLAN_ARTIFACT_ALLOW_STATES` (the PLAN_REJECTED plan-artifact narrowing —
 HG-PLAN-AUTHORING), `PLAN_PATH_ALLOW_STATES` (the INTENT_DECLARED plan document)
-and `SCRATCH_ROOT` (the scratch area, every state). The in-process
+and `SCRATCH_ROOT` (the scratch area, every state); `LOCATION_DECISIONS` answers for
+targets that are not in this repository. The in-process
 `keepsail.gates.pre_tool_use.PreToolUseGate` — used by both the
 `keepsail-hook` decision path and the `gate check` CLI — reads these literals
 so the policy lives in exactly one module. The gate does NOT invent or fork policy
@@ -18,6 +19,8 @@ the policy never drags in the CLI or observer stacks.
 from __future__ import annotations
 
 __all__ = [
+    "LOCATION_DECISIONS",
+    "LOCATION_SUGGESTIONS",
     "PLAN_ARTIFACT_ALLOW_STATES",
     "PLAN_PATH_ALLOW_STATES",
     "PRE_TOOL_USE_DECISIONS",
@@ -72,6 +75,34 @@ PLAN_PATH_ALLOW_STATES: frozenset[str] = frozenset({"INTENT_DECLARED"})
 # `/<change_id>/` and compares against the CANONICALIZED path, so `..` and symlink
 # escapes out of this prefix resolve elsewhere and block.
 SCRATCH_ROOT: str = ".harness/scratch"
+
+# What the gate answers for a target that is not in this repository, by where it really
+# is (`keepsail.core.location`), in every state and also when the state cannot be
+# established. The gate exists so that product is not implemented without an approved
+# plan that covers it: an outside file is no product; another governed work tree holds
+# product the approval here does not cover; a path that leads nowhere known may be
+# either. `in_repository` is absent on purpose: the tables above answer for it.
+LOCATION_DECISIONS: dict[str, tuple[str, str]] = {
+    "governed_elsewhere": (
+        "block",
+        "the file is in another work tree governed by keepsail, which the Change here "
+        "does not cover",
+    ),
+    "unresolvable": (
+        "block",
+        "where the path really leads cannot be established",
+    ),
+    "outside": (
+        "allow",
+        "the file is outside every work tree governed by keepsail, so the gate does not "
+        "judge it",
+    ),
+}
+
+LOCATION_SUGGESTIONS: dict[str, str] = {
+    "governed_elsewhere": "Edit it from a session in that work tree, under its own Change.",
+    "unresolvable": "Repair the path, the link or the unreadable directory on the way to it.",
+}
 
 # Only the explicitly selected Claude context integration consumes this tool set.
 CONTEXT_EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})

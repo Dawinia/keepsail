@@ -119,10 +119,25 @@ model selection, automatic rounds, retry budget or human nonce executor.
 
 ## What the gate governs
 
-> The gate governs files that will enter git as product. It does not govern the
-> change's own thinking artifacts.
+> Product is implemented only under an approved plan that covers it. The gate stops an
+> edit that would break this; it does not govern the change's own thinking artifacts,
+> nor files that are no product of a governed repository.
 
-That one sentence explains every narrowing in the state table:
+It is a brake on ordinary edits, not a security boundary: the shell is not gated, and
+the merge gate and CI are the floor.
+
+Where the edited file really is, with `..` and links resolved, decides first:
+
+| Location | Answer |
+|---|---|
+| This repository: the workspace directory, or the Git work tree it belongs to | The state table below |
+| Another Git work tree with a `.harness/` at or above the file, or another work tree of this repository (with or without one) | Blocked in every state: the approval here does not cover it. Edit it from a session there |
+| The path cannot be resolved, or where it belongs cannot be told | Blocked in every state |
+| Anywhere else | Allowed in every state, with the reason stated |
+
+While no unfinished Change governs the work, everything is allowed, as before.
+
+Inside the repository, the same purpose explains every narrowing in the state table:
 
 - **Source stays blocked** until a plan is approved — that is the whole point.
 - **The change's plan document is writable in `INTENT_DECLARED`**, at any path
