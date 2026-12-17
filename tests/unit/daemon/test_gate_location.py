@@ -93,6 +93,8 @@ def build(entry: str, workspace: Any, root: Path, around: Path,
         else:
             args += ["--tool", "Edit", "--file", file]
             args += ["--session-id", session] if entry == "check-session" else []
+        if entry in SESSION:
+            args += ["--change-id", os.environ["KEEPSAIL_CHANGE_ID"]]
         result = CliRunner().invoke(main, args)
         data = json.loads(result.stdout)["data"]
         return data["decision"] == "block", f"{data['reason']} {data['notice'] or ''}"
@@ -172,6 +174,11 @@ CASES = {
 
 
 FEW = ("old/plan.md", "note.md")
+
+
+def test_the_one_table() -> None:
+    assert {name: decision for name, (decision, _) in LOCATION_DECISIONS.items()} == {
+        "governed_elsewhere": "block", "unresolvable": "block", "outside": "allow"}
 
 
 def _expect(world: World, label: str, cases: Iterable[str] = CASES) -> None:
@@ -269,9 +276,23 @@ def test_nothing_changes_while_no_unfinished_change_governs(world: World) -> Non
 
 
 @pytest.mark.parametrize("world", SESSION, indirect=True)
-def test_an_identity_that_does_not_fit_still_blocks_outside_files(world: World) -> None:
+def test_an_identity_that_does_not_fit_still_blocks_outside_files(
+        world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     note = world.around / "note.md"
     assert not world.decide(note)[0]
+    if world.entry not in ("codex-edit", "codex-patch"):  # that hook is told no Change
+        with monkeypatch.context() as patched:
+            patched.setenv("KEEPSAIL_CHANGE_ID", "change-b")
+            assert world.decide(note)[0]
+    with monkeypatch.context() as patched:
+        from keepsail.store import context
+
+        def denied(*args: object, **kwargs: object) -> None:
+            raise PermissionError("access denied")
+
+        patched.setattr(context, "bound_change", denied)
+        patched.setattr(context, "session_entry", denied)
+        assert world.decide(note)[0]
     if "codex" in world.entry:
         assert world.decide(note, turn="another")[0]
         assert world.decide(note, session="never-started")[0]

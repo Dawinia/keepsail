@@ -187,13 +187,19 @@ def named_common_dir(tree: Path) -> Path | None:
         text = dot.read_text(encoding="utf-8").strip()
         if not text.startswith("gitdir:"):
             return None
-        target = Path(text[len("gitdir:"):].strip())
+        named = text[len("gitdir:"):].strip()
+        if not named:
+            return None
+        target = Path(named)
         git_dir = target if target.is_absolute() else (tree / target)
     else:
         return None
     common_file = git_dir / "commondir"
     if common_file.is_file():
-        target = Path(common_file.read_text(encoding="utf-8").strip())
+        named = common_file.read_text(encoding="utf-8").strip()
+        if not named:
+            return None
+        target = Path(named)
         return (target if target.is_absolute() else (git_dir / target)).resolve()
     return git_dir.resolve()
 

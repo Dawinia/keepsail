@@ -131,7 +131,8 @@ def test_a_workspace_without_git(tmp_path: Path) -> None:
 
 def test_what_cannot_be_told(tmp_path: Path, repo: Path) -> None:
     assert locate(repo, "a\0b") == "unresolvable"
-    for name, content in (("odd", b"not a pointer"), ("bytes", b"gitdir: \xff\xfe")):
+    for name, content in (("odd", b"not a pointer"), ("bytes", b"gitdir: \xff\xfe"),
+                          ("empty", b""), ("nowhere", b"gitdir:")):
         (tmp_path / name).mkdir()
         (tmp_path / name / ".git").write_bytes(content)
         assert locate(repo, str(tmp_path / name / "x.md")) == "unresolvable", name

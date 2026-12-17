@@ -385,8 +385,9 @@ def decide_edit(
     CONTEXT_CHANGE, as not ready. Whatever goes wrong on the way to the answer blocks.
 
     A file that is not in this repository is decided by where it is, whatever the state
-    is and also when it cannot be established; only when no unfinished Change governs
-    is everything allowed as before.
+    is and also when it cannot be established. Two answers come before that: a session
+    whose binding cannot be read or does not fit the named Change blocks, and when no
+    unfinished Change governs everything is allowed.
     """
     # Function-local: keeps the `keepsail-hook` cold start light when no decision is
     # reached (empty argv / unknown --agent return before this point).
@@ -399,9 +400,21 @@ def decide_edit(
     change_id, state, entry_context = context_change, None, None
     located: GateResult | None = None
     try:
-        located = decide_location(root, file)
         resolved = canonical_relpath(root, file)
         action = ProposedAction(kind="edit", file=file, resolved_path=resolved)
+        if context_session is not None:
+            # Whose session this is comes first: a location allows nothing until it fits.
+            from keepsail.store.context import bound_change, context_gate_inputs
+
+            bound = bound_change(root, context_session)
+            if bound is not None:
+                change_id = bound
+                if context_change and context_change != bound:
+                    return PreToolUseGate(bound_change=bound).decide_unestablished(
+                        action, f"this session is bound to Change {bound!r}, but "
+                        f"KEEPSAIL_CHANGE_ID names {context_change!r}",
+                        "Start a session for the Change you mean."), bound, None
+        located = decide_location(root, file)
         if context_session is None:
             try:
                 state = governing_change(root, designated=designated)
@@ -414,18 +427,6 @@ def decide_edit(
             if located is not None and state is not None:
                 return located, change_id, state
         else:
-            from keepsail.store.context import bound_change, context_gate_inputs
-
-            bound = bound_change(root, context_session)
-            if bound is not None:
-                change_id = bound
-                if context_change and context_change != bound:
-                    if located is not None:
-                        return located, bound, None
-                    return PreToolUseGate(bound_change=bound).decide_unestablished(
-                        action, f"this session is bound to Change {bound!r}, but "
-                        f"KEEPSAIL_CHANGE_ID names {context_change!r}",
-                        "Start a session for the Change you mean."), bound, None
             if located is not None and located.decision is GateDecision.ALLOW:
                 return located, change_id, None  # no state and no context is asked for
             state, entry_context = context_gate_inputs(
