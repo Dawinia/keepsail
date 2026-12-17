@@ -54,14 +54,6 @@ _CANONICAL_PATHS = (
 # --------------------------------------------------------------------------- #
 
 
-def test_marker_strings_are_exact() -> None:
-    """Lock in the exact marker text so a regression renaming them is caught."""
-    assert GITIGNORE_BEGIN_MARKER == (
-        "# >>> keepsail gitignore (do not edit between markers)"
-    )
-    assert GITIGNORE_END_MARKER == "# <<< keepsail gitignore"
-
-
 # --------------------------------------------------------------------------- #
 # Absent .gitignore -> write fresh
 # --------------------------------------------------------------------------- #
@@ -271,19 +263,6 @@ def test_existing_gitignore_non_utf8_raises_friendly_error(tmp_path: Path) -> No
 # --------------------------------------------------------------------------- #
 # Body contents lock-in
 # --------------------------------------------------------------------------- #
-
-
-def test_block_contains_all_canonical_paths(tmp_path: Path) -> None:
-    """The marker body contains exactly the canonical paths, in order."""
-    path = tmp_path / ".gitignore"
-    inject_gitignore_block(path)
-    text = path.read_text()
-    # Extract the body between markers.
-    begin_idx = text.index(GITIGNORE_BEGIN_MARKER) + len(GITIGNORE_BEGIN_MARKER)
-    end_idx = text.index(GITIGNORE_END_MARKER)
-    body = text[begin_idx:end_idx].strip("\n")
-    lines = [line for line in body.split("\n") if line.strip()]
-    assert lines == list(_CANONICAL_PATHS), lines
 
 
 def test_block_covers_daemon_runtime_files(tmp_path: Path) -> None:

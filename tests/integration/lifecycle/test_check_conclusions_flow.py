@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -71,10 +72,14 @@ def last_conclusions(repo: PolicyRepo, change: str) -> dict[str, Any]:
                 if "check_conclusions" in event.payload)
 
 
-def delivered(tmp_path: Any, *, policy: dict[str, Any] | None = None) -> tuple[PolicyRepo, str]:
-    policy = policy or v2_policy(plan=OWNER_PROCESS, code_review="off",
-                                 verification=CI_VERIFICATION)
-    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "feature", OWNER_PROCESS,
+def delivered(tmp_path: Path) -> tuple[PolicyRepo, str]:
+    """A Change frozen by done, without any check conclusion yet."""
+    return PolicyRepo.prepared(tmp_path / "repo", "checks-delivered", _build_delivered)
+
+
+def _build_delivered(root: Path) -> tuple[PolicyRepo, str]:
+    policy = v2_policy(plan=OWNER_PROCESS, code_review="off", verification=CI_VERIFICATION)
+    repo, _ = PolicyRepo.approved(root, policy, "feature", OWNER_PROCESS,
                                   verification=CI_VERIFICATION, extra={WORKFLOW: "on: push\n"})
     (repo.root / "feature.txt").write_text("feature\n", encoding="utf-8")
     head = repo.commit("implement the feature")

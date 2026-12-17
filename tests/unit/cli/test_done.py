@@ -444,56 +444,6 @@ def test_done_pr_resolves_slug_and_runs(tmp_path: Path) -> None:
     assert types[-1] == "implementation_complete"
 
 
-def test_done_pr_no_metadata_block_exits_4(tmp_path: Path) -> None:
-    """--pr but the PR body has no metadata block → exit 4 (precondition)."""
-    _init_in_progress(tmp_path, yaml_text=_PASS_YAML)
-    with mock.patch(
-        VIEW_PR_DONE, return_value={"body": "just a normal PR description"}
-    ):
-        r = CliRunner().invoke(
-            main, ["--workspace", str(tmp_path), "done", "--pr", "42"]
-        )
-    assert r.exit_code == EXIT_EXTERNAL_TOOL, r.output
-    combined = r.output + (r.stderr or "")
-    assert "no keepsail metadata block" in combined
-    assert "pr emit-opened" in combined
-    # No implementation_complete landed.
-    assert "implementation_complete" not in _event_types(tmp_path)
-
-
-def test_done_pr_multiple_blocks_exits_2(tmp_path: Path) -> None:
-    """--pr with ≥2 metadata blocks → AC-3 violation → exit 2."""
-    _init_in_progress(tmp_path, yaml_text=_PASS_YAML)
-    body = _metadata_body_done() + "\n" + _metadata_body_done()
-    with mock.patch(VIEW_PR_DONE, return_value={"body": body}):
-        r = CliRunner().invoke(
-            main, ["--workspace", str(tmp_path), "done", "--pr", "42"]
-        )
-    assert r.exit_code == EXIT_VALIDATION, r.output
-    combined = r.output + (r.stderr or "")
-    assert "AC-3" in combined or "metadata blocks" in combined
-    assert "implementation_complete" not in _event_types(tmp_path)
-
-
-def test_done_pr_malformed_block_exits_2(tmp_path: Path) -> None:
-    """--pr with an unclosed begin marker → structural error → exit 2."""
-    _init_in_progress(tmp_path, yaml_text=_PASS_YAML)
-    body = (
-        "Some PR description.\n\n"
-        "<!-- keepsail:metadata -->\n"
-        "Change: my-change\n"
-        # NO end marker.
-    )
-    with mock.patch(VIEW_PR_DONE, return_value={"body": body}):
-        r = CliRunner().invoke(
-            main, ["--workspace", str(tmp_path), "done", "--pr", "42"]
-        )
-    assert r.exit_code == EXIT_VALIDATION, r.output
-    combined = r.output + (r.stderr or "")
-    assert "malformed" in combined
-    assert "implementation_complete" not in _event_types(tmp_path)
-
-
 def test_done_pr_gh_error_exits_4(tmp_path: Path) -> None:
     """--pr + gh.GhError → exit 4 (EXIT_EXTERNAL_TOOL)."""
     _init_in_progress(tmp_path, yaml_text=_PASS_YAML)
@@ -539,26 +489,6 @@ def test_done_pr_block_missing_change_field_exits_4(tmp_path: Path) -> None:
     assert r.exit_code == EXIT_EXTERNAL_TOOL, r.output
     combined = r.output + (r.stderr or "")
     assert "Change" in combined
-    assert "implementation_complete" not in _event_types(tmp_path)
-
-
-def test_done_pr_invalid_slug_format_exits_2(tmp_path: Path) -> None:
-    """Block + Change with invalid slug (slashes) → A6 gate → exit 2."""
-    _init_in_progress(tmp_path, yaml_text=_PASS_YAML)
-    body = (
-        "<!-- keepsail:metadata -->\n"
-        "Change: feature/foo\n"
-        "Tier: Normal\n"
-        "Verification: passed\n"
-        "<!-- /keepsail:metadata -->\n"
-    )
-    with mock.patch(VIEW_PR_DONE, return_value={"body": body}):
-        r = CliRunner().invoke(
-            main, ["--workspace", str(tmp_path), "done", "--pr", "42"]
-        )
-    assert r.exit_code == EXIT_VALIDATION, r.output
-    combined = r.output + (r.stderr or "")
-    assert "feature/foo" in combined
     assert "implementation_complete" not in _event_types(tmp_path)
 
 

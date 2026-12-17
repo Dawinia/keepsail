@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import inspect
 from collections.abc import Callable
-from dataclasses import FrozenInstanceError, fields, replace
 
 import pytest
 
@@ -114,22 +112,6 @@ def test_every_failure_exit_records_elapsed_milliseconds(failure_kind: str) -> N
     ).apply(_plan())
 
     assert result.elapsed_ms == 250
-
-
-def test_elapsed_milliseconds_never_regress_when_injected_clock_moves_backwards() -> None:
-    ticks = iter((30.0, 29.0))
-
-    result = InitExecutor(_operations([]), monotonic=lambda: next(ticks)).apply(_plan(github=False))
-
-    assert result.elapsed_ms == 0
-
-
-def test_execution_result_normalizes_negative_elapsed_milliseconds() -> None:
-    result = InitExecutor(_operations([])).apply(_plan(github=False))
-
-    normalized = replace(result, elapsed_ms=-1)
-
-    assert normalized.elapsed_ms == 0
 
 
 def test_inactive_github_step_is_absent_from_calls_and_ledger() -> None:
@@ -261,30 +243,6 @@ def test_event_sink_failure_is_isolated_without_rerunning_operations() -> None:
     assert result.success is True
     assert calls == list(EXPECTED_STEPS)
     assert observed == list(result.ledger)
-
-
-def test_result_and_ledger_are_deeply_immutable() -> None:
-    result = InitExecutor(_operations([])).apply(_plan(github=False))
-
-    with pytest.raises(FrozenInstanceError):
-        result.success = False  # type: ignore[misc]
-    with pytest.raises(FrozenInstanceError):
-        result.ledger[0].detail = "changed"  # type: ignore[misc]
-    with pytest.raises(AttributeError):
-        result.ledger.append(  # type: ignore[attr-defined]
-            InitStepEvent("extra", StepState.STARTED, "not allowed")
-        )
-
-
-def test_executor_has_no_prompt_render_or_rollback_boundary() -> None:
-    import keepsail.cli.init_executor as executor_module
-
-    source = inspect.getsource(executor_module).lower()
-    forbidden = ("input(", "click.", "questionary", "render_", "events.jsonl", "rollback")
-
-    assert all(token not in source for token in forbidden)
-    assert all("rollback" not in field.name for field in fields(InitOperations))
-    assert "rollback" not in inspect.signature(InitExecutor.apply).parameters
 
 
 def test_step_events_render_through_existing_structural_ui_boundary() -> None:

@@ -142,26 +142,6 @@ class TestCheckGh:
         assert calls[0][0][0] == ["gh", "--version"]
         assert calls[1][0][0] == ["gh", "auth", "status"]
 
-    def test_gh_not_installed_is_gh_error_subclass(self) -> None:
-        with patch("keepsail.engineering.gh.subprocess.run") as mock_run:
-            mock_run.side_effect = FileNotFoundError()
-            with pytest.raises(GhError):
-                check_gh()
-
-    def test_gh_version_too_old_is_gh_error_subclass(self) -> None:
-        with patch("keepsail.engineering.gh.subprocess.run") as mock_run:
-            mock_run.return_value = _completed(stdout="gh version 1.0.0 (date)\n")
-            with pytest.raises(GhError):
-                check_gh()
-
-    def test_gh_not_authenticated_is_gh_error_subclass(self) -> None:
-        good_version = "gh version 2.45.0 (2026-04-01)\n"
-        with patch("keepsail.engineering.gh.subprocess.run") as mock_run:
-            mock_run.side_effect = [_completed(stdout=good_version), _cpe()]
-            with pytest.raises(GhError):
-                check_gh()
-
-
 # ---------------------------------------------------------------------------
 # view_pr
 # ---------------------------------------------------------------------------

@@ -135,28 +135,50 @@ def build(entry: str, workspace: Any, root: Path, around: Path,
     return World(entry, root, around, call)
 
 
-@pytest.fixture(params=PLAIN + SESSION)
-def world(request: pytest.FixtureRequest, tmp_path: Path, context_workspace: Any,
-          tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
-          capsys: pytest.CaptureFixture[str]) -> Iterator[World]:
-    """The workspace is a linked work tree of `around/main`."""
-    around = tmp_path_factory.mktemp("around")
+@pytest.fixture(scope="module")
+def _world_template(_approved_context_template: Any,
+                    tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """`here`, a linked work tree of `around/main`, and what lies beside it (built once)."""
+    template = tmp_path_factory.mktemp("world-template")
+    here, around = template / "here", template / "around"
+    shutil.copytree(_approved_context_template.root, here)
     main_checkout = around / "main"
-    main_checkout.mkdir()
-    shutil.move(str(tmp_path / ".git"), str(main_checkout / ".git"))
+    main_checkout.mkdir(parents=True)
+    shutil.move(str(here / ".git"), str(main_checkout / ".git"))
     git(main_checkout, "add", "-A")
     git(main_checkout, "reset", "-q", "--hard", "HEAD")
     for name in ("here", "sibling", "old"):
         git(main_checkout, "worktree", "add", "-q", "--detach", str(around / name))
     shutil.rmtree(around / "old/.harness")
-    shutil.move(str(around / "here/.git"), str(tmp_path / ".git"))
+    shutil.move(str(around / "here/.git"), str(here / ".git"))
     shutil.rmtree(around / "here")
-    git(main_checkout, "worktree", "repair", str(tmp_path))
     repository(around / "governed")
     repository(around / "unrelated", harness=False)
     (around / "odd").mkdir()
     (around / "odd/.git").write_text("not a pointer", encoding="utf-8")
+    return template
+
+
+@pytest.fixture(params=PLAIN + SESSION)
+def world(request: pytest.FixtureRequest, tmp_path: Path, context_workspace: Any,
+          _world_template: Path, tmp_path_factory: pytest.TempPathFactory,
+          monkeypatch: pytest.MonkeyPatch,
+          capsys: pytest.CaptureFixture[str]) -> Iterator[World]:
+    """This test's own copy: the workspace is a linked work tree of `around/main`."""
+    around = tmp_path_factory.mktemp("around")
+    shutil.copytree(_world_template / "around", around, dirs_exist_ok=True)
+    shutil.rmtree(tmp_path / ".git", onerror=_writable)
+    shutil.copy2(_world_template / "here/.git", tmp_path / ".git")
+    # Work trees and repository name each other by absolute path: point them at the copies.
+    git(around / "main", "worktree", "repair",
+        *map(str, (tmp_path, around / "sibling", around / "old")))
     yield build(request.param, context_workspace, tmp_path, around, monkeypatch, capsys)
+
+
+def _writable(function: Callable[[str], object], path: str, _error: object) -> None:
+    """Windows refuses to delete Git's read-only object files."""
+    os.chmod(path, 0o700)
+    function(path)
 
 
 CASES = {

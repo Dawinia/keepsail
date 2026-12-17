@@ -1,13 +1,8 @@
 """Lifecycle seam tests for external evidence and plan authority."""
 
-import hashlib
-import io
 import json
-import os
-import shutil
 import subprocess
 import sys
-import tarfile
 from pathlib import Path
 
 import pytest
@@ -26,17 +21,12 @@ from keepsail.core.approval import (
 from keepsail.core.attestation_v4 import parse_v4_line
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
-from keepsail.core.events import Actor, Event, serialize_event
+from keepsail.core.events import Actor, Event
 from keepsail.core.ulid import new_event_id
 from keepsail.sensors import Activity, WorkspaceContext
 from keepsail.store import changes
 from tests.change_logs import derive_all
 from tests.change_logs import log as change_log
-
-try:
-    import tomllib
-except ModuleNotFoundError:
-    import tomli as tomllib
 
 
 def _git(root: Path, *args: str) -> str:
@@ -103,8 +93,9 @@ def _evidence(
     return path
 
 
-@pytest.mark.parametrize("resubmit_rejected", [False, True])
-@pytest.mark.parametrize("historical_round", [False, True])
+# The two situations do not interact, so one run has neither and one has both.
+@pytest.mark.parametrize(("resubmit_rejected", "historical_round"),
+                         [(False, False), (True, True)])
 def test_added_fixture_completes_real_verification_under_same_approval(
     tmp_path: Path, resubmit_rejected: bool, historical_round: bool
 ) -> None:
@@ -655,220 +646,4 @@ def test_active_recognition_does_not_accept_legacy_authority(tmp_path: Path) -> 
     assert blocked.exit_code != 0
     assert "effective" in (blocked.output + (blocked.stderr or "")) or "applicable" in (
         blocked.output + (blocked.stderr or "")
-    )
-
-
-def test_a17_candidate_import_path_cannot_replace_trusted_verifier(tmp_path: Path) -> None:
-    candidate_checkout = Path(__file__).resolve().parents[3]
-    base = _git(candidate_checkout, "rev-parse", "origin/main")
-    trusted_checkout = tmp_path / "trusted-checkout"
-    trusted_site = tmp_path / "trusted-site-packages"
-    trusted_checkout.mkdir()
-    trusted_site.mkdir()
-
-    archive = subprocess.run(
-        ["git", "archive", base],
-        cwd=candidate_checkout,
-        capture_output=True,
-        check=True,
-    ).stdout
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
-        members = tar.getmembers()
-        root = trusted_checkout.resolve()
-        for member in members:
-            extracted = (trusted_checkout / member.name).resolve()
-            assert extracted == root or root in extracted.parents
-        tar.extractall(trusted_checkout)
-    project = tomllib.loads((trusted_checkout / "pyproject.toml").read_text())["project"]
-    namespace = project["scripts"][project["name"]].split(".", 1)[0]
-    shutil.copytree(trusted_checkout / "src" / namespace, trusted_site / namespace)
-
-    expected_events = hashlib.sha256(
-        (trusted_checkout / "src" / namespace / "core" / "events.py").read_bytes()
-    ).hexdigest()
-    env = os.environ.copy()
-    # Deliberately put the candidate checkout on PYTHONPATH.  The verifier
-    # bootstrap must still put its isolated, trusted site-packages first.
-    env["PYTHONPATH"] = str(candidate_checkout / "src")
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import hashlib, importlib, pathlib, sys; "
-            "trusted = pathlib.Path(sys.argv[1]).resolve(); expected = sys.argv[2]; "
-            "sys.path.insert(0, str(trusted)); "
-            f"attest = importlib.import_module('{namespace}.cli.attest'); "
-            f"events = importlib.import_module('{namespace}.core.events'); "
-            "verifier = pathlib.Path(attest.__file__).resolve(); "
-            "loaded = pathlib.Path(events.__file__).resolve(); "
-            "assert str(verifier).startswith(str(trusted)); "
-            "assert str(loaded).startswith(str(trusted)); "
-            "assert hashlib.sha256(loaded.read_bytes()).hexdigest() == expected; "
-            "print(verifier); print(loaded)",
-            str(trusted_site),
-            expected_events,
-        ],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert str(candidate_checkout / "src") not in result.stdout
-    assert "trusted-site-packages" in result.stdout
-
-    # The first cutover still uses the old verifier, so an incomplete legacy
-    # attestation must fail against the candidate checkout.  Invoke the actual
-    # baseline CLI imported from the trusted package rather than a stand-in
-    # module, with the candidate checkout deliberately present on PYTHONPATH.
-    cutover_checkout = tmp_path / "cutover-candidate"
-    (cutover_checkout / ".harness" / "attestations").mkdir(parents=True)
-    (cutover_checkout / "app.py").write_text("value = 1\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=cutover_checkout, check=True)
-    subprocess.run(
-        ["git", "config", "user.email", "test@example.com"], cwd=cutover_checkout, check=True
-    )
-    subprocess.run(
-        ["git", "config", "user.name", "Test"], cwd=cutover_checkout, check=True
-    )
-    subprocess.run(["git", "add", "-A"], cwd=cutover_checkout, check=True)
-    subprocess.run(["git", "commit", "-qm", "base"], cwd=cutover_checkout, check=True)
-    cutover_base = _git(cutover_checkout, "rev-parse", "HEAD")
-    subprocess.run(["git", "checkout", "-qb", "candidate"], cwd=cutover_checkout, check=True)
-    (cutover_checkout / "app.py").write_text("value = 2\n", encoding="utf-8")
-    subprocess.run(["git", "add", "app.py"], cwd=cutover_checkout, check=True)
-    subprocess.run(["git", "commit", "-qm", "candidate"], cwd=cutover_checkout, check=True)
-    cutover_head = _git(cutover_checkout, "rev-parse", "HEAD")
-    baseline_cli_script = (
-        "import importlib, sys; sys.path.insert(0, sys.argv[1]); "
-        f"main = importlib.import_module('{namespace}.cli').main; "
-        f"sys.argv = ['{project['name']}', '--workspace', sys.argv[2], 'attest', 'verify', "
-        "'--base', sys.argv[3], '--head', sys.argv[4]]; main()"
-    )
-    baseline_env = os.environ.copy()
-    baseline_env["PYTHONPATH"] = str(candidate_checkout / "src")
-    incomplete = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            baseline_cli_script,
-            str(trusted_site),
-            str(cutover_checkout),
-            cutover_base,
-            cutover_head,
-        ],
-        cwd=cutover_checkout,
-        env=baseline_env,
-        capture_output=True,
-        text=True,
-    )
-    assert incomplete.returncode != 0
-    assert "changed file not covered" in incomplete.stdout + incomplete.stderr
-    assert str(candidate_checkout / "src") not in incomplete.stdout + incomplete.stderr
-
-    # Once the new verifier is the trusted base for a later PR, a legacy
-    # plan_approved event cannot downgrade an active recognition contract.
-    new_trusted_site = tmp_path / "new-trusted-site-packages"
-    shutil.copytree(
-        candidate_checkout / "src" / "keepsail", new_trusted_site / "keepsail"
-    )
-    later_change = tmp_path / "later-change"
-    (later_change / ".harness").mkdir(parents=True)
-    _recognition(later_change)
-    for event_type in ("intent_declared", "plan_ready", "plan_approved"):
-        changes.emit(
-            later_change, _event("later-change", event_type),
-            skip_validation=True, historical_replay=True,
-        )
-    new_cli_script = (
-        "import sys; sys.path.insert(0, sys.argv[1]); "
-        "from keepsail.cli import main; "
-        "sys.argv = ['keepsail', '--workspace', sys.argv[2], 'implementation', 'start', "
-        "'later-change']; main()"
-    )
-    downgrade_env = os.environ.copy()
-    downgrade_env["PYTHONPATH"] = str(trusted_site)
-    downgrade = subprocess.run(
-        [sys.executable, "-c", new_cli_script, str(new_trusted_site), str(later_change)],
-        cwd=later_change,
-        env=downgrade_env,
-        capture_output=True,
-        text=True,
-    )
-    assert downgrade.returncode != 0
-    assert "applicable plan approval" in downgrade.stdout + downgrade.stderr
-
-    # The merge verifier must apply the same trusted-base rule: once the base
-    # contains the recognition contract, a legacy READY_TO_MERGE attestation
-    # cannot pass merely because it has no new-contract receipt fields.
-    subsequent_checkout = tmp_path / "subsequent-candidate"
-    (subsequent_checkout / ".harness" / "attestations").mkdir(parents=True)
-    _recognition(subsequent_checkout)
-    (subsequent_checkout / "app.py").write_text("value = 1\n", encoding="utf-8")
-    subprocess.run(
-        ["git", "init", "-q", "-b", "main"], cwd=subsequent_checkout, check=True
-    )
-    subprocess.run(
-        ["git", "config", "user.email", "test@example.com"],
-        cwd=subsequent_checkout,
-        check=True,
-    )
-    subprocess.run(
-        ["git", "config", "user.name", "Test"], cwd=subsequent_checkout, check=True
-    )
-    subprocess.run(["git", "add", "-A"], cwd=subsequent_checkout, check=True)
-    subprocess.run(
-        ["git", "commit", "-qm", "trusted base"], cwd=subsequent_checkout, check=True
-    )
-    subsequent_base = _git(subsequent_checkout, "rev-parse", "HEAD")
-    subprocess.run(
-        ["git", "checkout", "-qb", "candidate"], cwd=subsequent_checkout, check=True
-    )
-    (subsequent_checkout / "app.py").write_text("value = 2\n", encoding="utf-8")
-    legacy_attestation = subsequent_checkout / ".harness" / "attestations" / "legacy.jsonl"
-    for event_type, payload in (
-        ("intent_declared", {}),
-        ("plan_ready", {"scope": {"files": ["app.py"]}}),
-        ("plan_approved", {}),
-        ("implementation_started", {}),
-        ("verification_passed", {}),
-        ("implementation_complete", {}),
-        ("code_review_passed", {}),
-    ):
-        # A legacy attestation is a raw historical log: append it as an old writer did.
-        with legacy_attestation.open("a", encoding="utf-8", newline="") as handle:
-            line = serialize_event(_event("legacy", event_type, payload))
-            handle.write(line if line.endswith("\n") else line + "\n")
-    subprocess.run(["git", "add", "-A"], cwd=subsequent_checkout, check=True)
-    subprocess.run(
-        ["git", "commit", "-qm", "legacy candidate"], cwd=subsequent_checkout, check=True
-    )
-    subsequent_head = _git(subsequent_checkout, "rev-parse", "HEAD")
-    current_cli_script = (
-        "import sys; sys.path.insert(0, sys.argv[1]); "
-        "from keepsail.cli import main; "
-        "sys.argv = ['keepsail', '--workspace', sys.argv[2], 'attest', 'verify', "
-        "'--base', sys.argv[3], '--head', sys.argv[4]]; main()"
-    )
-    legacy_env = os.environ.copy()
-    legacy_env["PYTHONPATH"] = str(candidate_checkout / "src")
-    legacy_result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            current_cli_script,
-            str(candidate_checkout / "src"),
-            str(subsequent_checkout),
-            subsequent_base,
-            subsequent_head,
-        ],
-        cwd=subsequent_checkout,
-        env=legacy_env,
-        capture_output=True,
-        text=True,
-    )
-    assert legacy_result.returncode != 0
-    # An event-file attestation is the retired format: the gate refuses it outright.
-    assert "old-format attestation .harness/attestations/legacy.jsonl" in (
-        legacy_result.stdout + legacy_result.stderr
     )

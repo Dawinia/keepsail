@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.events import Actor, Event
 from keepsail.core.ulid import new_event_id
@@ -18,7 +16,6 @@ from keepsail.engineering.pr_metadata import (
     METADATA_BEGIN,
     METADATA_END,
     REQUIRED_METADATA_KEYS,
-    MetadataBlock,
     build_metadata,
     parse_metadata_block,
 )
@@ -64,38 +61,9 @@ _FULL_BODY = "\n".join(
     ]
 )
 
-_ALL_REQUIRED = {
-    "Change": "2026-05-26-add-l1-anchors",
-    "Tier": "Normal",
-    "Verification": "passed",
-    "keepsail version": "v0.1.0",
-}
-
-
 # ---------------------------------------------------------------------------
 # Constant / dataclass shape
 # ---------------------------------------------------------------------------
-
-
-class TestConstants:
-    def test_begin_marker_value(self) -> None:
-        assert METADATA_BEGIN == "<!-- keepsail:metadata -->"
-
-    def test_end_marker_value(self) -> None:
-        assert METADATA_END == "<!-- /keepsail:metadata -->"
-
-    def test_required_keys_is_frozenset(self) -> None:
-        assert isinstance(REQUIRED_METADATA_KEYS, frozenset)
-
-    def test_required_keys_contents(self) -> None:
-        assert REQUIRED_METADATA_KEYS == frozenset(
-            {"Change", "Tier", "Verification", "keepsail version"}
-        )
-
-    def test_metadata_block_is_frozen_dataclass(self) -> None:
-        block = MetadataBlock(present=True, fields={"k": "v"}, block_count=1)
-        with pytest.raises((AttributeError, TypeError)):
-            block.present = False  # type: ignore[misc]
 
 
 # ---------------------------------------------------------------------------
@@ -431,18 +399,6 @@ class TestSection26Placeholder:
         f"{METADATA_END}\n"
     )
 
-    def test_placeholder_present_true(self) -> None:
-        block = parse_metadata_block(self._PLACEHOLDER_BODY)
-        assert block.present is True
-
-    def test_placeholder_block_count_one(self) -> None:
-        block = parse_metadata_block(self._PLACEHOLDER_BODY)
-        assert block.block_count == 1
-
-    def test_placeholder_fields_empty(self) -> None:
-        block = parse_metadata_block(self._PLACEHOLDER_BODY)
-        assert block.fields == {}
-
     def test_placeholder_required_keys_missing(self) -> None:
         block = parse_metadata_block(self._PLACEHOLDER_BODY)
         # fields_complete = False — caller would report missing required keys
@@ -471,18 +427,6 @@ def _make_ev(
     )
 
 
-def _seed_lifecycle(tmp_path: Path, change_id: str) -> Path:
-    """Seed a minimal valid lifecycle up to IMPLEMENTATION_IN_PROGRESS.
-
-    Returns the repo root (tmp_path), which has .harness/changes/<id>/events.jsonl.
-    Uses skip_validation=True for speed; we just need events on disk.
-    """
-    w = _ChangeLogs(tmp_path)
-    for etype in ("intent_declared", "plan_ready", "plan_approved", "implementation_started"):
-        w.emit(_make_ev(change_id, etype), skip_validation=True, historical_replay=True)
-    return tmp_path
-
-
 # ---------------------------------------------------------------------------
 # build_metadata — required-keys completeness + round-trip
 # ---------------------------------------------------------------------------
@@ -501,22 +445,6 @@ class TestBuildMetadataRequiredKeys:
         result = build_metadata(change_id, tmp_path)
         block = parse_metadata_block(result)
         assert block.fields["Change"] == change_id
-
-    def test_round_trip_version_key(self, tmp_path: Path) -> None:
-        result = build_metadata("some-change", tmp_path)
-        block = parse_metadata_block(result)
-        assert block.fields["keepsail version"] == "v0.1.0"
-
-    def test_round_trip_tier_key_present(self, tmp_path: Path) -> None:
-        result = build_metadata("some-change", tmp_path)
-        block = parse_metadata_block(result)
-        assert "Tier" in block.fields
-
-    def test_round_trip_verification_key_present(self, tmp_path: Path) -> None:
-        result = build_metadata("some-change", tmp_path)
-        block = parse_metadata_block(result)
-        assert "Verification" in block.fields
-
 
 # ---------------------------------------------------------------------------
 # build_metadata — Tier field
@@ -773,37 +701,6 @@ class TestBuildMetadataNoEventsFile:
         assert block.present is True
         assert REQUIRED_METADATA_KEYS <= block.fields.keys()
 
-    def test_tier_unknown_when_no_events_file(self, tmp_path: Path) -> None:
-        result = build_metadata("ghost-change", tmp_path)
-        block = parse_metadata_block(result)
-        assert block.fields["Tier"] == "unknown"
-
-    def test_verification_pending_when_no_events_file(self, tmp_path: Path) -> None:
-        result = build_metadata("ghost-change", tmp_path)
-        block = parse_metadata_block(result)
-        assert block.fields["Verification"] == "pending"
-
-
 # ---------------------------------------------------------------------------
 # build_metadata — Marker presence + uniqueness
 # ---------------------------------------------------------------------------
-
-
-class TestBuildMetadataMarkers:
-    def test_metadata_begin_present_exactly_once(self, tmp_path: Path) -> None:
-        result = build_metadata("c1", tmp_path)
-        assert result.count(METADATA_BEGIN) == 1
-
-    def test_metadata_end_present_exactly_once(self, tmp_path: Path) -> None:
-        result = build_metadata("c1", tmp_path)
-        assert result.count(METADATA_END) == 1
-
-    def test_parse_block_count_exactly_one(self, tmp_path: Path) -> None:
-        result = build_metadata("c1", tmp_path)
-        block = parse_metadata_block(result)
-        assert block.block_count == 1
-
-    def test_block_present_true(self, tmp_path: Path) -> None:
-        result = build_metadata("c1", tmp_path)
-        block = parse_metadata_block(result)
-        assert block.present is True

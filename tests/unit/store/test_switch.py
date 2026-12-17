@@ -307,6 +307,27 @@ def test_former_log_with_an_open_v2_change_is_refused_and_can_be_abandoned(
     assert record["abandoned"] == [attested]
 
 
+def test_former_log_with_a_completion_transaction_reads_both_of_its_events(
+        tmp_path: Path) -> None:
+    from keepsail.core.completion_transaction import encode_completion
+    from keepsail.store._legacy_log import legacy_states
+    from tests.change_logs import EVENTS_TO, event_line
+    from tests.unit.core.test_completion_transaction import pair
+
+    before = [event_line("delivery", event).rstrip("\n")
+              for event in EVENTS_TO["IMPLEMENTATION_IN_PROGRESS"]]
+    line = encode_completion(pair()).decode("utf-8").rstrip("\n")
+    state = legacy_states("\n".join([*before, line]) + "\n")["delivery"]
+    assert state.current_state == "READY_TO_MERGE"
+    _legacy_lines(tmp_path, [*before, line])
+    with pytest.raises(LogSwitchError) as excinfo:
+        ensure_switched(tmp_path)
+    assert excinfo.value.open_changes == ["delivery"]
+    _legacy_lines(tmp_path, [*before, line, line])  # the same events twice
+    with pytest.raises(LogSwitchError, match="cannot be read"):
+        ensure_switched(tmp_path)
+
+
 def test_former_log_line_the_former_reader_refused_still_refuses(tmp_path: Path) -> None:
     _, v2 = _v2_lines(merged=True)
     damaged = json.loads(v2[0])

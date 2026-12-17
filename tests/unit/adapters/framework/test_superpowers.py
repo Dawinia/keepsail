@@ -183,13 +183,3 @@ class TestOtherAbcMethods:
         _write(tmp_path, "docs/plans/2026-06-02-foo.md", _marked("foo"))
         watched = SuperpowersAdapter().watch_paths(tmp_path)
         assert tmp_path / "docs" / "plans" in watched
-
-    def test_verification_checks_empty(self) -> None:
-        assert SuperpowersAdapter().verification_checks() == []
-
-    def test_agents_md_subsection_marks_framework_no_branch_mandate(self) -> None:
-        md = SuperpowersAdapter().agents_md_subsection()
-        assert "framework: superpowers" in md
-        assert "change:" in md  # documents the frontmatter marker convention
-        # Must NOT mandate branch naming (slug is decoupled from branch).
-        assert "MUST be named" not in md

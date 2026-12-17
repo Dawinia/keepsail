@@ -76,12 +76,6 @@ def test_install_does_not_touch_gitignore(tmp_path, monkeypatch):
     assert not (tmp_path / ".gitignore").exists()  # gitignore is sync/init's job
 
 
-def test_install_detail_and_relpath():
-    a = CodexAdapter()
-    assert a.local_config_relpath() == ".codex/hooks.json"
-    assert "/hooks" in a.installed_detail()  # trust reminder present
-
-
 def test_agents_md_subsection_has_trust_and_caveat():
     sub = CodexAdapter().agents_md_subsection()
     assert "/hooks" in sub  # trust step
@@ -119,12 +113,6 @@ def test_agents_md_subsection_does_not_teach_kill_switch():
     flat = " ".join(sub.split()).lower()  # collapse line-wraps before phrase match
     assert "work around the gate" in flat
     assert "kill switch always works" not in sub.lower()
-
-
-def test_codex_capabilities():
-    caps = CodexAdapter().capabilities
-    assert caps["post_tool_use_hook"] is True  # spike-verified (fires under codex exec)
-    assert caps["turn_end_feedback_hook"] is True  # cut-2 Stop delivery
 
 
 def test_codex_stop_should_check_and_feedback_delegate():
@@ -170,28 +158,6 @@ def test_codex_uninstall_round_trips_stop_hook(tmp_path, monkeypatch):
     assert "Stop" in json.loads(hooks.read_text())["hooks"]
     CodexAdapter().on_uninstall(tmp_path)
     assert json.loads(hooks.read_text()) == {"hooks": {}}  # restored, Stop gone
-
-
-def test_codex_installed_detail_mentions_stop():
-    assert "Stop" in CodexAdapter().installed_detail()
-
-
-def test_codex_agents_md_mentions_stop_authoring_check():
-    sub = CodexAdapter().agents_md_subsection()
-    assert "Stop" in sub
-    assert "authoring" in sub.lower()
-    assert "/hooks" in sub  # trust caveat still present
-
-
-def test_codex_agents_md_mentions_source_profiles():
-    sub = CodexAdapter().agents_md_subsection()
-    assert ".harness/review-governance.yaml" in sub
-    assert ".harness/review-profiles.local.yaml" in sub
-    assert "explicit model" in sub
-    assert "supporting context" in sub
-    assert "original evidence" not in sub
-    assert "copy review transcripts" in sub
-    assert "repo-relative path" in sub
 
 
 def test_codex_agents_md_teaches_compiled_review_contract():

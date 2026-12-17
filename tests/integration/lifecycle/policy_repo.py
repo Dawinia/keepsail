@@ -1,6 +1,6 @@
 """Isolated Git repositories for recognition-policy lifecycle tests (no signing).
 
-Shared by the policy transition, adoption and migration tests.  Everything is
+Shared by the policy transition, adoption and merge gate tests.  Everything is
 real Git and the real CLI in-process; only the verifier "installed from the
 base" is built into its own virtual environment.
 """
@@ -8,6 +8,7 @@ base" is built into its own virtual environment.
 from __future__ import annotations
 
 import atexit
+import itertools
 import json
 import os
 import shutil
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import venv
+from collections.abc import Callable
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
@@ -87,7 +89,8 @@ def policy_digest(raw: dict[str, Any]) -> str:
     return str(raw["policy_digest"])
 
 
-_TEMPLATES: dict[str, tuple[PolicyRepo, str]] = {}
+_TEMPLATES: dict[str, tuple[Any, ...]] = {}
+_TEMPLATE_NUMBERS = itertools.count()
 _TEMPLATE_AREA: list[Path] = []
 
 
@@ -113,21 +116,30 @@ class PolicyRepo:
         then copied, so heavy lifecycle tests do not rebuild it (plan C6.4).  Returns
         the repository and the approved plan subject id.
         """
+        def build(area: Path) -> tuple[PolicyRepo, str]:
+            template = cls(area, policy, **options)
+            return template, template.approve(change, process, policy,
+                                              risk_boundary=risk_boundary, start=start)
+
         key = json.dumps([policy, change, process, risk_boundary, start, options],
                          sort_keys=True, default=str)
+        return cls.prepared(root, key, build)
+
+    @classmethod
+    def prepared(cls, root: Path, key: str, build: Callable[[Path], tuple[Any, ...]]) -> Any:
+        """A private copy, at ROOT, of what BUILD returned the first time KEY was asked for.
+
+        BUILD gets an empty location, reaches its state through the real CLI and returns
+        the repository followed by any values the tests need; it runs once per process.
+        """
         if key not in _TEMPLATES:
-            area = _template_area() / f"template-{len(_TEMPLATES)}"
-            template = cls(area, policy, **options)
-            subject = template.approve(change, process, policy,
-                                       risk_boundary=risk_boundary, start=start)
-            _TEMPLATES[key] = (template, subject)
-        template, subject = _TEMPLATES[key]
-        shutil.copytree(template.root, root)
-        repo = deepcopy(template)
+            _TEMPLATES[key] = build(_template_area() / f"template-{next(_TEMPLATE_NUMBERS)}")
+        shutil.copytree(_TEMPLATES[key][0].root, root)
+        repo, *rest = deepcopy(_TEMPLATES[key])
         repo.root = root
         repo.harness = root / ".harness"
         repo.runner = CliRunner()
-        return repo, subject
+        return (repo, *rest)
 
     def __init__(self, root: Path, policy: dict[str, Any] | None, *,
                  verification: dict[str, Any] = VERIFICATION, copy_source: bool = False,
@@ -262,13 +274,9 @@ class PolicyRepo:
         return self.cli("--json", "attest", "verify", "--base", base, "--head", head)
 
 
-def verify_with_installed_base(root: Path, base: str, head: str, *, label: str,
-                               source_ref: str | None = None) -> subprocess.CompletedProcess[str]:
-    """Build and install the verifier from the exact base, then block Python networking.
-
-    ``source_ref`` builds a different commit of *this* repository instead (the
-    migration test pins the previous release this way).
-    """
+def verify_with_installed_base(root: Path, base: str, head: str, *,
+                               label: str) -> subprocess.CompletedProcess[str]:
+    """Build and install the verifier from the exact base, then block Python networking."""
     area = root.parent / f"{root.name}-{label}"
     checkout = area / "trusted"
     wheels = area / "wheels"
@@ -277,14 +285,8 @@ def verify_with_installed_base(root: Path, base: str, head: str, *, label: str,
     git(root, "clone", "-q", "--shared", "--no-checkout", "-c", "core.autocrlf=false",
         str(root), str(checkout))
     git(checkout, "checkout", "-q", "--detach", base)
-    build_from = checkout
-    if source_ref is not None:
-        build_from = area / "source"
-        git(SOURCE, "worktree", "add", "-q", "--detach", str(build_from), source_ref)
     wheels.mkdir()
-    env_python = install_wheel(build_from, wheels, environment)
-    if source_ref is not None:
-        git(SOURCE, "worktree", "remove", "--force", str(build_from))
+    env_python = install_wheel(checkout, wheels, environment)
     probe = subprocess.check_output(
         [str(env_python), "-I", "-c",
          "import hashlib,pathlib,keepsail.cli.attest as m; "
@@ -292,10 +294,9 @@ def verify_with_installed_base(root: Path, base: str, head: str, *, label: str,
          "print(hashlib.sha256(p.read_bytes()).hexdigest())"], text=True,
     ).splitlines()
     assert "site-packages" in probe[0]
-    if source_ref is None:
-        committed = subprocess.check_output(
-            ["git", "show", f"{base}:src/keepsail/cli/attest.py"], cwd=root)
-        assert probe[1] == sha256(committed).hexdigest()
+    committed = subprocess.check_output(
+        ["git", "show", f"{base}:src/keepsail/cli/attest.py"], cwd=root)
+    assert probe[1] == sha256(committed).hexdigest()
     entries = subprocess.check_output(
         ["git", "ls-tree", "-rz", head, "--", ".harness/attestations"], cwd=checkout)
     for entry in filter(None, entries.split(b"\0")):

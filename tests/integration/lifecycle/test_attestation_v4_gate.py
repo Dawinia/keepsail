@@ -60,16 +60,23 @@ def messages(envelope: dict[str, Any]) -> str:
 
 
 def situation_b(tmp_path: Path) -> tuple[PolicyRepo, dict[str, Any]]:
-    policy = v1_policy()
-    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "delivery", OLD_PROCESS)
-    return repo, deliver(repo, "delivery", OLD_PROCESS, policy, code_review=True, approved=True)
+    def build(root: Path) -> tuple[PolicyRepo, dict[str, Any]]:
+        policy = v1_policy()
+        repo, _ = PolicyRepo.approved(root, policy, "delivery", OLD_PROCESS)
+        return repo, deliver(repo, "delivery", OLD_PROCESS, policy, code_review=True,
+                             approved=True)
+
+    return PolicyRepo.prepared(tmp_path / "repo", "situation-b", build)
 
 
 def situation_c(tmp_path: Path, mode: str = "full") -> tuple[PolicyRepo, dict[str, Any]]:
-    policy = v2_policy(plan=OWNER_PROCESS, code_review=mode)
-    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "delivery", OWNER_PROCESS)
-    return repo, deliver(repo, "delivery", OWNER_PROCESS, policy, code_review=mode != "off",
-                         approved=True)
+    def build(root: Path) -> tuple[PolicyRepo, dict[str, Any]]:
+        policy = v2_policy(plan=OWNER_PROCESS, code_review=mode)
+        repo, _ = PolicyRepo.approved(root, policy, "delivery", OWNER_PROCESS)
+        return repo, deliver(repo, "delivery", OWNER_PROCESS, policy,
+                             code_review=mode != "off", approved=True)
+
+    return PolicyRepo.prepared(tmp_path / "repo", f"situation-c-{mode}", build)
 
 
 def retain_tampered(repo: PolicyRepo, mutate: Callable[[dict[str, Any]], None]) -> None:
@@ -95,8 +102,12 @@ def situation_a(tmp_path: Path) -> tuple[PolicyRepo, dict[str, Any], str]:
     The CLI grants no plan approval without a policy, so (a) is reached only by a
     delivery whose trusted base lost its policy after the lifecycle completed.
     """
+    return PolicyRepo.prepared(tmp_path / "repo", "situation-a", _build_situation_a)
+
+
+def _build_situation_a(root: Path) -> tuple[PolicyRepo, dict[str, Any], str]:
     policy = v1_policy()
-    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "delivery", OLD_PROCESS)
+    repo, _ = PolicyRepo.approved(root, policy, "delivery", OLD_PROCESS)
     (repo.root / "product.txt").write_text("delivery\n", encoding="utf-8")
     repo.commit("implement delivery")
     repo.record("delivery", ["product.txt"])

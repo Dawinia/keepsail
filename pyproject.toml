@@ -61,9 +61,6 @@ dev = [
   # Runs `decision check`'s import-graph contracts locally + in CI; not a
   # runtime dependency of the shipped product. See docs/knowledge/d-keepsail-core-is-base.md.
   "import-linter>=2.0",
-  # Test-only: the migration test builds the previous keepsail release, which
-  # verified Ed25519 signatures. The shipped product no longer depends on it.
-  "cryptography==50.0.2",
 ]
 
 [project.scripts]
