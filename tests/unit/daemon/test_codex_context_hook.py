@@ -352,8 +352,12 @@ def test_patch_gate_checks_entire_move_and_preserves_independent_work(
     assert decide(dependent_move, 2)["data"]["decision"] == "block"
     mixed = independent.replace("*** End Patch", "*** Delete File: src/db/old.py\n*** End Patch")
     assert decide(mixed, 2)["data"]["decision"] == "block"
-    assert decide(independent.replace("docs/independent.md", "../outside.md"), 2)["data"][
-        "decision"] == "block"
+    outside = decide(independent.replace("docs/independent.md", "../outside.md"))["data"]
+    assert outside["decision"] == "allow" and "outside" in outside["notice"]
+    both = independent.replace("*** End Patch", "*** Add File: ../outside.md\n+x\n*** End Patch")
+    assert decide(both)["data"]["notice"] == outside["notice"]
+    assert decide(mixed.replace("*** End Patch", "*** Add File: ../outside.md\n+x\n*** End Patch"),
+                  2)["data"]["decision"] == "block"
     assert decide("malformed patch", 2)["data"]["decision"] == "block"
 
     import json
@@ -375,9 +379,9 @@ def test_patch_gate_checks_entire_move_and_preserves_independent_work(
     for tool in ("Edit", "Write"):
         assert hook(tool, {"file_path": "docs/independent.md"}) == ""
         for tool_input in ({"file_path": "src/db/file.py", "command": independent},
-                           {"file_path": "../outside.md"}, {"command": independent},
-                           {"file_path": []}):
+                           {"command": independent}, {"file_path": []}):
             assert '"permissionDecision": "deny"' in hook(tool, tool_input)
+        assert "outside" in json.loads(hook(tool, {"file_path": "../outside.md"}))["systemMessage"]
         assert '"permissionDecision": "deny"' in hook(
             tool, {"file_path": "docs/independent.md"}, turn="wrong-root")
 

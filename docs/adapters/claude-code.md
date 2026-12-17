@@ -26,7 +26,11 @@ deny — that is how the harness blocks an `Edit` / `Write` without a CC
 plugin API: `keepsail-hook` decides **in-process** (asks which
 unfinished Change governs → `PreToolUseGate`), then exits `2` (block, stderr →
 model) or `0` (allow). When that cannot be established, because a Change's log
-cannot be read for example, it blocks and says what to repair. With the gate
+cannot be read for example, it blocks and says what to repair. A file that is
+not in this repository is judged by where it is, not by the state: outside every
+governed work tree it is allowed and the reason is shown to you as a `systemMessage`;
+in another governed work tree it is blocked
+([What the gate governs](../concepts.md#what-the-gate-governs)). With the gate
 disabled by `.harness/gate-disabled`, a bypass that could not be recorded is
 shown to you as a `systemMessage`. No background daemon required. JSON `permissionDecision: deny` would
 be cleaner but is blocked upstream (OPEN-ITEMS #3); exit-2 is the v0.1 fallback.

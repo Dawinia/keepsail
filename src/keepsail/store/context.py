@@ -37,7 +37,6 @@ from keepsail.core.knowledge import (
 )
 from keepsail.core.paths import (
     HarnessNotInitialized,
-    canonical_relpath,
     find_harness_root,
 )
 from keepsail.core.scope_match import resolve_commit
@@ -939,8 +938,8 @@ def context_gate_inputs(root: Path, change: str, session: str,
             exc, "hint", "Set KEEPSAIL_CHANGE_ID and start the task session."))
 
 
-def codex_patch_paths(root: Path, patch: Any) -> list[str]:
-    """Extract every file/move path from the selected native patch grammar."""
+def codex_patch_paths(patch: Any) -> list[str]:
+    """Every file/move path of the selected native patch grammar, as the patch names it."""
     if not isinstance(patch, str):
         raise KnowledgeError("patch text unavailable")
     lines = patch.splitlines()
@@ -951,11 +950,8 @@ def codex_patch_paths(root: Path, patch: Any) -> list[str]:
     def add(raw: str) -> None:
         if not raw or raw.strip() != raw or "\x00" in raw:
             raise KnowledgeError("invalid patch path")
-        path = canonical_relpath(root, raw)
-        if path in {None, "."}:
-            raise KnowledgeError("patch path outside workspace or unresolved")
-        if path not in paths:
-            paths.append(path)
+        if raw not in paths:
+            paths.append(raw)
 
     while i < len(lines) - 1:
         header = re.fullmatch(r"\*\*\* (Add|Update|Delete) File: (.+)", lines[i])

@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import glob
 from fnmatch import fnmatchcase
+from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
 if TYPE_CHECKING:
     from keepsail.store.context import EntryReadiness
 from keepsail.core.events import Event
+from keepsail.core.location import locate
 from keepsail.core.plan_paths import SLUG_PLACEHOLDER
 from keepsail.core.state import ChangeState
 from keepsail.gates import (
@@ -27,6 +29,8 @@ from keepsail.gates import (
     ProposedAction,
 )
 from keepsail.gates.decisions import (
+    LOCATION_DECISIONS,
+    LOCATION_SUGGESTIONS,
     PLAN_ARTIFACT_ALLOW_STATES,
     PLAN_PATH_ALLOW_STATES,
     PRE_TOOL_USE_DECISIONS,
@@ -34,6 +38,21 @@ from keepsail.gates.decisions import (
     SUGGESTIONS,
     entry_context_block,
 )
+
+
+def decide_location(root: Path, file: str | None) -> GateResult | None:
+    """The verdict that follows from where FILE really is (`LOCATION_DECISIONS`); None
+    when it is in this repository, or no file is named: the state then decides."""
+    if not file:
+        return None
+    location = locate(root, file)
+    if location not in LOCATION_DECISIONS:
+        return None
+    decision, reason = LOCATION_DECISIONS[location]
+    if decision == "allow":
+        return GateResult(decision=GateDecision.ALLOW, reason=reason, notice=f"keepsail: {reason}")
+    return GateResult(decision=GateDecision.BLOCK, reason=reason, blocked_action=f"edit {file}",
+                      suggested_action=LOCATION_SUGGESTIONS[location])
 
 
 class PreToolUseGate(Gate):

@@ -31,6 +31,10 @@ authoring-conformance advisory.
 
 - **PreToolUse gate** — blocks `apply_patch` (and `Edit` / `Write`) edits when the
   current lifecycle state forbids the mutation, via stdout `permissionDecision`.
+  With `--context`, where the hook sees the edited paths, files that are not in this
+  repository are judged by where they are
+  ([What the gate governs](../concepts.md#what-the-gate-governs)); one blocked path blocks
+  the whole patch.
 - **SessionStart** — emits developer context at the start of a session.
 - **Stop (turn-end feedback)** — runs the authoring-time conformance check for any
   ratified decision that opted in (`authoring_time: true`) and feeds a failure back
