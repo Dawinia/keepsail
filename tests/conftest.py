@@ -5,11 +5,20 @@
 # rootdir-only collection.
 
 import os
+import shlex
 from copy import deepcopy
 from pathlib import Path
 from shutil import copytree
 
 import pytest
+
+_DISTRIBUTION_OPTIONS = ("--numprocesses", "--dist", "--tx", "--maxprocesses")
+
+
+def _chooses_distribution(word):
+    if word.startswith("--"):
+        return word.split("=", 1)[0] in _DISTRIBUTION_OPTIONS
+    return word.startswith("-n") or word == "-d"
 
 
 def default_workers(config, environ, cpus):
@@ -25,6 +34,11 @@ def default_workers(config, environ, cpus):
     if environ.get("GITHUB_ACTIONS") == "true" or option.usepdb or option.collectonly:
         return None
     if option.numprocesses is not None or option.dist != "no" or option.tx or option.distload:
+        return None
+    # A distribution option the caller wrote, including `--dist no` or `-n 0`, is a choice.
+    words = [*config.invocation_params.args, *shlex.split(environ.get("PYTEST_ADDOPTS", "")),
+             *config.getini("addopts")]
+    if any(_chooses_distribution(str(word)) for word in words):
         return None
     if not any(Path(arg).is_dir() for arg in config.args):
         return None

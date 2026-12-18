@@ -572,12 +572,15 @@ def test_questionary_prompt_adapter_propagates_keyboard_interrupt(
 
 
 @pytest.mark.parametrize("prompt_name", ["checkbox", "text", "select"])
-@pytest.mark.parametrize("raises", [False, True])
+@pytest.mark.parametrize(("raises", "previous"), [(False, "previous"), (True, "previous"),
+                                                  (False, None), (True, None)])
 def test_questionary_cpr_guard_covers_prompt_construction_and_ask(
     monkeypatch: pytest.MonkeyPatch,
     prompt_name: str,
     raises: bool,
+    previous: str | None,
 ) -> None:
+    """The variable is set only while a prompt is built and asked, then restored or removed."""
     import questionary
 
     class _Question:
@@ -591,7 +594,10 @@ def test_questionary_cpr_guard_covers_prompt_construction_and_ask(
         assert os.environ["PROMPT_TOOLKIT_NO_CPR"] == "1"
         return _Question()
 
-    monkeypatch.setenv("PROMPT_TOOLKIT_NO_CPR", "previous")
+    if previous is None:
+        monkeypatch.delenv("PROMPT_TOOLKIT_NO_CPR", raising=False)
+    else:
+        monkeypatch.setenv("PROMPT_TOOLKIT_NO_CPR", previous)
     monkeypatch.setattr(questionary, prompt_name, construct)
     adapter = QuestionaryPromptAdapter()
 
@@ -608,7 +614,7 @@ def test_questionary_cpr_guard_covers_prompt_construction_and_ask(
     else:
         ask()
 
-    assert os.environ["PROMPT_TOOLKIT_NO_CPR"] == "previous"
+    assert os.environ.get("PROMPT_TOOLKIT_NO_CPR") == previous
 
 
 def test_keyboard_interrupt_from_line_input_propagates(tmp_path: Path) -> None:
@@ -877,6 +883,16 @@ def test_guided_preselects_and_labels_detected_options_and_disables_missing_prod
     assert result.choices.integrations == ("codex", "claude-code")
     assert result.choices.review_producers == ()
     assert dict(result.choices.review_models) == {}
+
+
+def test_guided_does_not_ask_for_integrations_given_on_the_command_line(tmp_path: Path) -> None:
+    prompts = _FakePromptAdapter(checkboxes=[()])
+    ui, _ = _guided_ui(prompts)
+
+    result = ui.collect(_request(tmp_path, integrations=("codex",)), _preflight())
+
+    assert "Integrations" not in [message for message, _ in prompts.checkbox_calls]
+    assert result.choices.integrations is None  # the initial choice stands; nothing was asked
 
 
 def test_guided_skips_producer_checkbox_when_every_producer_is_unavailable(
