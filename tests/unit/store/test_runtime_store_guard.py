@@ -61,8 +61,6 @@ RUNTIME_SEGMENTS = frozenset({
 EXCEPTIONS: dict[tuple[str, str], tuple[int, str]] = {
     ("adapters/framework/openspec.py", "changes"): (
         5, "openspec's own `openspec/changes/` artifact directory (framework input)"),
-    ("adapters/reviewer/codex_cli.py", "events.jsonl"): (
-        1, "the Codex CLI's own telemetry file inside a reviewer run directory"),
 }
 
 _PATH_CALLS = frozenset({"Path", "PurePath", "PurePosixPath", "PureWindowsPath", "joinpath",
@@ -186,7 +184,7 @@ def test_exceptions_are_still_needed() -> None:
 
 
 def test_an_excepted_segment_used_once_more_is_caught() -> None:
-    rel, segment = "adapters/reviewer/codex_cli.py", "events.jsonl"
+    rel, segment = "example.py", "events.jsonl"
     snippet = 'a = run / "events.jsonl"\nb = other / "events.jsonl"'
     assert len(scan(snippet, rel, exceptions={(rel, segment): (1, "x")})) == 1
 

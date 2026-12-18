@@ -2,7 +2,7 @@
 
 Within one CLI operation (``git_fact_scope``) immutable Git facts are reused:
 object-id keyed tree listings and blob bytes, a commit's ``.harness/`` listing,
-full-OID ``resolve_commit`` and OID ``is_ancestor``/``merge_base`` results.
+full-OID ``resolve_commit`` and ``merge_base_commit`` results.
 Mutable refs (``HEAD``, branch names) are never cached (the trusted base refs
 are resolved once per operation and pinned: ``approval._contract_base_candidates``),
 failed Git calls are never cached, and structural checks (regular file, UTF-8)

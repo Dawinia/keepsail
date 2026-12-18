@@ -156,11 +156,6 @@ def legacy_policy_path(root: Path) -> Path:
     return root / ".harness" / "policy.yaml"
 
 
-def review_checklists_path(root: Path) -> Path:
-    """`.harness/review-checklists.yaml` — review checklists (owner input)."""
-    return root / ".harness" / "review-checklists.yaml"
-
-
 def source_paths_path(root: Path) -> Path:
     """`.harness/source-paths.yaml` — product source path patterns (owner input)."""
     return root / ".harness" / "source-paths.yaml"

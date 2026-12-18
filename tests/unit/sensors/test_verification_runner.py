@@ -1439,9 +1439,8 @@ def test_baseline_scope_directory_entry_no_longer_covers_files_under_it(
 
 
 def test_covered_by_scope_prefix_is_segment_aware() -> None:
-    # `core.scope_match.covered_by_scope` survives for its remaining caller,
-    # `core/review_bundle.py` (.md selection for the review bundle) — a convenience,
-    # not a safety property. The verification baseline no longer uses it.
+    # Policy and knowledge scopes use prefix matching. The verification baseline
+    # uses exact paths.
     # A declared entry `src/foo` (no trailing slash) is treated as a directory:
     # it covers everything UNDER it on a path boundary...
     assert _covered_by_scope("src/foo/x.py", ["src/foo"]) is True

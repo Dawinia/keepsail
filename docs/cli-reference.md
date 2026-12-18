@@ -277,7 +277,7 @@ keepsail change start [OPTIONS] SLUG
 |-------|------|---------|-------------|
 | `SLUG` | text | *required* |  |
 | `--description` | text | `''` | Human-readable change description. |
-| `--framework` | {openspec\|spec-kit\|superpowers\|plain} | `'plain'` | Framework recorded on the event; selects which adapter resolves this change's spec and plan artifacts when a review contract is compiled, and so what a reviewer is shown. |
+| `--framework` | {openspec\|spec-kit\|superpowers\|plain} | `'plain'` | Record the framework used by this change on the intent event. |
 | `--as` | text | — | Author identity recorded on the event (default: env KEEPSAIL_ACTOR, else `git config user.email`, else `cli`). |
 
 **Exit codes:**

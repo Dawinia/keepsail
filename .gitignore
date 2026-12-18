@@ -19,6 +19,11 @@ private/
 .vscode/
 .idea/
 
+# Local indexes and research notes
+/.codegraph/
+/.memsearch/
+/docs/research/
+
 # Node (placeholder for future)
 node_modules/
 *.log

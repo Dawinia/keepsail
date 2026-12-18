@@ -17,7 +17,6 @@ from keepsail.core.git_objects import (
 )
 from keepsail.core.scope_match import (
     GitScopeError,
-    is_ancestor,
     merge_base_commit,
     resolve_commit,
 )
@@ -66,14 +65,13 @@ def test_object_ids_are_reused_but_refs_are_always_reread(repo, monkeypatch):
             assert regular_blob_text(root, first, ".harness/verification.yaml") == "checks: []\n"
             assert regular_blob_text(root, first, ".harness/review-recognition.yaml")
             assert resolve_commit(root, first) == first
-            assert is_ancestor(root, first, second)
             assert merge_base_commit(root, first, second) == first
         once = calls.total
         for _ in range(3):
             assert resolve_commit(root, "HEAD") == second
             assert regular_blob_text(root, "HEAD", ".harness/verification.yaml")
-    # One .harness listing, one persistent cat-file, rev-parse, is-ancestor, merge-base.
-    assert once == 5
+    # One .harness listing, one persistent cat-file, rev-parse and merge-base.
+    assert once == 4
     assert calls.named("cat-file") == 1
     # HEAD is mutable: every read re-runs rev-parse and ls-tree (blobs are OID-keyed).
     assert calls.total - once == 3 + 3
