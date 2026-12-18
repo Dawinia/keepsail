@@ -81,9 +81,8 @@ jobs:
           tests/integration/cli/test_verification.py
 
   delivery-policy-wheel:
-    # Exercise the installed artifact's risk-boundary acceptance (detection,
-    # complete difference, policy-acceptance/v1 shape) on the supported Python
-    # versions and native operating systems, without cryptography installed.
+    # Exercise risk-boundary acceptance (detection, complete difference and
+    # policy-acceptance/v1 shape) against the installed wheel on each platform.
     strategy:
       fail-fast: false
       matrix:

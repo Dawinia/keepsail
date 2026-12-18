@@ -1,5 +1,5 @@
 # src/keepsail/core/review_verdict.py
-"""Parse + validate a structured review verdict file (for `review approve/reject`).
+"""Historical review verdicts and shared Change event reading.
 
 Shape (YAML):
     bundle_digest: <str>
@@ -13,9 +13,6 @@ Shape (YAML):
         file: <str>
         summary: <str>
     prior_findings: ...     # slice-2 only; ignored here if present
-
-This module validates SHAPE; the emit-time CLI check (cli/review.py) layers on the
-freshness (digest) + coverage gates. Inferential quality is never checked here.
 """
 from __future__ import annotations
 
@@ -192,45 +189,6 @@ def read_change_events(log: ChangeLog, change_id: str | None = None, *,
     return out
 
 
-def derive_open_findings(events: list[Event], change_id: str) -> list[str]:
-    """Open-finding ids the next approve must dispose, in append order.
-
-    Walk every structured code-review result for the change in append order; per
-    verdict dispose its `prior_findings` ids FIRST, then add its `findings` ids
-    (discard-then-add → a resolved finding re-listed by a later result reopens).
-    Tolerant: entries with a missing/non-string `id` are skipped (the raw stream
-    can carry pre-validation payloads). See design slice-2 §4.D.
-
-    Only the new receipt protocol (`review_result_imported`) and the
-    `code_review_failed` rejection milestone carry authoritative open findings.
-    The unreleased legacy `review_verdict_recorded` cumulative-approve flow
-    allowed non-blocking findings on APPROVALS; folding those here would
-    retroactively reopen already-accepted findings and wedge an in-flight change
-    behind phantom dispositions, so it is deliberately excluded.
-    """
-    open_ids: dict[str, None] = {}  # ordered set: insertion-order preserved
-    for ev in events:
-        if ev.change_id != change_id:
-            continue
-        payload = ev.payload or {}
-        is_code_result = ev.type == "code_review_failed" or (
-            ev.type == "review_result_imported"
-            and payload.get("reviewer") == "code-reviewer"
-        )
-        if not is_code_result:
-            continue
-        verdict = payload.get("verdict") or {}
-        for pf in verdict.get("prior_findings") or []:
-            pid = pf.get("id") if isinstance(pf, dict) else None
-            if isinstance(pid, str):
-                open_ids.pop(pid, None)
-        for f in verdict.get("findings") or []:
-            fid = f.get("id") if isinstance(f, dict) else None
-            if isinstance(fid, str):
-                open_ids[fid] = None
-    return list(open_ids)
-
-
 def check_disposed(verdict: dict[str, Any], open_ids: list[str]) -> list[str]:
     """Return the open ids the verdict's `prior_findings` does NOT dispose (in order)."""
     disposed = {
@@ -252,11 +210,9 @@ def verdict_blocks(
     its highest FINDING severity vs ``blocking_severity`` (default caller passes
     ``major``): a finding at or above the threshold blocks, below it passes with
     the finding left open. A **plan-review** verdict keeps the original
-    checklist-``fail`` reject — plan findings are not harvested by
-    ``derive_open_findings`` / the report, so a "passed with it open" plan
-    finding would silently vanish; plan review must not relax. Shared by
-    round-close (aggregate verdict) and ``retained_sources`` (per-source verdict)
-    so the two never diverge. Never raises: unknown/non-scalar severities and
+    checklist-``fail`` reject because the report does not track open plan findings.
+    Round-close and ``retained_sources`` use the same rule for aggregate and
+    per-source verdicts. Never raises: unknown/non-scalar severities and
     non-list checklist/findings degrade to non-blocking members, never a crash.
     """
 

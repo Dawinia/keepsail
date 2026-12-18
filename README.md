@@ -154,7 +154,8 @@ matrix and `e2e`) and recorded with `keepsail checks import`; see the
 
 Run `pytest` for the whole suite. A local run over a directory uses half of the
 CPUs by default; pass `-n 0` to keep it in one process or `-n <count>` to choose.
-Naming a single test file always runs it in one process.
+Naming a single test file runs it in one process by default. Pass `-n <count>`
+to run it in parallel.
 
 ## License
 
