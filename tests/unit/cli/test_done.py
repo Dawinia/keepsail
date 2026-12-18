@@ -444,6 +444,35 @@ def test_done_pr_resolves_slug_and_runs(tmp_path: Path) -> None:
     assert types[-1] == "implementation_complete"
 
 
+def test_done_pr_gh_error_exits_4(tmp_path: Path) -> None:
+    """--pr + gh.GhError → exit 4 (EXIT_EXTERNAL_TOOL)."""
+    _init_in_progress(tmp_path, yaml_text=_PASS_YAML)
+    from keepsail.engineering import gh
+
+    with mock.patch(
+        VIEW_PR_DONE, side_effect=gh.GhError("gh pr view 42 failed (exit 1)")
+    ):
+        r = CliRunner().invoke(
+            main, ["--workspace", str(tmp_path), "done", "--pr", "42"]
+        )
+    assert r.exit_code == EXIT_EXTERNAL_TOOL, r.output
+    combined = r.output + (r.stderr or "")
+    assert "could not fetch PR" in combined
+    assert "implementation_complete" not in _event_types(tmp_path)
+
+
+def test_done_positional_wins_over_pr(tmp_path: Path) -> None:
+    """Positional + --pr both → positional wins; gh.view_pr is NOT called."""
+    _init_in_progress(tmp_path, yaml_text=_PASS_YAML)
+    with mock.patch(VIEW_PR_DONE) as m:
+        r = CliRunner().invoke(
+            main,
+            ["--workspace", str(tmp_path), "done", "my-change", "--pr", "42"],
+        )
+    assert r.exit_code == EXIT_OK, r.output
+    m.assert_not_called()
+
+
 def test_done_pr_no_metadata_block_exits_4(tmp_path: Path) -> None:
     """--pr but the PR body has no metadata block → exit 4 (precondition)."""
     _init_in_progress(tmp_path, yaml_text=_PASS_YAML)
@@ -494,33 +523,24 @@ def test_done_pr_malformed_block_exits_2(tmp_path: Path) -> None:
     assert "implementation_complete" not in _event_types(tmp_path)
 
 
-def test_done_pr_gh_error_exits_4(tmp_path: Path) -> None:
-    """--pr + gh.GhError → exit 4 (EXIT_EXTERNAL_TOOL)."""
+def test_done_pr_invalid_slug_format_exits_2(tmp_path: Path) -> None:
+    """Block + Change with invalid slug (slashes) → A6 gate → exit 2."""
     _init_in_progress(tmp_path, yaml_text=_PASS_YAML)
-    from keepsail.engineering import gh
-
-    with mock.patch(
-        VIEW_PR_DONE, side_effect=gh.GhError("gh pr view 42 failed (exit 1)")
-    ):
+    body = (
+        "<!-- keepsail:metadata -->\n"
+        "Change: feature/foo\n"
+        "Tier: Normal\n"
+        "Verification: passed\n"
+        "<!-- /keepsail:metadata -->\n"
+    )
+    with mock.patch(VIEW_PR_DONE, return_value={"body": body}):
         r = CliRunner().invoke(
             main, ["--workspace", str(tmp_path), "done", "--pr", "42"]
         )
-    assert r.exit_code == EXIT_EXTERNAL_TOOL, r.output
+    assert r.exit_code == EXIT_VALIDATION, r.output
     combined = r.output + (r.stderr or "")
-    assert "could not fetch PR" in combined
+    assert "feature/foo" in combined
     assert "implementation_complete" not in _event_types(tmp_path)
-
-
-def test_done_positional_wins_over_pr(tmp_path: Path) -> None:
-    """Positional + --pr both → positional wins; gh.view_pr is NOT called."""
-    _init_in_progress(tmp_path, yaml_text=_PASS_YAML)
-    with mock.patch(VIEW_PR_DONE) as m:
-        r = CliRunner().invoke(
-            main,
-            ["--workspace", str(tmp_path), "done", "my-change", "--pr", "42"],
-        )
-    assert r.exit_code == EXIT_OK, r.output
-    m.assert_not_called()
 
 
 def test_done_pr_block_missing_change_field_exits_4(tmp_path: Path) -> None:
@@ -539,26 +559,6 @@ def test_done_pr_block_missing_change_field_exits_4(tmp_path: Path) -> None:
     assert r.exit_code == EXIT_EXTERNAL_TOOL, r.output
     combined = r.output + (r.stderr or "")
     assert "Change" in combined
-    assert "implementation_complete" not in _event_types(tmp_path)
-
-
-def test_done_pr_invalid_slug_format_exits_2(tmp_path: Path) -> None:
-    """Block + Change with invalid slug (slashes) → A6 gate → exit 2."""
-    _init_in_progress(tmp_path, yaml_text=_PASS_YAML)
-    body = (
-        "<!-- keepsail:metadata -->\n"
-        "Change: feature/foo\n"
-        "Tier: Normal\n"
-        "Verification: passed\n"
-        "<!-- /keepsail:metadata -->\n"
-    )
-    with mock.patch(VIEW_PR_DONE, return_value={"body": body}):
-        r = CliRunner().invoke(
-            main, ["--workspace", str(tmp_path), "done", "--pr", "42"]
-        )
-    assert r.exit_code == EXIT_VALIDATION, r.output
-    combined = r.output + (r.stderr or "")
-    assert "feature/foo" in combined
     assert "implementation_complete" not in _event_types(tmp_path)
 
 

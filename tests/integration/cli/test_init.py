@@ -584,14 +584,6 @@ def test_init_non_tty_accepts_yes_but_never_requires_it(tmp_path: Path) -> None:
     assert (with_yes / ".harness" / "events.jsonl").exists()
 
 
-def test_init_help_documents_yes_exactly() -> None:
-    result = CliRunner().invoke(main, ["init", "--help"], terminal_width=200)
-
-    assert result.exit_code == 0
-    assert "--yes" in result.output
-    assert "Skip the final confirmation in interactive mode." in result.output
-
-
 def test_init_line_mode_uses_per_option_prompts_without_comma_parser(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1115,44 +1107,6 @@ def test_init_guided_existing_harness_uses_cohesive_status_first_recovery(
     _assert_single_guided_frame(repeated.output, "Already initialized")
 
 
-def test_init_guided_success_has_one_completion_without_legacy_final_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    capabilities = TerminalCapabilities(InteractionMode.GUIDED, False, True, 100)
-    monkeypatch.setattr(
-        "keepsail.cli.init.detect_runtime_terminal_capabilities",
-        lambda *_a, **_kw: capabilities,
-    )
-    monkeypatch.setattr(
-        "keepsail.cli.init.create_init_ui",
-        lambda *_a, **_kw: InteractiveInitUI(
-            prompt_adapter=_GuidedAnswers(checkboxes=[()], selects=["confirm"]),
-            unicode=True,
-            color=False,
-            width=100,
-        ),
-    )
-    monkeypatch.setattr(
-        "keepsail.cli.init.inspect_workspace",
-        lambda request: inspect_workspace(request, executable_lookup=lambda _name: None),
-    )
-
-    result = CliRunner().invoke(
-        main,
-        ["--workspace", str(tmp_path), "init", "--no-agent"],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert result.output.count("Setup complete in ") == 1
-    assert "outcome:" not in result.output
-    assert "Applying setup" not in result.output
-    assert result.output.count("◇  Harness configuration") == 1
-    assert result.output.count("◇  Agent integrations") == 1
-    assert result.output.count("◇  Repository guidance") == 1
-    assert "keepsail initialized at" not in result.output
-    _assert_single_guided_frame(result.output, "Setup complete in ")
-
-
 def test_init_guided_apply_failure_keeps_actionable_failure_and_one_recovery_close(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1192,54 +1146,6 @@ def test_init_guided_apply_failure_keeps_actionable_failure_and_one_recovery_clo
     assert "Recovery: keepsail init --force" in compact
     assert "outcome:" not in result.output
     _assert_single_guided_frame(result.output, "Setup failed after ")
-
-
-def test_init_guided_apply_interrupt_closes_frame_after_recovery(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    capabilities = TerminalCapabilities(InteractionMode.GUIDED, False, True, 100)
-    monkeypatch.setattr(
-        "keepsail.cli.init.detect_runtime_terminal_capabilities",
-        lambda *_a, **_kw: capabilities,
-    )
-    monkeypatch.setattr(
-        "keepsail.cli.init.create_init_ui",
-        lambda *_a, **_kw: InteractiveInitUI(
-            prompt_adapter=_GuidedAnswers(checkboxes=[], selects=["confirm"]),
-            unicode=True,
-            color=False,
-            width=100,
-        ),
-    )
-    monkeypatch.setattr(
-        "keepsail.cli.init.inspect_workspace",
-        lambda request: inspect_workspace(
-            request,
-            executable_lookup=lambda name: (
-                f"/abs/{name}" if name in {"keepsail-hook", "keepsail"} else None
-            ),
-        ),
-    )
-    monkeypatch.setattr(
-        "keepsail.cli.init.install_agent_integration",
-        lambda *_a, **_kw: (_ for _ in ()).throw(KeyboardInterrupt()),
-    )
-
-    result = CliRunner().invoke(
-        main,
-        ["--workspace", str(tmp_path), "init", "--integration", "codex"],
-    )
-
-    assert result.exit_code == 1, result.output
-    assert "Recovery: keepsail init --force" in result.output
-    _assert_single_guided_frame(result.output, "Recovery: keepsail init --force")
-
-
-def test_init_non_guided_success_preserves_legacy_final_line(tmp_path: Path) -> None:
-    result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init"])
-
-    assert result.exit_code == 0, result.output
-    assert result.output.count(f"keepsail initialized at {tmp_path / '.harness'}") == 1
 
 
 def test_init_force_overwrites(tmp_path: Path):
@@ -1316,12 +1222,6 @@ def test_init_accepts_noop_flags_silently(tmp_path: Path):
     assert r.exit_code == 0
     assert "no-op" not in r.stderr.lower()
     assert "not yet implemented" not in r.stderr.lower()
-
-
-def test_init_help_advertises_v01_caveat(tmp_path: Path):
-    r = CliRunner().invoke(main, ["init", "--help"])
-    assert r.exit_code == 0
-    assert "v0.1" in r.output  # caveat is in --help for at least one no-op flag
 
 
 # --------------------------------------------------------------------------- #

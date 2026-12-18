@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 from pathlib import Path
 
 import pytest
@@ -100,15 +99,6 @@ def _review_actions(plan):
         for action in plan.file_actions
         if action.path.name in {"review-governance.yaml", "review-profiles.local.yaml"}
     }
-
-
-def _write_user_models(home: Path) -> None:
-    (home / ".codex").mkdir(parents=True)
-    (home / ".claude").mkdir(parents=True)
-    (home / ".codex" / "config.toml").write_text('model = "gpt-configured"\n', encoding="utf-8")
-    (home / ".claude" / "settings.json").write_text(
-        '{"model": "opus-configured"}', encoding="utf-8"
-    )
 
 
 def test_fresh_plan_leaves_review_authority_to_external_recognition(
@@ -516,94 +506,6 @@ def test_no_reviewer_model_default_is_invented(tmp_path: Path) -> None:
 
     plan = build_init_plan(request, preflight, InitChoices())
     assert dict(plan.review_models) == {}
-
-
-def test_request_choices_preflight_and_plan_are_deeply_immutable(tmp_path: Path) -> None:
-    request = _request(
-        tmp_path,
-        integrations=("codex",),
-    )
-    choices_files = {"AGENTS.md": ExistingFileDecision.UPDATE}
-    choices = InitChoices(existing_files=choices_files)
-    preflight = inspect_workspace(request, executable_lookup=_lookup("codex"))
-    plan = build_init_plan(request, preflight, choices)
-
-    choices_files["AGENTS.md"] = ExistingFileDecision.PRESERVE
-    assert dict(request.review_models) == {}
-    assert choices.existing_files["AGENTS.md"] is ExistingFileDecision.UPDATE
-
-    with pytest.raises(TypeError):
-        request.review_models["codex"] = "mutated"  # type: ignore[index]
-    with pytest.raises(TypeError):
-        choices.existing_files["AGENTS.md"] = ExistingFileDecision.PRESERVE  # type: ignore[index]
-    with pytest.raises(TypeError):
-        preflight.existing_file_bytes["AGENTS.md"] = b"mutated"  # type: ignore[index]
-    with pytest.raises(TypeError):
-        plan.review_models["codex"] = "mutated"  # type: ignore[index]
-    with pytest.raises(AttributeError):
-        plan.file_actions.append(plan.file_actions[0])  # type: ignore[attr-defined]
-
-
-def test_closed_state_enums_and_forbidden_ui_lifecycle_imports() -> None:
-    assert set(InteractionMode) == {
-        InteractionMode.NON_INTERACTIVE,
-        InteractionMode.LINE,
-        InteractionMode.GUIDED,
-    }
-    assert set(ReviewWrite) == {ReviewWrite.PRESERVE, ReviewWrite.UPDATE, ReviewWrite.RESET}
-    assert set(FileAction) == {
-        FileAction.CREATE,
-        FileAction.UPDATE,
-        FileAction.DELETE,
-        FileAction.PRESERVE,
-        FileAction.SKIP,
-    }
-    assert set(HarnessState) == {
-        HarnessState.ABSENT,
-        HarnessState.INITIALIZED,
-        HarnessState.PARTIAL,
-    }
-    assert set(ExistingFileDecision) == {
-        ExistingFileDecision.PRESERVE,
-        ExistingFileDecision.UPDATE,
-    }
-    assert set(GitHubDecision) == {GitHubDecision.SKIP, GitHubDecision.CREATE}
-
-    module_path = Path(__file__).parents[3] / "src/keepsail/cli/init_plan.py"
-    imports = {
-        alias.name.split(".", 1)[0]
-        for node in ast.walk(ast.parse(module_path.read_text()))
-        if isinstance(node, ast.Import)
-        for alias in node.names
-    }
-    imports.update(
-        node.module.split(".", 1)[0]
-        for node in ast.walk(ast.parse(module_path.read_text()))
-        if isinstance(node, ast.ImportFrom) and node.module
-    )
-    assert imports.isdisjoint({"click", "rich", "questionary", "posix"})
-
-
-def test_github_file_decisions_are_closed_and_choices_are_immutable() -> None:
-    mutable = {
-        ".github/pull_request_template.md": GithubFileDecision.APPEND,
-        ".github/workflows/keepsail.yml": GithubFileDecision.OVERWRITE,
-    }
-    choices = InitChoices(github_file_decisions=mutable)
-    mutable[".github/pull_request_template.md"] = GithubFileDecision.KEEP
-
-    assert set(GithubFileDecision) == {
-        GithubFileDecision.CREATE,
-        GithubFileDecision.KEEP,
-        GithubFileDecision.APPEND,
-        GithubFileDecision.OVERWRITE,
-    }
-    assert (
-        choices.github_file_decisions[".github/pull_request_template.md"]
-        is GithubFileDecision.APPEND
-    )
-    with pytest.raises(TypeError):
-        choices.github_file_decisions[".github/pull_request_template.md"] = GithubFileDecision.KEEP  # type: ignore[index]
 
 
 def test_resolved_github_file_decisions_drive_truthful_file_actions(

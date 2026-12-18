@@ -4,10 +4,55 @@
 # you add `tests/utils.py`; remove `__init__.py` files if you prefer
 # rootdir-only collection.
 
+import os
+import shlex
 from copy import deepcopy
+from pathlib import Path
 from shutil import copytree
 
 import pytest
+
+_DISTRIBUTION_OPTIONS = ("--numprocesses", "--dist", "--tx", "--maxprocesses")
+
+
+def _chooses_distribution(word):
+    if word.startswith("--"):
+        return word.split("=", 1)[0] in _DISTRIBUTION_OPTIONS
+    return word.startswith("-n") or word == "-d"
+
+
+def default_workers(config, environ, cpus):
+    """How many xdist workers to start by default; None leaves the run as requested.
+
+    Most of the suite's time is spent starting git, and half the CPUs already saturate
+    the machine. Single files stay in this process, where output and debuggers work.
+    GitHub Actions runs the required checks and keeps exactly the command it was given.
+    """
+    if not config.pluginmanager.hasplugin("xdist") or hasattr(config, "workerinput"):
+        return None
+    option = config.option
+    if environ.get("GITHUB_ACTIONS") == "true" or option.usepdb or option.collectonly:
+        return None
+    if option.numprocesses is not None or option.dist != "no" or option.tx or option.distload:
+        return None
+    # A distribution option the caller wrote, including `--dist no` or `-n 0`, is a choice.
+    words = [*config.invocation_params.args, *shlex.split(environ.get("PYTEST_ADDOPTS", "")),
+             *config.getini("addopts")]
+    if any(_chooses_distribution(str(word)) for word in words):
+        return None
+    if not any(Path(arg).is_dir() for arg in config.args):
+        return None
+    workers = (cpus or 1) // 2
+    return workers if workers > 1 else None
+
+
+@pytest.hookimpl(tryfirst=True)  # before xdist's own hook reads the options
+def pytest_cmdline_main(config):
+    workers = default_workers(config, os.environ, os.cpu_count())
+    if workers is not None:
+        config.option.numprocesses = workers
+        # The heaviest tests sit next to each other; an idle worker must be able to take some.
+        config.option.dist = "worksteal"
 
 
 @pytest.fixture(scope="session")

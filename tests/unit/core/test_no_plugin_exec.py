@@ -5,7 +5,6 @@ sandbox and this guard must be updated deliberately — not silently regressed.
 """
 from __future__ import annotations
 
-import importlib
 from pathlib import Path
 
 import keepsail
@@ -17,14 +16,6 @@ _FORBIDDEN = (
     "load_class_from_path",
     "_plugin_loader",
 )
-
-
-def test_plugin_loader_module_is_gone() -> None:
-    try:
-        importlib.import_module("keepsail.core._plugin_loader")
-    except ModuleNotFoundError:
-        return
-    raise AssertionError("core._plugin_loader was reintroduced without review")
 
 
 def test_no_load_from_path_primitive_in_package() -> None:

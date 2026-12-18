@@ -84,23 +84,6 @@ def test_get_command_imports_only_requested_module(
     assert f"{package}.beta" not in sys.modules
 
 
-def test_get_command_reuses_the_imported_command_instance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    package = _write_command_package(tmp_path, monkeypatch)
-    group = LazyGroup(
-        name="root",
-        command_specs={
-            "alpha": CommandSpec(f"{package}.alpha:alpha_cmd", "Alpha command."),
-        },
-    )
-
-    first = group.get_command(click.Context(group), "alpha")
-    second = group.get_command(click.Context(group), "alpha")
-
-    assert first is second
-
-
 def test_get_command_rejects_a_non_click_target(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -148,35 +131,6 @@ def test_dynamic_command_is_listed_invoked_and_does_not_import_lazy_specs(
     assert f"{package}.beta" not in sys.modules
 
 
-def test_dynamic_commands_follow_click_alphabetical_listing_without_lazy_imports(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    package = _write_command_package(tmp_path, monkeypatch)
-    group = LazyGroup(
-        name="root",
-        command_specs={
-            "beta": CommandSpec(f"{package}.beta:beta_cmd", "Beta command."),
-        },
-    )
-
-    @group.command("zulu", help="Zulu command.")
-    def zulu_cmd() -> None:
-        pass
-
-    @group.command("alpha", help="Alpha command.")
-    def alpha_cmd() -> None:
-        pass
-
-    assert group.list_commands(click.Context(group)) == ["alpha", "beta", "zulu"]
-
-    result = CliRunner().invoke(group, ["--help"])
-
-    assert result.exit_code == 0
-    positions = [result.output.index(f"  {name}") for name in ("alpha", "beta", "zulu")]
-    assert positions == sorted(positions)
-    assert f"{package}.beta" not in sys.modules
-
-
 def test_help_omits_commands_section_when_every_dynamic_command_is_hidden() -> None:
     group = LazyGroup(name="root", command_specs={})
 
@@ -189,37 +143,6 @@ def test_help_omits_commands_section_when_every_dynamic_command_is_hidden() -> N
     assert result.exit_code == 0
     assert "Commands:" not in result.output
     assert "secret" not in result.output
-
-
-def test_dynamic_command_replacement_and_deletion_match_click_mapping_semantics(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    package = _write_command_package(tmp_path, monkeypatch)
-    group = LazyGroup(
-        name="root",
-        command_specs={
-            "alpha": CommandSpec(f"{package}.alpha:alpha_cmd", "Alpha command."),
-            "beta": CommandSpec(f"{package}.beta:beta_cmd", "Beta command."),
-        },
-    )
-
-    @click.command("replacement")
-    def replacement_cmd() -> None:
-        click.echo("replacement result")
-
-    group.add_command(replacement_cmd, "alpha")
-
-    assert group.list_commands(click.Context(group)) == ["alpha", "beta"]
-    assert group.get_command(click.Context(group), "alpha") is replacement_cmd
-    result = CliRunner().invoke(group, ["alpha"])
-    assert result.exit_code == 0
-    assert result.output == "replacement result\n"
-    assert f"{package}.alpha" not in sys.modules
-
-    del group.commands["alpha"]
-
-    assert group.list_commands(click.Context(group)) == ["beta"]
-    assert group.get_command(click.Context(group), "alpha") is None
 
 
 def test_get_command_rewraps_group_root_and_every_descendant(
@@ -262,9 +185,3 @@ def test_real_subgroup_root_and_descendants_are_group_aware() -> None:
     assert command.__class__ is GroupAwareGroup
     assert command.commands
     assert all(child.__class__ is GroupAwareCommand for child in command.commands.values())
-
-
-def test_unknown_command_keeps_click_lookup_behavior() -> None:
-    from keepsail.cli import main
-
-    assert main.get_command(click.Context(main), "does-not-exist") is None

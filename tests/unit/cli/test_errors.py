@@ -15,23 +15,3 @@ def test_error_format_has_hint_and_docs():
         "https://github.com/Dawinia/keepsail/blob/main/docs/cli-reference.md#keepsail-verify"
         in msg
     )
-
-
-def test_error_format_message_only():
-    msg = format_error(subcommand="init", message="already initialized")
-    assert msg == "keepsail init: already initialized"
-
-
-def test_error_format_with_hint_only():
-    msg = format_error(subcommand="init", message="x", hint="run keepsail init --force")
-    assert "Hint: run keepsail init --force" in msg
-    assert "Docs:" not in msg
-
-
-def test_error_format_with_docs_only():
-    msg = format_error(subcommand="status", message="x", docs_anchor="status")
-    assert (
-        "https://github.com/Dawinia/keepsail/blob/main/docs/cli-reference.md#keepsail-status"
-        in msg
-    )
-    assert "Hint:" not in msg

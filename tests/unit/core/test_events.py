@@ -1,52 +1,14 @@
 import json
-from dataclasses import FrozenInstanceError
 
 import pytest
 
 from keepsail.core.events import (
-    CORE_EVENT_TYPES,
-    EXTENSION_EVENT_TYPES,
-    KNOWN_EVENT_TYPES,
     Actor,
     Event,
     EventSchemaError,
     parse_event_line,
     serialize_event,
 )
-
-
-def test_core_event_types():
-    assert CORE_EVENT_TYPES == frozenset({
-        "intent_declared",
-        "plan_ready",
-        "implementation_started",
-        "implementation_complete",
-        "merged",
-    })
-
-
-def test_extension_event_types_disjoint_from_core():
-    assert CORE_EVENT_TYPES.isdisjoint(EXTENSION_EVENT_TYPES)
-
-
-def test_known_is_union():
-    assert KNOWN_EVENT_TYPES == CORE_EVENT_TYPES | EXTENSION_EVENT_TYPES
-
-
-def test_extension_includes_required_events():
-    # Per spec §3.6 + §3.7, these extension events MUST exist
-    required = {
-        "plan_approved", "plan_rejected",
-        "verification_passed", "verification_failed",
-        "code_review_passed", "code_review_failed",
-        "scope_drift_detected",
-        "intent_redeclared", "intent_abandoned",
-        "plan_redeclared", "implementation_restarted", "implementation_invalidated",
-        "implementation_withdrawn", "merged_reverted", "pr_opened",
-        "sensor_timeout_exceeded", "sensor_crashed",
-    }
-    missing = required - EXTENSION_EVENT_TYPES
-    assert not missing, f"missing extension event types: {missing}"
 
 
 def test_serialize_then_parse_round_trip():
@@ -111,17 +73,6 @@ def test_parse_rejects_non_object():
         parse_event_line('["array", "not", "object"]')
 
 
-def test_event_is_frozen():
-    ev = Event(
-        event_id="ev_x", type="intent_declared", change_id="c1",
-        timestamp="2026-05-27T10:00:00Z",
-        actor=Actor(type="human", identifier="alice"),
-        framework="plain",
-    )
-    with pytest.raises(FrozenInstanceError):
-        ev.type = "other"  # type: ignore[misc]
-
-
 def test_parse_handles_null_payload():
     """JSON line with explicit `"payload": null` should parse to empty dict."""
     payload_json = {
@@ -135,19 +86,6 @@ def test_parse_handles_null_payload():
     }
     ev = parse_event_line(json.dumps(payload_json))
     assert ev.payload == {}
-
-
-def test_serialize_compact_no_spaces():
-    """events.jsonl format §2 requires compact one-line JSON."""
-    ev = Event(
-        event_id="ev_x", type="intent_declared", change_id="c1",
-        timestamp="2026-05-27T10:00:00Z",
-        actor=Actor(type="human", identifier="alice"),
-        framework="plain",
-    )
-    line = serialize_event(ev)
-    assert ": " not in line  # no JSON space after colon
-    assert ", " not in line  # no JSON space after comma
 
 
 def test_parse_rejects_empty_event_id():

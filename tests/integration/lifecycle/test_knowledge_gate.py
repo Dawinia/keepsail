@@ -141,14 +141,28 @@ def gate_workspace(from_template) -> Workspace:
     return from_template("knowledge-gate", build_gate_workspace)
 
 
-def test_full_delivery_passes_and_the_gate_reads_only_base_and_head(gate_workspace, monkeypatch):
+ATTESTATION = ".harness/attestations/v4/change-a.jsonl"
+
+
+@pytest.fixture
+def delivered_workspace(from_template) -> Workspace:
+    """change-a implemented, reviewed and attested (built once per process)."""
+    def build(root: Path) -> Workspace:
+        w = build_gate_workspace(root)
+        implement(w)
+        w.deliver()
+        complete(w)
+        return w
+
+    return from_template("knowledge-gate-delivered", build)
+
+
+def test_full_delivery_passes_and_the_gate_reads_only_base_and_head(delivered_workspace,
+                                                                    monkeypatch):
     from keepsail.core import knowledge_records
 
-    w = gate_workspace
-    implement(w)
-    w.deliver()
-    att = complete(w)
-    record = parse_v4_line(att.read_bytes())["lifecycle"]
+    w = delivered_workspace
+    record = parse_v4_line((w.root / ATTESTATION).read_bytes())["lifecycle"]
     assert record["knowledge_checkpoint"]["schema_version"] == "knowledge-trace/v1"
     assert any(row["type"] == "knowledge_supplied" for row in record["lifecycle"])
     seen: list[str] = []
@@ -215,11 +229,9 @@ def test_exemption_needs_owner_authorization_and_reaches_the_gate(gate_workspace
     assert result.ok, result.blockers
 
 
-def test_gate_rejects_a_direct_edit_of_a_recognized_record(gate_workspace):
-    w = gate_workspace
-    implement(w)
-    w.deliver()
-    att = complete(w)
+def test_gate_rejects_a_direct_edit_of_a_recognized_record(delivered_workspace):
+    w = delivered_workspace
+    att = w.root / ATTESTATION
     path = w.root / "docs/knowledge/database-choice.md"
     path.write_text(
         path.read_text(encoding="utf-8").replace("authority: constraint", "authority: guidance"),
@@ -234,11 +246,9 @@ def test_gate_rejects_a_direct_edit_of_a_recognized_record(gate_workspace):
         )
 
 
-def test_gate_rejects_deleting_a_record(gate_workspace):
-    w = gate_workspace
-    implement(w)
-    w.deliver()
-    att = complete(w)
+def test_gate_rejects_deleting_a_record(delivered_workspace):
+    w = delivered_workspace
+    att = w.root / ATTESTATION
     git(w.root, "rm", "-q", "docs/knowledge/database-choice.md")
     git(w.root, "commit", "-qm", "delete the constraint")
     lifecycle = replay(att)
@@ -249,11 +259,9 @@ def test_gate_rejects_deleting_a_record(gate_workspace):
         )
 
 
-def test_gate_refuses_a_retired_knowledge_checkpoint_in_a_new_attestation(gate_workspace):
-    w = gate_workspace
-    implement(w)
-    w.deliver()
-    att = complete(w)
+def test_gate_refuses_a_retired_knowledge_checkpoint_in_a_new_attestation(delivered_workspace):
+    w = delivered_workspace
+    att = w.root / ATTESTATION
     from keepsail.core.approval import digest_record
 
     snapshot = parse_v4_line(att.read_bytes())["lifecycle"]
@@ -319,13 +327,11 @@ def test_gate_rejects_a_record_recognized_in_another_unmerged_change(gate_worksp
         )
 
 
-def test_a_candidate_filed_after_the_attestation_needs_a_new_close_out(gate_workspace):
+def test_a_candidate_filed_after_the_attestation_needs_a_new_close_out(delivered_workspace):
     """Filing stays free of authority, but the Change's close-out must list it
     (docs/plans/2026-12-04-knowledge-capture-and-decay.md, CAPTURE)."""
-    w = gate_workspace
-    implement(w)
-    w.deliver()
-    att = complete(w)
+    w = delivered_workspace
+    att = w.root / ATTESTATION
     write_record(
         w.root,
         version(knowledge_id="later-idea", body="Maybe cache"),

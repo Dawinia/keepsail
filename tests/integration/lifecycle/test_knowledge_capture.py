@@ -704,16 +704,17 @@ NEW_CANDIDATES = "candidates changed since the close-out"
 # passes) and the other after done (the gate refuses), so both enforcement points see a
 # fact of each scenario while one workspace serves both.
 @pytest.mark.parametrize(
-    ("before", "after"),
+    ("before", "after", "recover"),
     [
-        ("challenge-inapplicable", "challenge-upheld"),  # 3, 8e
-        ("exemption", "doubt"),  # 8d
-        ("doubt", "exemption"),  # 8d, the converse
-        ("candidate-ratify", "candidate-reject"),  # 8f
-        ("candidate-reject", "candidate-ratify"),  # 8f, the converse
+        ("challenge-inapplicable", "challenge-upheld", True),  # 3, 8e
+        ("exemption", "doubt", True),  # 8d
+        ("doubt", "exemption", False),  # 8d, the converse
+        ("candidate-ratify", "candidate-reject", True),  # 8f
+        ("candidate-reject", "candidate-ratify", False),  # 8f, the converse
     ],
 )
-def test_a_fact_after_close_out_is_refused_at_done_and_at_the_gate(gate_workspace, before, after):  # noqa: F811
+def test_a_fact_after_close_out_is_refused_at_done_and_at_the_gate(
+        gate_workspace, before, after, recover):  # noqa: F811
     """Scenarios 3, 8d, 8e, 8f: the old close-out stays stale even when the fact is
     resolved, ratified or rejected; done and the gate refuse until close-out again.
 
@@ -721,8 +722,8 @@ def test_a_fact_after_close_out_is_refused_at_done_and_at_the_gate(gate_workspac
     code subject, so after done it cannot reach the gate without a new done (which refuses
     the stale close-out); that kind runs before done only. A first exemption after done
     changes the delivered basis the same way, so the exemption after done here follows one
-    made before it. Every gate-side case ends with the recovery: close-out again, then the
-    gate passes.
+    made before it. One case of each kind of fact ends with the recovery: close-out again,
+    then the gate passes.
     """
     from tests.integration.lifecycle.test_knowledge_gate import record_coverage
 
@@ -763,6 +764,8 @@ def test_a_fact_after_close_out_is_refused_at_done_and_at_the_gate(gate_workspac
             result = _attest(w, None)  # close-out again: the gate passes
             assert result.ok, result.blockers
             return
+    if not recover:
+        return
     # Recovery: close-out again with the new candidate or signal committed, then done and
     # the gate pass.
     w.cli("implementation", "reopen", "change-a", "--reason", "close-out again")

@@ -323,6 +323,7 @@ def test_removing_the_legacy_authority_file_needs_no_acceptance(tmp_path):
     status = repo.ok("status")
     assert "no longer used and can be deleted" in status.output
     repo.approve("cleanup", OWNER_PROCESS, policy)
+    assert "no longer used and can be deleted" in repo.cli("verify", "cleanup").output
     (repo.harness / "policy-authority.yaml").unlink()
     repo.commit("delete the legacy authority file")
     repo.record("cleanup", [".harness/policy-authority.yaml"])

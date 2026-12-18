@@ -152,6 +152,10 @@ the GitHub CI jobs named in `.harness/verification.yaml` (`lint`, the `pytest`
 matrix and `e2e`) and recorded with `keepsail checks import`; see the
 [CLI reference](docs/cli-reference.md).
 
+Run `pytest` for the whole suite. A local run over a directory uses half of the
+CPUs by default; pass `-n 0` to keep it in one process or `-n <count>` to choose.
+Naming a single test file always runs it in one process.
+
 ## License
 
 [MIT](LICENSE).

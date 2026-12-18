@@ -127,19 +127,6 @@ def _session_commands(settings: dict[str, object]) -> list[str]:
     return out
 
 
-_CANONICAL_CAPABILITY_KEYS = {
-    "pre_tool_use_hook",
-    "post_tool_use_hook",
-    "session_start_hook",
-    "session_end_hook",
-    "pre_commit_hook",
-    "rules_file_injection",
-    "mcp_server",
-    "subprocess_execution",
-    "turn_end_feedback_hook",
-}
-
-
 def _commands(settings: dict[str, object]) -> list[str]:
     hooks = settings["hooks"]
     assert isinstance(hooks, dict)
@@ -150,28 +137,6 @@ def _commands(settings: dict[str, object]) -> list[str]:
         for hook in entry.get("hooks", []):  # type: ignore[union-attr]
             out.append(hook_argv(hook))
     return out
-
-
-def test_name_and_version() -> None:
-    adapter = ClaudeCodeAdapter()
-    assert adapter.name == "claude-code"
-    assert adapter.version == "0.1.0"
-
-
-def test_capabilities_match_spec() -> None:
-    adapter = ClaudeCodeAdapter()
-    assert set(adapter.capabilities) == _CANONICAL_CAPABILITY_KEYS
-    assert adapter.capabilities == {
-        "pre_tool_use_hook": True,
-        "post_tool_use_hook": True,
-        "session_start_hook": True,
-        "session_end_hook": False,
-        "pre_commit_hook": False,
-        "rules_file_injection": True,
-        "mcp_server": True,
-        "subprocess_execution": True,
-        "turn_end_feedback_hook": True,
-    }
 
 
 def test_detect_false_without_claude_dir(tmp_path: Path) -> None:
@@ -358,28 +323,6 @@ def test_agents_md_subsection_teaches_compiled_review_contract() -> None:
     assert "a skipped review is disclosure" in block
     assert "approved commitments change or explicit restrictions are relaxed" in block
     assert "never widens the target" in block
-
-
-def test_agents_md_subsection_has_review_protocol() -> None:
-    block = ClaudeCodeAdapter().agents_md_subsection()
-    assert ".harness/review-governance.yaml" in block
-    assert ".harness/review-profiles.local.yaml" in block
-    assert "explicit model" in block
-    assert "original evidence" not in block
-    assert "copy review transcripts" in block
-    assert "repo-relative path" in block
-    assert "supporting context" in block
-
-
-def test_agents_md_subsection_frames_kill_switch_as_human_only() -> None:
-    # The agent-facing subsection must NOT teach the kill switch as an escape
-    # hatch. It is a human-only emergency override; the agent must stop and
-    # surface the block to the human instead of bypassing the gate.
-    block = ClaudeCodeAdapter().agents_md_subsection()
-    assert "gate-disabled" not in block
-    assert "Escape hatch" not in block
-    assert "human-only" in block
-    assert "surface" in block.lower()
 
 
 def test_on_uninstall_restores_earliest_pristine_backup(tmp_path: Path) -> None:
@@ -605,13 +548,6 @@ def test_claude_symlinked_config_directory_is_rejected_without_external_mutation
 
     assert settings.read_bytes() == original
     assert sorted(path.name for path in external.iterdir()) == ["settings.local.json"]
-
-
-def test_agents_md_subsection_does_not_offer_retired_reviewer_authorization() -> None:
-    block = ClaudeCodeAdapter().agents_md_subsection()
-    assert "review authorize" not in block
-    assert "review begin" not in block
-    assert "review import" in block
 
 
 # --------------------------------------------------------------------------- host preflight

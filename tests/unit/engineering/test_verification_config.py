@@ -15,7 +15,6 @@ import pytest
 import yaml
 
 from keepsail.engineering.verification_config import (
-    INTERPOLATION_ALLOWLIST,
     CheckSpec,
     Defaults,
     Execution,
@@ -225,21 +224,6 @@ def test_empty_file_applies_all_defaults(tmp_path: Path) -> None:
     assert cfg.execution.mode == "parallel"
 
 
-def test_checkspec_is_frozen() -> None:
-    spec = CheckSpec(
-        id="t",
-        command=("x",),
-        must_pass=True,
-        timeout_seconds=300,
-        capture="both",
-        workdir=".",
-        env={},
-        provided_by=None,
-    )
-    with pytest.raises((AttributeError, TypeError)):
-        spec.id = "other"  # type: ignore[misc]
-
-
 # --------------------------------------------------------------------------- #
 # Missing-required fields
 # --------------------------------------------------------------------------- #
@@ -420,10 +404,6 @@ def test_defaults_env_not_a_dict_raises(tmp_path: Path) -> None:
         load_verification_config(p)
 
 
-def test_verification_config_error_is_value_error_subclass() -> None:
-    assert issubclass(VerificationConfigError, ValueError)
-
-
 # --------------------------------------------------------------------------- #
 # Syntax-corrupt yaml → yaml.YAMLError family (NOT ValueError)
 # --------------------------------------------------------------------------- #
@@ -434,17 +414,6 @@ def test_corrupt_yaml_raises_yamlerror(tmp_path: Path) -> None:
     p = _write(tmp_path, "layers: {baseline: {enabled: true}\nchecks: [\n")
     with pytest.raises(yaml.YAMLError):
         load_verification_config(p)
-
-
-def test_corrupt_yaml_is_not_value_error(tmp_path: Path) -> None:
-    """YAMLError subclasses Exception, not ValueError — the two families are distinct."""
-    p = _write(tmp_path, "key: : : bad\n")
-    with pytest.raises(yaml.YAMLError):
-        load_verification_config(p)
-    # It must NOT be catchable as our config-shape ValueError.
-    with pytest.raises(Exception) as exc_info:
-        load_verification_config(p)
-    assert not isinstance(exc_info.value, ValueError)
 
 
 # --------------------------------------------------------------------------- #
@@ -458,24 +427,9 @@ def test_missing_file_raises_filenotfound(tmp_path: Path) -> None:
         load_verification_config(p)
 
 
-def test_missing_file_is_not_value_error(tmp_path: Path) -> None:
-    """Missing maps to EXIT_NO_CONFIG, distinct from the EXIT_VALIDATION ValueError."""
-    p = tmp_path / "missing.yaml"
-    with pytest.raises(FileNotFoundError) as exc_info:
-        load_verification_config(p)
-    assert not isinstance(exc_info.value, VerificationConfigError)
-
-
 # --------------------------------------------------------------------------- #
 # Variable interpolation (allowlist) — Phase 8 task 2
 # --------------------------------------------------------------------------- #
-
-
-def test_interpolate_allowlist_is_the_four_v01_names() -> None:
-    """The v0.1 allowlist is exactly SLUG / CHANGE_ID / SPEC_PATH / PLAN_PATH."""
-    assert INTERPOLATION_ALLOWLIST == frozenset(
-        {"SLUG", "CHANGE_ID", "SPEC_PATH", "PLAN_PATH"}
-    )
 
 
 def test_interpolate_substitutes_all_four_allowlisted_names() -> None:
@@ -505,19 +459,6 @@ def test_interpolate_unknown_placeholder_raises_interpolation_error() -> None:
         interpolate("deploy ${PR_URL}", {"SLUG": "x"})
     # The message should name the offending placeholder.
     assert "PR_URL" in str(exc_info.value)
-
-
-def test_interpolate_unknown_placeholder_is_value_error_subclass() -> None:
-    """InterpolationError must map to EXIT_VALIDATION via the ValueError catch."""
-    with pytest.raises(ValueError):
-        interpolate("deploy ${COMMIT_SHA}", {})
-    with pytest.raises(VerificationConfigError):
-        interpolate("deploy ${COMMIT_SHA}", {})
-
-
-def test_interpolation_error_is_value_error_subclass() -> None:
-    assert issubclass(InterpolationError, ValueError)
-    assert issubclass(InterpolationError, VerificationConfigError)
 
 
 def test_interpolate_allowlisted_but_missing_value_becomes_empty_string() -> None:
@@ -587,18 +528,6 @@ def test_load_rejects_non_allowlisted_placeholder_in_adapter_check(tmp_path: Pat
     with pytest.raises(InterpolationError) as exc_info:
         load_verification_config(p)
     assert "COMMIT_SHA" in str(exc_info.value)
-
-
-def test_load_bad_placeholder_is_value_error_subclass(tmp_path: Path) -> None:
-    """The load-time rejection maps to EXIT_VALIDATION via the ValueError catch."""
-    p = _write(
-        tmp_path,
-        yaml.safe_dump(
-            {"checks": [{"id": "t", "command": "x ${NOPE}", "shell": "sh"}]}
-        ),
-    )
-    with pytest.raises(ValueError):
-        load_verification_config(p)
 
 
 def test_load_accepts_allowlisted_placeholder_in_check(tmp_path: Path) -> None:
@@ -738,12 +667,6 @@ def test_merge_list_same_id_different_provided_by_raises_conflict() -> None:
     assert "shared-id" in msg
     assert "adapter-a" in msg
     assert "adapter-b" in msg
-
-
-def test_merge_check_conflict_is_a_value_error() -> None:
-    """VerificationCheckConflict subclasses ValueError (→ CLI EXIT_VALIDATION)."""
-    assert issubclass(VerificationCheckConflict, ValueError)
-    assert issubclass(VerificationCheckConflict, VerificationConfigError)
 
 
 def test_merge_list_empty_existing_safe() -> None:

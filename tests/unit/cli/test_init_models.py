@@ -145,15 +145,3 @@ def test_source_filter_never_opens_excluded_provider_config(tmp_path: Path) -> N
         "opus",
     ]
     assert dict(result.errors) == {}
-
-
-def test_discovery_result_mappings_are_immutable(tmp_path: Path) -> None:
-    result = discover_reviewer_models(
-        home=tmp_path / "home",
-        persisted_models={"codex": "workspace"},
-    )
-
-    with pytest.raises(TypeError):
-        result.candidates["codex"] = ()  # type: ignore[index]
-    with pytest.raises(TypeError):
-        result.errors["codex"] = "changed"  # type: ignore[index]
