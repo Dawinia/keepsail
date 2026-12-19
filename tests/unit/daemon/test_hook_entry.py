@@ -289,6 +289,80 @@ def test_kill_switch_allows_and_records_bypass(
     assert _bypasses(in_workspace, "c1") == 1
 
 
+@pytest.mark.parametrize("links", [False, True])
+def test_bypass_public_evidence(knowledge_workspace, monkeypatch, links):
+    from keepsail.core.attestation_format import (
+        expand_snapshot,
+        inactive_knowledge_checkpoint,
+        make_snapshot,
+    )
+    from keepsail.core.attestation_replay import gate_bypass_disclosure
+    from keepsail.core.clock import utc_now_iso
+    from keepsail.core.events import parse_event_line
+    from keepsail.store.context import _approval_lineage
+    from tests.change_logs import event_line
+
+    root = knowledge_workspace.root
+    monkeypatch.chdir(root)
+    _disable(root)
+    cases = [
+        str(root / "src/example.py"), "sub/../src/example.py",
+        str(root.parent / "private-target.txt"), "../private-target.txt",
+        None, "", "bad\0private-target.txt", "src/name@example.org",
+    ]
+    if links:
+        import sys
+
+        from tests.unit.core.test_location import link
+
+        link(root / "exit", root.parent)
+        link(root / "alias", root)
+        if sys.platform == "win32":
+            import _winapi
+
+            # CreateJunction needs an existing target. Replace the empty
+            # fixture directory with the junction pointing at that name.
+            loop = root / "loop"
+            loop.mkdir()
+            _winapi.CreateJunction(str(loop), str(root / "junction"))
+            loop.rmdir()
+            (root / "junction").rename(loop)
+        else:
+            (root / "loop").symlink_to(root / "loop")
+        cases = ["exit/private-target.txt", "alias/src/example.py", "loop"]
+    for path in cases:
+        verdict = hook_entry._decide("private-tool", path)
+        assert verdict.decision == "allow" and not verdict.notice
+
+    def events():
+        return [parse_event_line(line) for line in value(root, "change-a").lines]
+
+    assert gate_bypass_disclosure(events())["undisclosed"] == len(cases)
+    changes.emit(root, parse_event_line(event_line(
+        "change-a", "gate_bypass_disclosed", at=utc_now_iso(), payload={"reason": "maintenance"},
+    )))
+    assert gate_bypass_disclosure(events())["undisclosed"] == 0
+    assert hook_entry._decide("Edit", "after.txt").decision == "allow"
+    inputs = changes.knowledge_inputs(root, "change-a")
+    approval = inputs.states["change-a"].effective_approval
+    lineage = _approval_lineage("change-a", approval, inputs.effective_lines)
+    snapshot = make_snapshot("change-a", inputs, inactive_knowledge_checkpoint(), lineage)
+    # Check the public rows themselves, even if replay ever normalizes payloads.
+    payloads = [row["payload"] for row in snapshot["lifecycle"] if row["type"] == "gate_bypassed"]
+    assert payloads == [{} for _ in range(len(cases) + 1)]
+    restored = [parse_event_line(line) for line in expand_snapshot(snapshot)]
+    for history in (events(), restored):
+        assert gate_bypass_disclosure(history) == {
+            "bypassed": len(cases) + 1, "disclosed": 1, "undisclosed": 1,
+            "reasons": ["maintenance"],
+        }
+        assert all(e.payload == {} for e in history if e.type == "gate_bypassed")
+    for public in ("".join(value(root, "change-a").lines), json.dumps(snapshot)):
+        for marker in ("private-tool", "private-target.txt", "name@example.org", "after.txt",
+                       json.dumps(str(root))[1:-1]):
+            assert marker not in public
+
+
 def test_a_bypass_with_no_unfinished_change_bypasses_nothing(
         in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str]) -> None:
