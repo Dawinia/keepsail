@@ -79,6 +79,7 @@ def test_a_bypass_is_recorded_in_the_bound_change(tmp_path: Path, bound: tuple[s
     (tmp_path / ".harness" / "gate-disabled").touch()
     assert run() == (0, "", "")  # recorded, also in a Change with an approval: nothing to tell
     assert (_bypasses(tmp_path, "change-a"), _bypasses(tmp_path, "later")) == (1, 0)
+    assert json.loads(value(tmp_path, "change-a").lines[-1])["payload"] == {}
 
 
 def test_a_bypass_of_an_unknown_session_is_told_not_recorded(

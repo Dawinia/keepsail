@@ -9,7 +9,7 @@ from __future__ import annotations
 import errno
 import os
 import stat
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Literal
 
 from keepsail.core.git_facts import named_common_dir
@@ -48,37 +48,6 @@ def locate(root: Path, file: str) -> Location:
         return _locate_beyond(target, tree)
     except (OSError, RuntimeError, TypeError, ValueError):
         return "unresolvable"
-
-
-def public_edit_location(root: Path, file: str | None) -> dict[str, str]:
-    """Return only publishable facts. Uncertain resolution must not lose an audit event."""
-    if not isinstance(file, str) or not file.strip() or "\0" in file:
-        return {}
-    try:
-        path = Path(file)
-        if PureWindowsPath(file).anchor and not path.is_absolute():
-            return {}
-        base = root.resolve(strict=True)
-        target = (base / path).resolve()
-        if _unresolved(target, strict=True):
-            return {}
-        tree = next((p for p in (base, *base.parents) if _has_git(p)), None)
-        boundary = tree or base
-        if not target.is_relative_to(boundary):
-            # Aliases of the same tree need a safe relative spelling too.
-            if _within(target, boundary) or _locate_beyond(target, tree) == "unresolvable":
-                return {}
-            return {"location": "outside"}
-        relative = target.relative_to(boundary)
-        name = relative.as_posix()
-        users = (os.environ.get(key) for key in ("USERNAME", "USER", "LOGNAME"))
-        if (not relative.parts or not name.isprintable() or any(c in name for c in "@:\\")
-                or name.startswith("~/")
-                or any(user and user.casefold() in name.casefold() for user in users)):
-            return {}
-        return {"file": name}
-    except (OSError, RuntimeError, TypeError, ValueError, OverflowError):
-        return {}
 
 
 def _locate_beyond(target: Path, own_tree: Path | None) -> Location:

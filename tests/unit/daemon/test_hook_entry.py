@@ -290,36 +290,25 @@ def test_kill_switch_allows_and_records_bypass(
 
 
 @pytest.mark.parametrize("links", [False, True])
-def test_bypass_public_evidence(knowledge_workspace, monkeypatch, tmp_path_factory, links):
-    from keepsail.core.attestation_format import inactive_knowledge_checkpoint, make_snapshot
+def test_bypass_public_evidence(knowledge_workspace, monkeypatch, links):
+    from keepsail.core.attestation_format import (
+        expand_snapshot,
+        inactive_knowledge_checkpoint,
+        make_snapshot,
+    )
     from keepsail.core.attestation_replay import gate_bypass_disclosure
+    from keepsail.core.clock import utc_now_iso
     from keepsail.core.events import parse_event_line
     from keepsail.store.context import _approval_lineage
+    from tests.change_logs import event_line
 
     root = knowledge_workspace.root
     monkeypatch.chdir(root)
-    monkeypatch.setenv("USERNAME", "fixture-owner")
-    monkeypatch.setenv("USER", "other-owner")
-    monkeypatch.setenv("LOGNAME", "login-owner")
     _disable(root)
-    inside = {"file": "src/example.py"}
-    outside = {"location": "outside"}
-    private = root.parent / "private-target.txt"
-    moved = tmp_path_factory.mktemp("moved")
-    (moved / ".git").write_text("gitdir: missing-directory\n", encoding="utf-8")
     cases = [
-        (str(root / "src/example.py"), inside),
-        ("sub/../src/example.py", inside),
-        (str(private), outside),
-        ("../private-target.txt", outside),
-        (None, {}),
-        ("", {}),
-        ("bad\0private-target.txt", {}),
-        ("src/name@example.org", {}),
-        ("src/fixture-owner.txt", {}),
-        ("src/other-owner.txt", {}),
-        ("src/login-owner.txt", {}),
-        (str(moved / "private-target.txt"), {}),
+        str(root / "src/example.py"), "sub/../src/example.py",
+        str(root.parent / "private-target.txt"), "../private-target.txt",
+        None, "", "bad\0private-target.txt", "src/name@example.org",
     ]
     if links:
         import sys
@@ -340,24 +329,35 @@ def test_bypass_public_evidence(knowledge_workspace, monkeypatch, tmp_path_facto
             (root / "junction").rename(loop)
         else:
             (root / "loop").symlink_to(root / "loop")
-        cases = [("exit/private-target.txt", outside), ("alias/src/example.py", inside),
-                 ("loop", {})]
-    for path, _ in cases:
-        verdict = hook_entry._decide("Edit", path)
+        cases = ["exit/private-target.txt", "alias/src/example.py", "loop"]
+    for path in cases:
+        verdict = hook_entry._decide("private-tool", path)
         assert verdict.decision == "allow" and not verdict.notice
 
+    def events():
+        return [parse_event_line(line) for line in value(root, "change-a").lines]
+
+    assert gate_bypass_disclosure(events())["undisclosed"] == len(cases)
+    changes.emit(root, parse_event_line(event_line(
+        "change-a", "gate_bypass_disclosed", at=utc_now_iso(), payload={"reason": "maintenance"},
+    )))
+    assert gate_bypass_disclosure(events())["undisclosed"] == 0
+    assert hook_entry._decide("Edit", "after.txt").decision == "allow"
     inputs = changes.knowledge_inputs(root, "change-a")
     approval = inputs.states["change-a"].effective_approval
     lineage = _approval_lineage("change-a", approval, inputs.effective_lines)
     snapshot = make_snapshot("change-a", inputs, inactive_knowledge_checkpoint(), lineage)
-    events = [parse_event_line(line) for line in value(root, "change-a").lines]
-    counts = gate_bypass_disclosure(events)
-    assert counts["bypassed"] == counts["undisclosed"] == len(cases)
-    expected = [payload for _, payload in cases]
-    assert [e.payload for e in events if e.type == "gate_bypassed"] == expected
-    assert [r["payload"] for r in snapshot["lifecycle"] if r["type"] == "gate_bypassed"] == expected
+    restored = [parse_event_line(line) for line in expand_snapshot(snapshot)]
+    for history in (events(), restored):
+        assert gate_bypass_disclosure(history) == {
+            "bypassed": len(cases) + 1, "disclosed": 1, "undisclosed": 1,
+            "reasons": ["maintenance"],
+        }
+        assert all(e.payload == {} for e in history if e.type == "gate_bypassed")
     for public in ("".join(value(root, "change-a").lines), json.dumps(snapshot)):
-        assert "private-target.txt" not in public and json.dumps(str(root))[1:-1] not in public
+        for marker in ("private-tool", "private-target.txt", "name@example.org", "after.txt",
+                       json.dumps(str(root))[1:-1]):
+            assert marker not in public
 
 
 def test_a_bypass_with_no_unfinished_change_bypasses_nothing(
