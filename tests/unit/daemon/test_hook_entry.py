@@ -347,6 +347,9 @@ def test_bypass_public_evidence(knowledge_workspace, monkeypatch, links):
     approval = inputs.states["change-a"].effective_approval
     lineage = _approval_lineage("change-a", approval, inputs.effective_lines)
     snapshot = make_snapshot("change-a", inputs, inactive_knowledge_checkpoint(), lineage)
+    # Check the public rows themselves, even if replay ever normalizes payloads.
+    payloads = [row["payload"] for row in snapshot["lifecycle"] if row["type"] == "gate_bypassed"]
+    assert payloads == [{} for _ in range(len(cases) + 1)]
     restored = [parse_event_line(line) for line in expand_snapshot(snapshot)]
     for history in (events(), restored):
         assert gate_bypass_disclosure(history) == {
