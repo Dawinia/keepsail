@@ -289,6 +289,70 @@ def test_kill_switch_allows_and_records_bypass(
     assert _bypasses(in_workspace, "c1") == 1
 
 
+@pytest.mark.parametrize("links", [False, True])
+def test_bypass_public_evidence(knowledge_workspace, monkeypatch, links):
+    from keepsail.core.attestation_format import inactive_knowledge_checkpoint, make_snapshot
+    from keepsail.core.attestation_replay import gate_bypass_disclosure
+    from keepsail.core.events import parse_event_line
+    from keepsail.store.context import _approval_lineage
+
+    root = knowledge_workspace.root
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("USERNAME", "fixture-owner")
+    _disable(root)
+    inside = {"file": "src/example.py"}
+    outside = {"location": "outside"}
+    private = root.parent / "private-target.txt"
+    cases = [
+        (str(root / "src/example.py"), inside),
+        ("sub/../src/example.py", inside),
+        (str(private), outside),
+        ("../private-target.txt", outside),
+        (None, {}),
+        ("", {}),
+        ("bad\0private-target.txt", {}),
+        ("src/name@example.org", {}),
+        ("src/fixture-owner.txt", {}),
+    ]
+    if links:
+        import sys
+
+        from tests.unit.core.test_location import link
+
+        link(root / "exit", root.parent)
+        link(root / "alias", root)
+        if sys.platform == "win32":
+            import _winapi
+
+            # CreateJunction needs an existing target. Replace the empty
+            # fixture directory with the junction pointing at that name.
+            loop = root / "loop"
+            loop.mkdir()
+            _winapi.CreateJunction(str(loop), str(root / "junction"))
+            loop.rmdir()
+            (root / "junction").rename(loop)
+        else:
+            (root / "loop").symlink_to(root / "loop")
+        cases = [("exit/private-target.txt", outside), ("alias/src/example.py", inside),
+                 ("loop", {})]
+    for path, _ in cases:
+        verdict = hook_entry._decide("Edit", path)
+        assert verdict.decision == "allow" and not verdict.notice
+
+    inputs = changes.knowledge_inputs(root, "change-a")
+    approval = inputs.states["change-a"].effective_approval
+    lineage = _approval_lineage("change-a", approval, inputs.effective_lines)
+    snapshot = make_snapshot("change-a", inputs, inactive_knowledge_checkpoint(), lineage)
+    events = [parse_event_line(line) for line in value(root, "change-a").lines]
+    counts = gate_bypass_disclosure(events)
+    assert counts["bypassed"] == counts["undisclosed"] == len(cases)
+    expected = [payload for _, payload in cases]
+    assert [e.payload for e in events if e.type == "gate_bypassed"] == expected
+    assert [r["payload"] for r in snapshot["lifecycle"] if r["type"] == "gate_bypassed"] == expected
+    for public in ("".join(value(root, "change-a").lines), json.dumps(snapshot)):
+        assert "private-target.txt" not in public and json.dumps(str(root))[1:-1] not in public
+
+
 def test_a_bypass_with_no_unfinished_change_bypasses_nothing(
         in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str]) -> None:

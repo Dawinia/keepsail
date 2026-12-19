@@ -286,7 +286,7 @@ def decide_codex_edit(root: Path, session: str, turn: str, tool: str,
             raise ValueError("selected edit tool unavailable")
         if gate_disabled_path(root).exists():
             # Whatever the agent sent as its session, this mode never records elsewhere.
-            notice = _record_bypass(root, tool=tool, file=None,
+            notice = _record_bypass(root, file=None,
                                     session=session if isinstance(session, str) else "")
             return GateResult(decision=GateDecision.ALLOW, reason="gate disabled (disclosed)",
                               notice=notice), None
@@ -470,7 +470,7 @@ def _decide(
             return Verdict("allow", "no .harness in workspace")
 
         if gate_disabled_path(root).exists():
-            notice = _record_bypass(root, tool=tool, file=file, session=context_session)
+            notice = _record_bypass(root, file=file, session=context_session)
             return Verdict("allow", "gate disabled (.harness/gate-disabled present)",
                            notice=notice)
 
@@ -516,7 +516,7 @@ def _record_block(
         pass
 
 
-def _record_bypass(root: Path, *, tool: str, file: str | None,
+def _record_bypass(root: Path, *, file: str | None,
                    session: str | None = None) -> str | None:
     """Record a `gate_bypassed` audit event in the Change that governs the work: the
     one SESSION is bound to in a `--context` mode, else the governing one.
@@ -528,6 +528,7 @@ def _record_bypass(root: Path, *, tool: str, file: str | None,
     try:
         from keepsail.core.clock import utc_now_iso
         from keepsail.core.events import Actor, Event
+        from keepsail.core.location import public_edit_location
         from keepsail.core.ulid import new_event_id
         from keepsail.store import changes
 
@@ -549,7 +550,7 @@ def _record_bypass(root: Path, *, tool: str, file: str | None,
             timestamp=utc_now_iso(),
             actor=Actor(type="sensor", identifier="gate"),
             framework="plain",
-            payload={"tool": tool, "file": file or ""},
+            payload=public_edit_location(root, file),
         )
         try:
             log = changes.emit(root, ev)
