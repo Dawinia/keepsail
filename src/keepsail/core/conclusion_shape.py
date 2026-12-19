@@ -97,7 +97,9 @@ def _validate_record(record: object) -> None:
         if set(evidence) != {"digest", "repository", "check_runs", "workflow_runs"}:
             raise ConclusionShapeError("CI check evidence must hold its repository and the raw "
                                        "check and workflow runs")
-        # What each run holds is the host's own format, retained as it was read.
+        # Each run is in the host's own format: a current import retains only what
+        # verification reads (check_conclusions.retained_ci_runs); older records hold
+        # the runs as they were read and stay valid.
         if not all(isinstance(evidence[key], list)
                    and all(isinstance(run, dict) for run in evidence[key])
                    for key in ("check_runs", "workflow_runs")):

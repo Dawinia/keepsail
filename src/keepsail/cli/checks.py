@@ -9,9 +9,11 @@ other hosts use local (`keepsail verify`) checks.
 
 Every listed job must be present, completed and successful for the check to
 pass; a failed, cancelled, skipped/neutral, queued/in-progress or absent job is
-recorded with that status, never as a pass.  The raw check-run and workflow-run
-objects that the conclusion is derived from are retained with their digest, so
-the merge gate can re-derive and verify it offline.  Local conclusions already
+recorded with that status, never as a pass.  Of the check runs and workflow
+runs the conclusion is derived from, only what verification reads is retained
+with its digest (the repository's own content and identifiers GitHub assigned,
+see `core.check_conclusions.retained_ci_runs`), so the merge gate can re-derive
+and verify it offline while author, committer and actor data stay out.  Local conclusions already
 recorded for the same content are carried into the new record.
 
 Exit codes: 0 every CI check passed / 2 a check did not pass or a precondition
