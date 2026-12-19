@@ -290,7 +290,7 @@ def test_kill_switch_allows_and_records_bypass(
 
 
 @pytest.mark.parametrize("links", [False, True])
-def test_bypass_public_evidence(knowledge_workspace, monkeypatch, links):
+def test_bypass_public_evidence(knowledge_workspace, monkeypatch, tmp_path_factory, links):
     from keepsail.core.attestation_format import inactive_knowledge_checkpoint, make_snapshot
     from keepsail.core.attestation_replay import gate_bypass_disclosure
     from keepsail.core.events import parse_event_line
@@ -299,10 +299,14 @@ def test_bypass_public_evidence(knowledge_workspace, monkeypatch, links):
     root = knowledge_workspace.root
     monkeypatch.chdir(root)
     monkeypatch.setenv("USERNAME", "fixture-owner")
+    monkeypatch.setenv("USER", "other-owner")
+    monkeypatch.setenv("LOGNAME", "login-owner")
     _disable(root)
     inside = {"file": "src/example.py"}
     outside = {"location": "outside"}
     private = root.parent / "private-target.txt"
+    moved = tmp_path_factory.mktemp("moved")
+    (moved / ".git").write_text("gitdir: missing-directory\n", encoding="utf-8")
     cases = [
         (str(root / "src/example.py"), inside),
         ("sub/../src/example.py", inside),
@@ -313,6 +317,9 @@ def test_bypass_public_evidence(knowledge_workspace, monkeypatch, links):
         ("bad\0private-target.txt", {}),
         ("src/name@example.org", {}),
         ("src/fixture-owner.txt", {}),
+        ("src/other-owner.txt", {}),
+        ("src/login-owner.txt", {}),
+        (str(moved / "private-target.txt"), {}),
     ]
     if links:
         import sys

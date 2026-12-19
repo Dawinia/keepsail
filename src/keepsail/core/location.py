@@ -62,18 +62,19 @@ def public_edit_location(root: Path, file: str | None) -> dict[str, str]:
         target = (base / path).resolve()
         if _unresolved(target, strict=True):
             return {}
-        tree = next((p for p in (base, *base.parents) if _has_git(p)), base)
-        if not target.is_relative_to(tree):
+        tree = next((p for p in (base, *base.parents) if _has_git(p)), None)
+        boundary = tree or base
+        if not target.is_relative_to(boundary):
             # Aliases of the same tree need a safe relative spelling too.
-            if _within(target, tree):
+            if _within(target, boundary) or _locate_beyond(target, tree) == "unresolvable":
                 return {}
             return {"location": "outside"}
-        relative = target.relative_to(tree)
+        relative = target.relative_to(boundary)
         name = relative.as_posix()
-        username = os.environ.get("USERNAME") or os.environ.get("USER")
+        users = (os.environ.get(key) for key in ("USERNAME", "USER", "LOGNAME"))
         if (not relative.parts or not name.isprintable() or any(c in name for c in "@:\\")
                 or name.startswith("~/")
-                or (username and username.casefold() in name.casefold())):
+                or any(user and user.casefold() in name.casefold() for user in users)):
             return {}
         return {"file": name}
     except (OSError, RuntimeError, TypeError, ValueError, OverflowError):
