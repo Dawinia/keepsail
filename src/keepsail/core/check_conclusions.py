@@ -6,7 +6,8 @@ the effective definition of the check (``definition_digest``).  It does not
 bind the plan approval or the knowledge basis: neither changes what was
 checked or how.  Local conclusions are produced by ``keepsail verify``;
 CI conclusions are imported from the host's check runs (``keepsail checks
-import``).  Both carry their retained original evidence and its digest.
+import``).  Both carry their retained evidence and its digest; a CI record
+retains only the runs and values verification reads (``retained_ci_runs``).
 
 ``verify_check_conclusions`` is the offline, Git-only verification the merge
 gate runs.  It does not prove that CI ran honestly or that a local run was not
@@ -147,16 +148,55 @@ def local_record(*, source: str, check_id: str, definition_digest: str, checked_
             "evidence": _evidence({"result": result}), "reused_from": reused_from}
 
 
+_CHECK_RUN_VALUES = ("id", "name", "head_sha", "status", "conclusion", "html_url")
+
+
+def retained_ci_runs(check_runs: Sequence[dict[str, Any]], workflow_runs: Sequence[dict[str, Any]],
+                     *, workflow: str, jobs: Sequence[str], commit: str
+                     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The runs a CI record retains, and of each only what verification reads.
+
+    The runs kept are those the job facts come from: for each listed job the check
+    run that decides it and the workflow run of its check suite (``_job_runs``).
+    A retained value is either the repository's own committed content (a job name
+    and the workflow path of the trusted definition, the checked commit) or an
+    identifier GitHub assigned (run and check suite ids, status and conclusion, the
+    run page ``html_url``).  Everything else the host attaches -- authors,
+    committers, actors, the producer-supplied ``details_url``, the ref in a
+    workflow path, every other run -- is left out, so it never reaches the Change
+    log or a delivery record (#186).  The job facts derived from the retained runs
+    equal those derived from all of them.
+    """
+    kept_checks: list[dict[str, Any]] = []
+    kept_workflows: list[dict[str, Any]] = []
+    for job in jobs:
+        check_run, workflow_run = _job_runs(check_runs, workflow_runs, workflow=workflow,
+                                            job=job, commit=commit)
+        if check_run is None or workflow_run is None:
+            continue
+        kept_checks.append({**{key: check_run[key] for key in _CHECK_RUN_VALUES
+                               if key in check_run},
+                            "check_suite": {"id": check_run["check_suite"]["id"]}})
+        kept = {"id": workflow_run.get("id"), "path": workflow, "head_sha": commit,
+                "check_suite_id": workflow_run["check_suite_id"]}
+        if kept not in kept_workflows:
+            kept_workflows.append(kept)
+    return kept_checks, kept_workflows
+
+
 def ci_record(*, source: str, check_id: str, definition: dict[str, Any], checked_commit: str,
               workflow_blob: str | None, check_runs: list[dict[str, Any]],
               workflow_runs: list[dict[str, Any]], repository: str,
               reused_from: str | None = None) -> dict[str, Any]:
-    """A CI conclusion derived from the retained raw check runs and workflow runs.
+    """A CI conclusion derived from the runs it retains (``retained_ci_runs``).
 
     ``repository`` is the host repository (``owner/name``) the runs were read
-    from, resolved in the workspace; it is retained with the original evidence.
+    from, resolved in the workspace; it is retained with the evidence.
     """
     workflow = definition["ci"]["workflow"]
+    check_runs, workflow_runs = retained_ci_runs(
+        check_runs, workflow_runs, workflow=workflow, jobs=definition["ci"]["jobs"],
+        commit=checked_commit)
     jobs = [ci_job_facts(check_runs, workflow_runs, workflow=workflow, job=name,
                          commit=checked_commit) for name in definition["ci"]["jobs"]]
     return {"version": RECORD_VERSION, "source": source, "id": check_id, "origin": "ci",
@@ -204,6 +244,22 @@ def ci_job_facts(check_runs: Sequence[dict[str, Any]], workflow_runs: Sequence[d
     workflow run carries the workflow file path and its check suite id.  A
     same-named job from another workflow therefore never matches.
     """
+    latest, workflow_run = _job_runs(check_runs, workflow_runs, workflow=workflow, job=job,
+                                     commit=commit)
+    if latest is None or workflow_run is None:
+        return {"name": job, "run_id": None, "url": None, "head_sha": None, "conclusion": None,
+                "status": None, "workflow_run_id": None}
+    return {"name": job, "run_id": latest["id"],
+            "url": latest.get("html_url") or latest.get("details_url"),
+            "head_sha": latest.get("head_sha"), "conclusion": latest.get("conclusion"),
+            "status": latest.get("status"), "workflow_run_id": workflow_run.get("id")}
+
+
+def _job_runs(check_runs: Sequence[dict[str, Any]], workflow_runs: Sequence[dict[str, Any]],
+              *, workflow: str, job: str, commit: str
+              ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The check run that decides one listed job (the latest of that name in that
+    workflow for that commit) and the workflow run of its check suite."""
     suites = {run.get("check_suite_id"): run for run in workflow_runs
               if isinstance(run, dict) and _workflow_path(run) == workflow
               and run.get("head_sha") == commit and run.get("check_suite_id") is not None}
@@ -214,14 +270,9 @@ def ci_job_facts(check_runs: Sequence[dict[str, Any]], workflow_runs: Sequence[d
                   and run["check_suite"].get("id") in suites
                   and isinstance(run.get("id"), int)]
     if not candidates:
-        return {"name": job, "run_id": None, "url": None, "head_sha": None, "conclusion": None,
-                "status": None, "workflow_run_id": None}
+        return None, None
     latest = max(candidates, key=lambda run: run["id"])
-    return {"name": job, "run_id": latest["id"],
-            "url": latest.get("html_url") or latest.get("details_url"),
-            "head_sha": latest.get("head_sha"), "conclusion": latest.get("conclusion"),
-            "status": latest.get("status"),
-            "workflow_run_id": suites[latest["check_suite"]["id"]].get("id")}
+    return latest, suites[latest["check_suite"]["id"]]
 
 
 _CONCLUSION_STATUS = {"success": "pass", "failure": "fail", "startup_failure": "fail",
