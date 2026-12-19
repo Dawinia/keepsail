@@ -270,6 +270,7 @@ def host_runs(commit: str, *, html_url: bool = True) -> tuple[list[dict], list[d
             del run["html_url"]
     check_runs.append({**check_runs[0], "id": 555, "name": "octo.author@example.com"})
     check_runs.append({**check_runs[0], "id": 556, "head_sha": "d" * 40})
+    check_runs.append({**check_runs[0], "id": 50, "conclusion": "failure"})  # an older run
     workflow_runs[0].update({"path": f"{WORKFLOW}@refs/heads/octo-branch",
                              "head_branch": "octo-branch", "display_title": "Octo Author",
                              "actor": ACCOUNT, "triggering_actor": ACCOUNT,
@@ -278,6 +279,8 @@ def host_runs(commit: str, *, html_url: bool = True) -> tuple[list[dict], list[d
                              "repository": {"owner": ACCOUNT}, "head_repository": {}})
     workflow_runs.append({**workflow_runs[0], "id": 950, "check_suite_id": 8,
                           "path": ".github/workflows/octo-branch.yml"})
+    # Same workflow and commit, but a suite with no listed job: it decides nothing.
+    workflow_runs.append({**workflow_runs[0], "id": 960, "check_suite_id": 9})
     return check_runs, workflow_runs
 
 
@@ -291,7 +294,7 @@ def test_a_ci_record_retains_only_repository_content_and_host_identifiers(
     assert all(set(run) <= {"id", "name", "head_sha", "status", "conclusion", "html_url",
                             "check_suite"} and set(run["check_suite"]) == {"id"}
                for run in evidence["check_runs"])
-    assert {run["name"] for run in evidence["check_runs"]} == {"pytest", "mypy"}
+    assert [run["id"] for run in evidence["check_runs"]] == [100, 101]  # one per listed job
     assert evidence["workflow_runs"] == [{"id": 907, "path": WORKFLOW,
                                           "head_sha": repo["head"], "check_suite_id": 7}]
     # The facts are those the host's complete runs give.

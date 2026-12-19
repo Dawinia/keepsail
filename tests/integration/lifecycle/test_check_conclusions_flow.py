@@ -42,7 +42,8 @@ PERSONAL = (AUTHOR_EMAIL, "Octo Author", "octo-login", "avatars.example")
 
 
 def with_personal_data(page: dict[str, Any]) -> dict[str, Any]:
-    """Add what the host attaches about people to every run of one API page."""
+    """Add what the host attaches about people to every run of one API page, a ref
+    naming a person, and runs no listed job is decided by."""
     account = {"login": "octo-login", "avatar_url": "https://avatars.example/u/1"}
     person = {"name": "Octo Author", "email": AUTHOR_EMAIL}
     for run in page.get("check_runs", []):
@@ -50,8 +51,17 @@ def with_personal_data(page: dict[str, Any]) -> dict[str, Any]:
                     "app": {"owner": account}})
     for run in page.get("workflow_runs", []):
         run.update({"actor": account, "triggering_actor": account,
+                    "path": run["path"].split("@")[0] + f"@refs/heads/{AUTHOR_EMAIL}",
                     "head_commit": {"id": run["head_sha"], "author": person,
                                     "committer": person}})
+    if page.get("check_runs"):
+        run = page["check_runs"][0]
+        page["check_runs"] += [{**run, "id": 12, "name": "Octo Author lint"},
+                               {**run, "id": 3, "html_url": "https://avatars.example/old"}]
+    if page.get("workflow_runs"):
+        run = page["workflow_runs"][0]
+        page["workflow_runs"] += [{**run, "id": 91, "check_suite_id": 6,
+                                   "display_title": "octo-login"}]
     return page
 
 
