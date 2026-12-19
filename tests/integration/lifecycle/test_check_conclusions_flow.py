@@ -37,8 +37,37 @@ class Calls(list[str]):
         self.cwds: list[Any] = []
 
 
+AUTHOR_EMAIL = "octo.author@example.com"
+PERSONAL = (AUTHOR_EMAIL, "Octo Author", "octo-login", "avatars.example")
+
+
+def with_personal_data(page: dict[str, Any]) -> dict[str, Any]:
+    """Add what the host attaches about people to every run of one API page, a ref
+    naming a person, and runs no listed job is decided by."""
+    account = {"login": "octo-login", "avatar_url": "https://avatars.example/u/1"}
+    person = {"name": "Octo Author", "email": AUTHOR_EMAIL}
+    for run in page.get("check_runs", []):
+        run.update({"details_url": f"https://ci.example/{AUTHOR_EMAIL}",
+                    "app": {"owner": account}})
+    for run in page.get("workflow_runs", []):
+        run.update({"actor": account, "triggering_actor": account,
+                    "path": run["path"].split("@")[0] + f"@refs/heads/{AUTHOR_EMAIL}",
+                    "head_commit": {"id": run["head_sha"], "author": person,
+                                    "committer": person}})
+    if page.get("check_runs"):
+        run = page["check_runs"][0]
+        page["check_runs"] += [{**run, "id": 12, "name": "Octo Author lint"},
+                               {**run, "id": 3, "html_url": "https://avatars.example/old"}]
+    if page.get("workflow_runs"):
+        run = page["workflow_runs"][0]
+        page["workflow_runs"] += [{**run, "id": 91, "check_suite_id": 6,
+                                   "display_title": "octo-login"}]
+    return page
+
+
 def fake_github(monkeypatch: pytest.MonkeyPatch, commit: str, conclusion: str | None, *,
-                workflow: str = WORKFLOW, status: str = "completed") -> Calls:
+                workflow: str = WORKFLOW, status: str = "completed",
+                personal: bool = False) -> Calls:
     calls = Calls()
     cwds = calls.cwds
 
@@ -49,12 +78,14 @@ def fake_github(monkeypatch: pytest.MonkeyPatch, commit: str, conclusion: str | 
             return [{"full_name": "owner/repo"}]
         assert path.startswith("repos/owner/repo/"), path
         if "/check-runs" in path:
-            return [{"check_runs": [{"id": 11, "name": "pytest", "head_sha": commit,
-                                     "status": status, "conclusion": conclusion,
-                                     "html_url": "https://github.example/run/11",
-                                     "check_suite": {"id": 5}}]}]
-        return [{"workflow_runs": [{"id": 90, "path": f"{workflow}@refs/heads/candidate",
-                                    "head_sha": commit, "check_suite_id": 5}]}]
+            page = {"check_runs": [{"id": 11, "name": "pytest", "head_sha": commit,
+                                    "status": status, "conclusion": conclusion,
+                                    "html_url": "https://github.example/run/11",
+                                    "check_suite": {"id": 5}}]}
+        else:
+            page = {"workflow_runs": [{"id": 90, "path": f"{workflow}@refs/heads/candidate",
+                                       "head_sha": commit, "check_suite_id": 5}]}
+        return [with_personal_data(page) if personal else page]
 
     monkeypatch.setattr(gh, "api_pages", pages)
     return calls
@@ -118,6 +149,52 @@ def test_local_and_ci_conclusions_reach_the_gate(tmp_path, monkeypatch):
         "fixture", "tests"}
     assert record["schema_version"] == "attestation/v4"
     assert {row["id"] for row in record["check_conclusions"]["records"]} == {"fixture", "tests"}
+    gate = repo.verify(repo.base)
+    assert gate.exit_code == 0, gate.output
+
+
+def personal_values_in(*texts: str) -> list[str]:
+    return [value for value in PERSONAL if any(value in text for text in texts)]
+
+
+def test_imported_personal_data_reaches_neither_the_change_log_nor_the_record(
+        tmp_path, monkeypatch):
+    repo, head = delivered(tmp_path)
+    repo.ok("verify", "feature")
+    fake_github(monkeypatch, head, "success", personal=True)
+    repo.ok("checks", "import", "feature")
+    log_dir = repo.root / ".harness/changes/feature"
+    logs = [path.read_text(encoding="utf-8") for path in log_dir.rglob("*") if path.is_file()]
+    assert logs and personal_values_in(*logs) == []
+    record = repo.attest("feature")
+    written = [path.read_text(encoding="utf-8")
+               for path in (repo.root / ".harness/attestations").rglob("*.jsonl")]
+    assert written and personal_values_in(json.dumps(record), *written) == []
+    gate = repo.verify(repo.base)
+    assert gate.exit_code == 0, gate.output
+
+
+def test_a_record_imported_whole_is_carried_until_imported_again(tmp_path, monkeypatch):
+    """Records imported before #186 stay in the append-only log and verify carries them;
+    importing again makes the latest, reduced record the one carried."""
+    from keepsail.core import check_conclusions
+
+    repo, head = delivered(tmp_path)
+    fake_github(monkeypatch, head, "success", personal=True)
+    with monkeypatch.context() as old:  # the import as it was: runs retained whole
+        old.setattr(check_conclusions, "retained_ci_runs",
+                    lambda checks, workflows, **_: (checks, workflows))
+        repo.ok("checks", "import", "feature")
+    repo.ok("verify", "feature")
+    carried = {row["id"]: row for row in last_conclusions(repo, "feature")["records"]}
+    assert personal_values_in(json.dumps(carried["tests"])) != []
+    repo.ok("checks", "import", "feature")
+    repo.ok("verify", "feature")
+    carried = {row["id"]: row for row in last_conclusions(repo, "feature")["records"]}
+    assert personal_values_in(json.dumps(carried["tests"])) == []
+    record = repo.attest("feature")
+    tests = next(row for row in record["check_conclusions"]["records"] if row["id"] == "tests")
+    assert personal_values_in(json.dumps(tests)) == []
     gate = repo.verify(repo.base)
     assert gate.exit_code == 0, gate.output
 

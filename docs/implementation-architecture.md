@@ -150,7 +150,11 @@ and the check's definition digest, and an existing passing conclusion for the sa
 tree and definition is reused instead of run again. A **ci** check names a workflow
 file and exact check-run names; `checks import` reads the host's check runs for the
 candidate commit and records their conclusions in the same `check-conclusions/v1`
-shape, with the raw API response as retained evidence. `done` only freezes the
+shape. As retained evidence it keeps only the runs and values verification reads: the
+repository's own committed content (job names and workflow path of the definition, the
+checked commit) and identifiers GitHub assigned (run and check suite ids, status,
+conclusion, run page URL); author, committer and actor data and everything else the
+host attaches are left out. `done` only freezes the
 candidate (keepsail's own baseline checks, then `implementation_complete`); it
 advances to `AWAITING_CODE_REVIEW` when the active policy requires review, otherwise
 it records the policy-bound no-review decision and reaches `READY_TO_MERGE`. The
