@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import copy
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from keepsail.core.approval import ApprovalError
+from keepsail.core.approval import ApprovalError, digest_record
 from keepsail.core.check_conclusions import (
     check_states,
     ci_job_facts,
@@ -20,6 +21,7 @@ from keepsail.core.check_conclusions import (
     make_conclusions,
     product_tree,
     require_clean_worktree,
+    retained_ci_runs,
     reusable_records,
     verify_check_conclusions,
 )
@@ -240,6 +242,110 @@ def test_latest_run_of_a_job_wins() -> None:
     check_runs.append({**check_runs[0], "id": 999, "conclusion": "success"})
     job = ci_job_facts(check_runs, workflow_runs, workflow=WORKFLOW, job="pytest", commit=commit)
     assert job["run_id"] == 999 and job_status(job) == "pass"
+
+
+# --------------------------------------------------------------------------- #
+# What a CI record retains (#186)
+# --------------------------------------------------------------------------- #
+PERSON = {"name": "Octo Author", "email": "octo.author@example.com",
+          "date": "2026-12-20T00:00:00Z"}
+ACCOUNT = {"login": "octo-login", "id": 4242, "avatar_url": "https://avatars.example/u/4242",
+           "url": "https://api.example/users/octo-login"}
+PERSONAL = ("octo.author@example.com", "Octo Author", "octo-login", "avatars.example",
+            "api.example", "C:/Users/octo", "octo-branch")
+
+
+def host_runs(commit: str, *, html_url: bool = True) -> tuple[list[dict], list[dict]]:
+    """Runs shaped like the host's: personal data in fields verification does not read,
+    in the producer-supplied details_url, in the ref and in runs it cannot use."""
+    check_runs, workflow_runs = runs_for(commit, conclusions={"pytest": "success",
+                                                             "mypy": "success"})
+    for run in check_runs:
+        run.update({"details_url": "https://ci.example/octo.author@example.com",
+                    "external_id": "C:/Users/octo/run", "node_id": "CR_x",
+                    "output": {"title": "Octo Author", "summary": "octo-login"},
+                    "app": {"owner": ACCOUNT}, "check_suite": {"id": 7, "head_branch": "x",
+                                                               "url": "https://api.example/s"}})
+        if not html_url:
+            del run["html_url"]
+    check_runs.append({**check_runs[0], "id": 555, "name": "octo.author@example.com"})
+    check_runs.append({**check_runs[0], "id": 556, "head_sha": "d" * 40})
+    check_runs.append({**check_runs[0], "id": 50, "conclusion": "failure"})  # an older run
+    workflow_runs[0].update({"path": f"{WORKFLOW}@refs/heads/octo-branch",
+                             "head_branch": "octo-branch", "display_title": "Octo Author",
+                             "actor": ACCOUNT, "triggering_actor": ACCOUNT,
+                             "head_commit": {"id": commit, "message": "m",
+                                             "author": PERSON, "committer": PERSON},
+                             "repository": {"owner": ACCOUNT}, "head_repository": {}})
+    workflow_runs.append({**workflow_runs[0], "id": 950, "check_suite_id": 8,
+                          "path": ".github/workflows/octo-branch.yml"})
+    # Same workflow and commit, but a suite with no listed job: it decides nothing.
+    workflow_runs.append({**workflow_runs[0], "id": 960, "check_suite_id": 9})
+    return check_runs, workflow_runs
+
+
+def test_a_ci_record_retains_only_repository_content_and_host_identifiers(
+        repo: dict[str, Any]) -> None:
+    raw = host_runs(repo["head"])
+    record = ci_tests_record(repo, repo["head"], runs=copy.deepcopy(raw))
+    text = json.dumps(record)
+    assert not [value for value in PERSONAL if value in text]
+    evidence = record["evidence"]
+    assert all(set(run) <= {"id", "name", "head_sha", "status", "conclusion", "html_url",
+                            "check_suite"} and set(run["check_suite"]) == {"id"}
+               for run in evidence["check_runs"])
+    assert [run["id"] for run in evidence["check_runs"]] == [100, 101]  # one per listed job
+    assert evidence["workflow_runs"] == [{"id": 907, "path": WORKFLOW,
+                                          "head_sha": repo["head"], "check_suite_id": 7}]
+    # The facts are those the host's complete runs give.
+    assert record["ci"]["jobs"] == [
+        ci_job_facts(*raw, workflow=WORKFLOW, job=name, commit=repo["head"])
+        for name in ("pytest", "mypy")]
+    verify(repo, conclusions(repo, [lint_record(repo), record]))
+
+
+def test_a_run_without_html_url_keeps_no_producer_url(repo: dict[str, Any]) -> None:
+    record = ci_tests_record(repo, repo["head"], runs=host_runs(repo["head"], html_url=False))
+    assert "ci.example" not in json.dumps(record)
+    assert [job["url"] for job in record["ci"]["jobs"]] == [None, None]
+    verify(repo, conclusions(repo, [lint_record(repo), record]))
+
+
+def test_retaining_is_idempotent() -> None:
+    commit = "c" * 40
+    once = retained_ci_runs(*host_runs(commit), workflow=WORKFLOW, jobs=["pytest", "mypy"],
+                            commit=commit)
+    assert retained_ci_runs(*once, workflow=WORKFLOW, jobs=["pytest", "mypy"],
+                            commit=commit) == once
+
+
+def raw_form_record(repo: dict[str, Any]) -> dict:
+    """A CI record as imports before #186 wrote it: the host's runs retained whole."""
+    record = ci_tests_record(repo, repo["head"])
+    check_runs, workflow_runs = host_runs(repo["head"])
+    body = {"repository": "owner/repo", "check_runs": check_runs, "workflow_runs": workflow_runs}
+    return {**record, "evidence": {"digest": digest_record(body), **body}}
+
+
+def test_a_record_that_retained_the_hosts_runs_whole_still_verifies(
+        repo: dict[str, Any]) -> None:
+    record = raw_form_record(repo)
+    assert "octo.author@example.com" in json.dumps(record)
+    verify(repo, conclusions(repo, [lint_record(repo), record]))
+
+
+@pytest.mark.parametrize("form", ["retained", "raw"])
+@pytest.mark.parametrize(("where", "key", "changed"), [
+    ("check_runs", "conclusion", "failure"), ("check_runs", "html_url", "https://ci/other"),
+    ("check_runs", "head_sha", "e" * 40), ("workflow_runs", "path", "other.yml"),
+])
+def test_a_retained_value_changed_afterwards_is_refused(
+        repo: dict[str, Any], form: str, where: str, key: str, changed: str) -> None:
+    record = (ci_tests_record(repo, repo["head"], runs=host_runs(repo["head"]))
+              if form == "retained" else raw_form_record(repo))
+    record["evidence"][where][0][key] = changed
+    with pytest.raises(ApprovalError, match="retained evidence digest does not match"):
+        verify(repo, conclusions(repo, [lint_record(repo), record]))
 
 
 @pytest.mark.parametrize(("statuses", "expected"), [
