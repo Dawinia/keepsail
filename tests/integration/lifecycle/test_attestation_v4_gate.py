@@ -283,19 +283,49 @@ def test_file_outside_the_coverage_blocks(tmp_path):
     assert code == 2 and "uncovered.txt" in messages(envelope), envelope
 
 
-def test_undisclosed_gate_bypass_blocks_until_disclosed(tmp_path):
+def test_undisclosed_gate_bypass_blocks_until_disclosed(tmp_path, monkeypatch):
+    from keepsail.core.attestation_format import expand_snapshot
+    from keepsail.core.attestation_replay import gate_bypass_disclosure
+    from keepsail.core.events import parse_event_line
+    from keepsail.daemon import hook_entry
+
     policy = v1_policy()
     repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "delivery", OLD_PROCESS)
-    changes.emit(repo.root, Event(
-        event_id=new_event_id(), type="gate_bypassed", change_id="delivery",
-        timestamp=utc_now_iso(), actor=Actor(type="sensor", identifier="gate"),
-        framework="plain", payload={"tool": "Edit", "file": "product.txt"}))
+    user, email = "fixture-user-187", "private187@example.invalid"
+    tool, filename = "fixture-tool-187", "private-file-187.txt"
+    paths = [str(repo.root / filename), str(tmp_path / user / email / filename),
+             f"../{user}/{filename}", None, f"bad\0{filename}"]
+    disabled = repo.harness / "gate-disabled"
+    with monkeypatch.context() as local:
+        local.chdir(repo.root)
+        local.delenv("KEEPSAIL_CHANGE_ID", raising=False)
+        disabled.touch()
+        for path in paths:
+            decision = hook_entry._decide(tool, path)
+            assert decision.decision == "allow" and not decision.notice
+        disabled.unlink()
+
+    def check_public_record(*, disclosed: bool) -> None:
+        raw = (repo.harness / "attestations/v4/delivery.jsonl").read_bytes()
+        record = parse_v4_line(raw)
+        assert record["schema_version"] == "attestation/v4"
+        for marker in (user, email, tool, filename, str(tmp_path), tmp_path.as_posix()):
+            assert json.dumps(marker, ensure_ascii=False)[1:-1] not in raw.decode("utf-8")
+        assert [r["payload"] for r in rows(record, "gate_bypassed")] == [{}] * len(paths)
+        events = [parse_event_line(line) for line in expand_snapshot(record["lifecycle"])]
+        assert gate_bypass_disclosure(events) == {
+            "bypassed": len(paths), "disclosed": int(disclosed),
+            "undisclosed": 0 if disclosed else len(paths),
+            "reasons": ["daemon was wedged"] if disclosed else [],
+        }
+
     (repo.root / "product.txt").write_text("delivery\n", encoding="utf-8")
     repo.commit("implement delivery")
     repo.record("delivery", ["product.txt"])
     repo.ok("done", "delivery")
     repo.code_review("delivery", OLD_PROCESS, policy)
     repo.attest("delivery")
+    check_public_record(disclosed=False)
     code, envelope = verdict(repo, repo.base)
     assert code == 2 and "without disclosure" in messages(envelope), envelope
     git(repo.root, "rm", "-q", ".harness/attestations/v4/delivery.jsonl")
@@ -303,6 +333,7 @@ def test_undisclosed_gate_bypass_blocks_until_disclosed(tmp_path):
     disclosed = repo.cli("attest", "write", "delivery", "--disclose-gate-bypass",
                          "daemon was wedged")
     assert disclosed.exit_code == 0, (disclosed.output, repr(disclosed.exception))
+    check_public_record(disclosed=True)
     repo.commit("retain the disclosed record")
     result = repo.cli("attest", "verify", "--base", repo.base, "--head", "HEAD")
     assert result.exit_code == 0, result.output
