@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from keepsail.core.record_lines import record_lines
+
 
 class GitScopeError(RuntimeError):
     """A required Git operation failed."""
@@ -75,7 +77,7 @@ def tracked_files_at_commit(root: Path, ref: str) -> list[str]:
     out = memoized(("ls-tree-name-only", root_key(root), ref),
                    lambda: _git(root, "ls-tree", "-r", "--name-only", ref),
                    cacheable=is_object_id(ref), root=root)
-    return sorted(line for line in out.splitlines() if line.strip())
+    return sorted(line for line in record_lines(out) if line)
 
 
 def file_text_at_commit(root: Path, ref: str, path: str) -> str:

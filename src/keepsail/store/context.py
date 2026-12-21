@@ -39,6 +39,7 @@ from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
 )
+from keepsail.core.record_lines import record_lines
 from keepsail.core.scope_match import resolve_commit
 from keepsail.core.slug import validate_slug
 from keepsail.core.state import ChangeState
@@ -942,7 +943,7 @@ def codex_patch_paths(patch: Any) -> list[str]:
     """Every file/move path of the selected native patch grammar, as the patch names it."""
     if not isinstance(patch, str):
         raise KnowledgeError("patch text unavailable")
-    lines = patch.splitlines()
+    lines = record_lines(patch)
     if len(lines) < 3 or lines[0] != "*** Begin Patch" or lines[-1] != "*** End Patch":
         raise KnowledgeError("patch boundaries unavailable")
     paths, i = [], 1

@@ -58,6 +58,7 @@ from keepsail.core.events import (
     serialize_event,
 )
 from keepsail.core.parse_ts import parse_ts
+from keepsail.core.record_lines import record_lines
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.state import TERMINAL_STATES, ChangeState
 
@@ -78,7 +79,7 @@ def legacy_states(text: str) -> dict[str, ChangeState]:
     Strict: a line that does not parse as an event could hold an unfinished
     Change, so it raises instead of being skipped.
     """
-    lines = list(_effective_lines(text.splitlines(keepends=True)))
+    lines = list(_effective_lines(record_lines(text, keepends=True)))
     for number, line in enumerate(lines, start=1):
         if line.strip():
             try:
@@ -798,7 +799,7 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def _strict_events(text: str, change: str | None = None) -> list[Event]:
     out: list[Event] = []
     seen: set[str] = set()
-    for line in text.splitlines(keepends=True):
+    for line in record_lines(text, keepends=True):
         if not line.strip():
             continue
         raw = json.loads(line, object_pairs_hook=_unique)
@@ -879,7 +880,7 @@ def _retained_history(payload: dict[str, Any], change: str) -> list[Event]:
         current = target
         seen.add(event.type)
     _need(current == "READY_TO_MERGE", "source must retain the reviewed pre-merge history")
-    state = _fold(source.splitlines())[change]
+    state = _fold(record_lines(source))[change]
     approval = validate_approval(state.effective_approval, change_id=change)
     subject = validate_code_subject(state.current_code_subject, change_id=change)
     _need(not has_unresolved_candidate(state), "unresolved plan candidate")
@@ -953,10 +954,8 @@ def _validate_recovery_record(data: bytes) -> Event:
     """Validate the exact bytes all readers will consume, not a reserialization."""
     _need(data.endswith(b"\n") and data.count(b"\n") == 1,
           "recovery requires one complete newline-terminated event")
-    # strict_events uses the same Unicode line separation as lifecycle readers
-    # and rejects duplicate keys like the physical knowledge ledger reader.
+    # strict_events rejects duplicate keys like the physical knowledge ledger reader.
     text = data.decode("utf-8")
-    _need(len(text.splitlines()) == 1, "recovery record has additional line separators")
     events = _strict_events(text)
     _need(len(events) == 1, "recovery requires exactly one physical event")
     raw = json.loads(text, object_pairs_hook=_unique)

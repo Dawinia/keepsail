@@ -32,6 +32,7 @@ from typing import Any
 import yaml
 
 from keepsail.core.paths import review_recognition_path
+from keepsail.core.record_lines import record_lines
 from keepsail.core.scope_match import (
     GitScopeError,
     file_text_at_commit,
@@ -715,7 +716,7 @@ def _read_contract_base_candidates(root: Path) -> tuple[tuple[str, str, str], ..
             raise ApprovalError("cannot inspect trusted baseline refs") from exc
         return ()
     records: dict[str, tuple[str, str]] = {}
-    for line in output.splitlines():
+    for line in record_lines(output):
         fields = line.split("\t")
         if len(fields) < 3 or fields[0] not in refs:
             continue
