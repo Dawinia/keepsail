@@ -181,25 +181,241 @@ def test_an_empty_replacement_scope_can_be_delivered(use_workspace):
     assert "unknown applicability" in out and "exact retained delivery" not in out
 
 
-def test_plan_export_is_only_for_awaiting_plan_review(use_workspace):
-    """A revision redeclared during implementation leaves the state; no plan export there."""
-    w = use_workspace
+def approve_first_plan(w: Workspace) -> str:
+    """change-b with an approved first plan; returns that plan's subject id."""
     deliver(w, "change-b", "[src/db/a.py]")
     plan_ready(w, "change-b", "[src/db/a.py]")
     subject = state(w, "change-b").pending_revision["subject"]["subject_id"]
     review(w, "change-b", "plan", subject, "plan-b")
     deliver(w, "change-b")
+    return subject
+
+
+def advance(w: Workspace, target: str) -> None:
+    """Take change-b from PLAN_APPROVED to TARGET through the public commands."""
+    if target == "PLAN_APPROVED":
+        return
     w.cli("implementation", "start", "change-b")
-    result = w.runner.invoke(
-        __import__("keepsail.cli", fromlist=["main"]).main,
-        ["--workspace", str(w.root), "plan", "redeclare", "change-b", "--reason", "revise",
-         "--plan", "plan.md", "--commitment", "db=Use PostgreSQL 16"])
-    assert result.exit_code == 0, result.output
-    after = state(w, "change-b")
-    assert after.current_state == "IMPLEMENTATION_IN_PROGRESS"
-    assert (after.pending_revision or {}).get("status") == "pending"
-    out = export(w, "change-b", "plan", code=2)
-    assert "AWAITING_PLAN_REVIEW" in out["errors"][0]["message"]
+    if target != "IMPLEMENTATION_IN_PROGRESS":
+        (w.root / "src/db").mkdir(parents=True, exist_ok=True)
+        (w.root / "src/db/a.py").write_text("x = 1\n", encoding="utf-8")
+        git(w.root, "add", "src/db/a.py")
+        git(w.root, "commit", "-qm", "implement b")
+        approval = state(w, "change-b").effective_approval["approval_id"]
+        subject = make_code_subject(
+            w.root, change_id="change-b", approval_id=approval, base="main",
+            knowledge_inputs=changes.knowledge_inputs(w.root, "change-b"))
+        assessment = {"assessment": {"approval_id": approval, "affected_commitments": ["db"],
+                                     "conclusion": "within_approval", "reasons": ["Implement"],
+                                     "references": ["src/db/a.py"]},
+                      "coverage": [{"path": row["path"]} for row in subject["manifest"]]}
+        w.cli("implementation", "record", "change-b", "--assessment", str(w.write(assessment)))
+        w.cli("knowledge", "close-out", "change-b", "--none", "no product knowledge to keep")
+        w.cli("done", "change-b")
+        code = state(w, "change-b").current_code_subject["subject_id"]
+        if target == "CODE_REVIEW_REJECTED":
+            conclude(w, code, "code-b", "reject", kind="code")
+        elif target == "READY_TO_MERGE":
+            conclude(w, code, "code-b", "approve", kind="code")
+    assert state(w, "change-b").current_state == target
+
+
+def revise(w: Workspace, text: str = "Use PostgreSQL 16") -> str:
+    """Submit a plan revision for change-b; returns the candidate's subject id."""
+    w.cli("plan", "redeclare", "change-b", "--reason", "revise", "--plan", "plan.md",
+          "--commitment", f"db={text}")
+    pending = state(w, "change-b").pending_revision
+    assert pending["status"] == "pending"
+    return pending["subject"]["subject_id"]
+
+
+def withdraw(w: Workspace, candidate: str) -> None:
+    w.cli("plan", "withdraw", "change-b", "--candidate", candidate, "--reason", "not adopted")
+
+
+def conclude(w: Workspace, subject: str, eid: str, decision: str, *, kind: str = "plan",
+             supersedes: str | None = None, code: int = 0) -> list[str]:
+    """Import one conclusion about change-b; returns the event types it wrote."""
+    before = len(changes.read(w.root, "change-b").lines)
+    evidence = {
+        "version": "review-evidence/v1", "evidence_id": eid, "kind": kind,
+        "subject_id": subject, "decision": decision, "issuer": "owner",
+        "process": {"id": "owner-review", "version": "1"},
+        "original_evidence": {"decision": decision, "source": "isolated test fixture"},
+        "provenance": {"policy_digest": w.review["process"]["policy_digest"]},
+        **({"supersedes": supersedes} if supersedes else {}),
+    }
+    w.cli("review", "import", "change-b", "--evidence", str(w.write(evidence)), code=code)
+    return [json.loads(line)["type"]
+            for line in changes.read(w.root, "change-b").lines[before:]]
+
+
+def export_refusal(w: Workspace) -> str:
+    return export(w, "change-b", "plan", code=2)["errors"][0]["message"]
+
+
+@pytest.mark.parametrize("lifecycle", [
+    "PLAN_APPROVED", "IMPLEMENTATION_IN_PROGRESS", "AWAITING_CODE_REVIEW",
+    "CODE_REVIEW_REJECTED", "READY_TO_MERGE",
+])
+def test_a_revision_awaiting_review_is_exported_in_every_state(use_workspace, lifecycle):
+    """#180: whether a plan awaits review does not depend on the lifecycle state."""
+    w = use_workspace
+    first = approve_first_plan(w)
+    advance(w, lifecycle)
+    assert "already has a review conclusion" in export_refusal(w)     # the approved plan
+    candidate = revise(w)
+    assert state(w, "change-b").current_state == lifecycle
+    exported = export(w, "change-b", "plan")["data"]
+    assert exported["subject_id"] == candidate != first
+    assert exported["basis_digest"] == (
+        state(w, "change-b").pending_revision["subject"]["knowledge_basis"]["digest"])
+    assert {c["knowledge_id"] for c in exported["constraints"]} == {"database-choice", "db-layer"}
+    if lifecycle == "PLAN_APPROVED":
+        # The transition table takes no plan conclusion here until implementation starts.
+        assert conclude(w, candidate, "plan-b-2", "approve", code=2) == []
+        w.cli("implementation", "start", "change-b")
+        assert export(w, "change-b", "plan")["data"]["subject_id"] == candidate
+    assert conclude(w, candidate, "plan-b-2", "approve") == [
+        "review_evidence_imported", "plan_approved"]
+    message = export_refusal(w)
+    assert candidate in message and "already has a review conclusion" in message
+
+
+def test_export_refusal_names_why_no_plan_awaits_review(use_workspace):
+    w = use_workspace
+    assert "no plan subject is submitted" in export_refusal(w)
+    deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    first = state(w, "change-b").pending_revision["subject"]["subject_id"]
+    reject_plan(w, "change-b", first, "plan-b-1")
+    assert "already has a review conclusion" in export_refusal(w)
+    plan_ready(w, "change-b", "[src/db/a.py]")                        # the same content again
+    assert state(w, "change-b").pending_revision["subject"]["subject_id"] == first
+    assert "already has a review conclusion" in export_refusal(w)
+    w.cli("plan", "redeclare", "change-b")
+    assert "no plan subject is submitted" in export_refusal(w)
+    w.cli("change", "abandon", "change-b", "--reason", "dropped")
+    assert "finished (ABANDONED)" in export_refusal(w)
+
+
+def test_a_withdrawn_or_abandoned_revision_is_not_exported(use_workspace):
+    w = use_workspace
+    approve_first_plan(w)
+    advance(w, "IMPLEMENTATION_IN_PROGRESS")
+    candidate = revise(w)
+    withdraw(w, candidate)
+    message = export_refusal(w)
+    assert candidate in message and "was withdrawn" in message
+    revise(w, "Use PostgreSQL 17")
+    export(w, "change-b", "plan")
+    w.cli("change", "abandon", "change-b", "--reason", "dropped")
+    assert "finished (ABANDONED)" in export_refusal(w)
+
+
+def test_import_paths_for_plan_conclusions(use_workspace):
+    """What `review import` accepts and writes for a plan, next to what the export says."""
+    w = use_workspace
+    approve_first_plan(w)
+    advance(w, "IMPLEMENTATION_IN_PROGRESS")
+    old = revise(w)
+    withdraw(w, old)
+    # A withdrawn candidate's conclusion is kept for audit and takes no effect.
+    assert conclude(w, old, "late-1", "approve") == ["review_evidence_imported"]
+    other = revise(w, "Use PostgreSQL 17")
+    withdraw(w, other)
+    current = revise(w, "Use PostgreSQL 18")
+    # So is a late conclusion about another subject; the candidate still awaits review.
+    assert conclude(w, other, "late-2", "reject") == ["review_evidence_imported"]
+    assert export(w, "change-b", "plan")["data"]["subject_id"] == current
+    assert conclude(w, current, "first", "reject") == [
+        "review_evidence_imported", "plan_rejected"]
+    assert "already has a review conclusion" in export_refusal(w)
+    assert conclude(w, current, "second", "approve", code=2) == []
+    assert conclude(w, current, "first", "reject") == []              # an exact retry
+    assert conclude(w, current, "second", "approve", supersedes="first") == [
+        "review_evidence_imported", "plan_approved"]
+    assert "already has a review conclusion" in export_refusal(w)
+    w.cli("change", "abandon", "change-b", "--reason", "dropped")
+    assert conclude(w, current, "second", "approve", supersedes="first") == []
+    assert conclude(w, current, "third", "reject", supersedes="second", code=2) == []
+
+
+def test_export_and_import_share_one_judgement(use_workspace, monkeypatch):
+    """Changing the judgement's answer changes what both commands do."""
+    from dataclasses import replace
+
+    from keepsail.core import approval
+
+    w = use_workspace
+    approve_first_plan(w)
+    advance(w, "IMPLEMENTATION_IN_PROGRESS")
+    candidate = revise(w)
+    export(w, "change-b", "plan")
+    real = approval.plan_review_standing
+    for module in ("keepsail.core.knowledge", "keepsail.cli.review",
+                   "keepsail.core.emit_validation"):
+        monkeypatch.setattr(f"{module}.plan_review_standing",
+                            lambda s: replace(real(s), withdrawn=True))
+    assert "was withdrawn" in export_refusal(w)
+    assert conclude(w, candidate, "plan-b-2", "approve") == ["review_evidence_imported"]
+
+
+def test_a_stale_first_plan_names_steps_that_work(use_workspace):
+    w = use_workspace
+    deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    stale = state(w, "change-b").pending_revision["subject"]["subject_id"]
+    revise_db_layer(w)
+    message = export_refusal(w)
+    assert "db-layer" in message and "keepsail plan redeclare change-b`" in message
+    w.cli("plan", "redeclare", "change-b")
+    delivery = deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    exported = export(w, "change-b", "plan")["data"]
+    assert exported["subject_id"] != stale
+    assert exported["basis_digest"] == delivery["basis_digest"]
+
+
+def test_a_stale_revision_names_steps_that_work(use_workspace):
+    w = use_workspace
+    approve_first_plan(w)
+    advance(w, "IMPLEMENTATION_IN_PROGRESS")
+    stale = revise(w)
+    revise_db_layer(w)
+    for _ in range(2):      # before and after a delivery the revision was not made under
+        message = export_refusal(w)
+        assert f"keepsail plan withdraw change-b --candidate {stale}" in message
+        assert "keepsail plan redeclare change-b --plan" in message
+        assert "plan ready" not in message
+        delivery = deliver(w, "change-b")
+    withdraw(w, stale)
+    candidate = revise(w)
+    exported = export(w, "change-b", "plan")["data"]
+    assert exported["subject_id"] == candidate != stale
+    assert exported["basis_digest"] == delivery["basis_digest"]
+
+
+def test_a_revision_missing_only_its_delivery_asks_only_for_it(use_workspace):
+    w = use_workspace
+    deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    review(w, "change-b", "plan",
+           state(w, "change-b").pending_revision["subject"]["subject_id"], "plan-b")
+    candidate = revise(w)                                # the approval changed the basis
+    message = export_refusal(w)
+    assert "keepsail knowledge deliver change-b" in message
+    assert "withdraw" not in message and "redeclare" not in message
+    delivery = deliver(w, "change-b")
+    exported = export(w, "change-b", "plan")["data"]
+    assert exported["subject_id"] == candidate
+    assert exported["basis_digest"] == delivery["basis_digest"]
+
+
+def revise_db_layer(w: Workspace) -> None:
+    on_main(w, "revise db-layer", lambda: write_record(
+        w.root, version(knowledge_id="db-layer", body="Only src/db/sql talks to SQL",
+                        selector={"paths": ["src/db"]}), change=None))
 
 
 def test_export_refuses_when_the_delivery_went_stale_during_review(use_workspace):

@@ -717,7 +717,8 @@ keepsail knowledge export <slug> --for plan   # the constraints for the reviewer
 ```
 
 `knowledge export` prints the constraints bound to the plan or code subject that is
-awaiting review, so the reviewer checks the work against them.
+awaiting review, so the reviewer checks the work against them. That includes a plan
+revision submitted during implementation.
 
 **3. Anchor the code to it.** Drop a `# @knowledge:d-passwords` comment next to the
 code that implements it. `keepsail knowledge check` enforces **referential

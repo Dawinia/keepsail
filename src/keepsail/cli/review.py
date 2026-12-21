@@ -22,6 +22,7 @@ from keepsail.core.approval import (
     approval_record,
     evidence_digest,
     load_json_input,
+    plan_review_standing,
     resolve_contract_base,
     validate_evidence,
 )
@@ -187,10 +188,7 @@ def _subject_for_change(log: ChangeLog, change: str, kind: str) -> tuple[str, di
     if state is None:
         raise ApprovalError(f"unknown Change {change!r}")
     if kind == "plan":
-        candidate = state.pending_revision
-        subject = candidate.get("subject") if isinstance(candidate, dict) else None
-        if not isinstance(subject, dict) and isinstance(state.effective_approval, dict):
-            subject = state.effective_approval.get("subject")
+        subject = plan_review_standing(state).subject
     else:
         subject = state.current_code_subject
     if not isinstance(subject, dict) or not isinstance(subject.get("subject_id"), str):
@@ -244,11 +242,8 @@ def _emit_imported_conclusion(
             "historical_only": historical_only,
         },
     )
-    pending = state.pending_revision
     if historical_only or (
-        evidence["kind"] == "plan"
-        and isinstance(pending, dict)
-        and pending.get("status") == "withdrawn"
+        evidence["kind"] == "plan" and plan_review_standing(state).withdrawn
     ):
         # Preserve a late verdict for audit, but never let it reactivate a
         # candidate that was explicitly withdrawn.
@@ -381,8 +376,12 @@ def import_evidence(ctx: click.Context, change: str, evidence_path: str) -> None
             elif not ctx.obj.get("quiet"):
                 click.echo(f"keepsail: evidence {evidence['evidence_id']} already imported")
             sys.exit(EXIT_OK)
-        same_subject = [item for item in prior if item.get("subject_id") == subject_id]
-        if same_subject and evidence.get("supersedes") != same_subject[-1].get("evidence_id"):
+        if evidence["kind"] == "plan":
+            concluded_by = plan_review_standing(state).conclusion_id
+        else:
+            same_subject = [item for item in prior if item.get("subject_id") == subject_id]
+            concluded_by = same_subject[-1].get("evidence_id") if same_subject else None
+        if concluded_by is not None and evidence.get("supersedes") != concluded_by:
             raise ApprovalError(
                 "a new conclusion for this subject must explicitly supersede the current conclusion"
             )
