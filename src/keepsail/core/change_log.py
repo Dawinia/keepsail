@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 
+from keepsail.core.record_lines import record_lines
+
 
 @dataclass(frozen=True, eq=False)
 class ChangeLog:
@@ -55,7 +57,7 @@ class ChangeLog:
 
             raise EventSchemaError(
                 f"the log of Change {self.change_id!r} is not valid UTF-8 ({exc})") from exc
-        return tuple(text.splitlines(keepends=True))
+        return tuple(record_lines(text, keepends=True))
 
     @cached_property
     def effective_lines(self) -> tuple[str, ...]:

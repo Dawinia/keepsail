@@ -231,6 +231,19 @@ def test_unrecognized_code_evidence_blocks(tmp_path):
     assert code == 2 and "code recognition invalid" in messages(envelope), envelope
 
 
+@pytest.mark.parametrize("char", ["\u2028", "\u2029", "\u0085"], ids=["U+2028", "U+2029", "U+0085"])
+def test_a_file_name_with_a_unicode_line_separator_is_delivered(tmp_path, char):
+    """The no-review completion is one line of the log and is read as one (#184)."""
+    policy = v2_policy(plan=OWNER_PROCESS, code_review="off")
+    repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "delivery", OWNER_PROCESS)
+    product = f"{char}x{char}y{char}"
+    record = deliver(repo, "delivery", OWNER_PROCESS, policy, code_review=False,
+                     product=product, approved=True)
+    assert product in [item["path"] for item in record["lifecycle"]["code_subject"]["manifest"]]
+    code, envelope = verdict(repo, repo.base)
+    assert code == 0, envelope
+
+
 def test_no_review_bound_to_another_base_blocks(tmp_path):
     repo, record = situation_c(tmp_path, "off")
     assert rows(record, "code_review_not_required")

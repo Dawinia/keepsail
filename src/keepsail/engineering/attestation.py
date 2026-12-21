@@ -42,6 +42,7 @@ from keepsail.core.attestation_v4 import (
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.git_diff import DiffEntry, parse_name_status_z
 from keepsail.core.git_diff import canonical_path as canonical_path
+from keepsail.core.record_lines import record_lines
 from keepsail.core.scope_match import GitScopeError
 
 ATTESTATIONS_DIRNAME = ".harness/attestations"
@@ -64,12 +65,12 @@ def parse_name_status(raw: str) -> list[DiffEntry]:
     if "\0" in raw:
         return parse_name_status_z(raw)
     entries: list[DiffEntry] = []
-    for line in raw.splitlines():
+    for line in record_lines(raw):
         if not line.strip():
             continue
         parts = line.split("\t")
         status = parts[0].strip()
-        paths = tuple(canonical_path(p) for p in parts[1:] if p.strip())
+        paths = tuple(canonical_path(p) for p in parts[1:] if p)
         if not status or not paths:
             continue
         entries.append(DiffEntry(status=status, paths=paths))

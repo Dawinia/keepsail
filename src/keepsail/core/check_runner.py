@@ -18,6 +18,7 @@ from pathlib import Path
 
 from keepsail.core.anchor_scanner import _list_files, _matches_any
 from keepsail.core.decisions import Counterexample, Decision
+from keepsail.core.record_lines import record_lines
 from keepsail.core.shell_runner import run_command, scrubbed_environ
 from keepsail.core.source_scope import load_source_scope
 
@@ -202,7 +203,7 @@ def changed_files(workspace_root: Path) -> set[str] | None:
                                 cwd=str(workspace_root), capture_output=True, text=True, check=True)
     except (subprocess.CalledProcessError, FileNotFoundError):
         return None
-    return {ln for ln in (diff.stdout + others.stdout).splitlines() if ln.strip()}
+    return {ln for ln in record_lines(diff.stdout + others.stdout) if ln}
 
 
 @dataclass

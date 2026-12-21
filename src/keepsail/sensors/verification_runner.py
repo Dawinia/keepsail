@@ -61,6 +61,7 @@ from keepsail.core.events import Actor, Event
 from keepsail.core.git_diff import canonical_path
 from keepsail.core.git_objects import regular_blob_text
 from keepsail.core.paths import verification_yaml_path
+from keepsail.core.record_lines import record_lines
 from keepsail.core.reducer import derive_state
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.scope_match import GitScopeError, resolve_commit
@@ -476,7 +477,7 @@ def _baseline_scope_vs_plan(
             archive=archive,
         )
 
-    changed = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    changed = [ln for ln in record_lines(proc.stdout) if ln]
     if not changed:
         return _make_baseline_result(
             _BASELINE_SCOPE,

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from keepsail.core.change_log import ChangeLog
+from keepsail.core.record_lines import record_lines
 from keepsail.core.slug import SlugError, validate_slug
 from keepsail.exit_codes import (
     EXIT_EXTERNAL_TOOL as _EXIT_EXTERNAL_TOOL,
@@ -105,7 +106,7 @@ def parse_metadata_block(body: str) -> MetadataBlock:
     closed_blocks: list[dict[str, str]] = []
     current_fields: dict[str, str] = {}
 
-    for raw_line in body.splitlines():
+    for raw_line in record_lines(body):
         line = raw_line.strip()
 
         if line == METADATA_BEGIN:
@@ -127,13 +128,13 @@ def parse_metadata_block(body: str) -> MetadataBlock:
             # Attempt to parse as a Key: Value field.
             # partition(": ") splits on the FIRST occurrence of ": " only,
             # so values containing colons (e.g. ISO timestamps) are preserved.
-            key, sep, val = line.partition(": ")
+            key, sep, val = raw_line.partition(": ")
             if sep == "":
                 # No ": " found — not a Key: Value field; skip silently.
                 # This covers the §2.6 HTML comment line, blank lines,
                 # and "Key:" entries with no space after the colon.
                 continue
-            current_fields[key.strip()] = val.strip()
+            current_fields[key.strip(" \t")] = val.strip(" \t")
 
     # Unclosed block (BEGIN with no END at EOF)
     if inside:

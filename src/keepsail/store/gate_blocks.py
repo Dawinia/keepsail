@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from keepsail.core.clock import utc_now_iso
+from keepsail.core.record_lines import record_lines
 from keepsail.store import _layout
 
 
@@ -79,7 +80,7 @@ def read_blocks(root: Path) -> list[GateBlockRecord]:
     except (OSError, UnicodeDecodeError):
         return []
     out: list[GateBlockRecord] = []
-    for line in text.splitlines():
+    for line in record_lines(text):
         s = line.strip()
         if not s:
             continue

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import string
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -39,6 +40,7 @@ from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
 )
+from keepsail.core.record_lines import record_lines
 from keepsail.core.scope_match import resolve_commit
 from keepsail.core.slug import validate_slug
 from keepsail.core.state import ChangeState
@@ -942,13 +944,13 @@ def codex_patch_paths(patch: Any) -> list[str]:
     """Every file/move path of the selected native patch grammar, as the patch names it."""
     if not isinstance(patch, str):
         raise KnowledgeError("patch text unavailable")
-    lines = patch.splitlines()
+    lines = record_lines(patch)
     if len(lines) < 3 or lines[0] != "*** Begin Patch" or lines[-1] != "*** End Patch":
         raise KnowledgeError("patch boundaries unavailable")
     paths, i = [], 1
 
     def add(raw: str) -> None:
-        if not raw or raw.strip() != raw or "\x00" in raw:
+        if not raw or raw.strip(string.whitespace) != raw or "\x00" in raw:
             raise KnowledgeError("invalid patch path")
         if raw not in paths:
             paths.append(raw)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import posixpath
+import string
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,9 +28,10 @@ def canonical_path(raw: str) -> str:
     Applied to BOTH git-diff output and stored ``scope.files`` so set membership
     is spelling-independent (``./src/x`` == ``src/x``). A leading ``..`` or an
     absolute path is preserved as-is; a non-canonical scope entry that fails to
-    match simply fails closed (uncovered).
+    match simply fails closed (uncovered). Only ASCII whitespace around the path is
+    dropped: any other character, such as U+2028, belongs to the file name.
     """
-    p = posixpath.normpath(raw.replace("\\", "/").strip())
+    p = posixpath.normpath(raw.replace("\\", "/").strip(string.whitespace))
     return "" if p == "." else p
 
 
