@@ -44,7 +44,7 @@ from tests.unit.sensors.test_verification_runner import (
 )
 from tests.unit.store.test_switch import _recovered_lines
 
-SRC = Path(__file__).resolve().parents[3] / "src" / "keepsail"
+SRC = Path(__file__).resolve().parents[3] / "src"
 
 separators = pytest.mark.parametrize(
     "char", ["\u2028", "\u2029", "\u0085"], ids=["U+2028", "U+2029", "U+0085"])
@@ -74,6 +74,7 @@ def test_a_record_ends_at_the_newline_only(char: str) -> None:
     kept = record_lines(text, keepends=True)
     assert kept == [f"{around(char)}\n", "\n", f"{around(char)}\r\n", f"last{char}"]
     assert "".join(kept) == text
+    assert record_lines("a\n\r") == ["a", "\r"]  # a line end is dropped only where a line ends
     assert record_lines("") == record_lines("", keepends=True) == []
 
 
@@ -178,14 +179,26 @@ def test_paths_listed_by_git_are_read_whole(tmp_path: Path, char: str) -> None:
 
 
 @separators
-def test_a_default_branch_name_is_read_whole(tmp_path: Path, char: str) -> None:
+def test_a_default_branch_name_is_read_whole(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, char: str) -> None:
     _git_repo_with_main(tmp_path)
     target = f"refs/remotes/origin/x{char}y"
     _git(tmp_path, "update-ref", target, "HEAD")
     _git(tmp_path, "symbolic-ref", "refs/remotes/origin/HEAD", target)
     _git(tmp_path, "branch", "-m", "main", "work")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True,
+                          capture_output=True, text=True).stdout.strip()
+    read: list[list[str]] = []
+
+    def recorded(text: str) -> list[str]:
+        read.append(record_lines(text))
+        return read[-1]
+
+    # The name is not part of the result, so the lines are observed as they are read.
+    monkeypatch.setattr("keepsail.core.approval.record_lines", recorded)
     assert [row[0] for row in _read_contract_base_candidates(tmp_path)] == [
         "refs/remotes/origin/HEAD"]
+    assert read == [[f"refs/remotes/origin/HEAD\t{head}\tcommit\t{target}"]]
 
 
 @separators
@@ -199,22 +212,27 @@ def test_codex_patch_lines_are_read_whole(char: str) -> None:
 
 # Where `src/` may use splitlines(): file -> (number of uses, why no record is split).
 ALLOWED = {
-    "adapters/framework/openspec.py": (1, "a proposal written by people"),
-    "adapters/framework/superpowers.py": (1, "a plan written by people"),
-    "core/anchor_scanner.py": (1, "line numbers of source text"),
-    "core/check_runner.py": (1, "the last output line of a check, shown to a reader"),
-    "core/doc_check.py": (4, "documents, and diffs shown to a reader"),
-    "core/doc_refs.py": (1, "line numbers of documents"),
-    "core/frontmatter.py": (1, "a document written by people"),
-    "core/knowledge.py": (1, "splits bytes, which breaks at ASCII line ends only"),
-    "engineering/gh.py": (1, "the first line of a version text"),
-    "engineering/sync_check.py": (3, "documents, and diffs shown to a reader"),
+    "keepsail/adapters/framework/openspec.py": (1, "a proposal written by people"),
+    "keepsail/adapters/framework/superpowers.py": (1, "a plan written by people"),
+    "keepsail/core/anchor_scanner.py": (1, "line numbers of source text"),
+    "keepsail/core/check_runner.py": (1, "the last output line of a check, shown to a reader"),
+    "keepsail/core/doc_check.py": (4, "documents, and diffs shown to a reader"),
+    "keepsail/core/doc_refs.py": (1, "line numbers of documents"),
+    "keepsail/core/frontmatter.py": (1, "a document written by people"),
+    "keepsail/core/knowledge.py": (1, "splits bytes, which breaks at ASCII line ends only"),
+    "keepsail/engineering/gh.py": (1, "the first line of a version text"),
+    "keepsail/engineering/sync_check.py": (3, "documents, and diffs shown to a reader"),
 }
 
 
 def test_splitlines_is_used_only_where_no_record_is_split() -> None:
     uses: Counter[str] = Counter()
-    for path in SRC.rglob("*.py"):
+    for path in SRC.rglob("*"):
+        if path.is_dir() or "__pycache__" in path.parts:
+            continue
+        if path.suffix != ".py":  # templates may carry Python too
+            assert b"splitlines" not in path.read_bytes(), path
+            continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Attribute) and node.attr == "splitlines":
                 uses[path.relative_to(SRC).as_posix()] += 1

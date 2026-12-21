@@ -12,10 +12,10 @@ from __future__ import annotations
 def record_lines(text: str, *, keepends: bool = False) -> list[str]:
     """The records of TEXT, one per `\\n`; a last one without its newline counts too.
 
-    Without KEEPENDS the line end is dropped, `\\r\\n` as well as `\\n`.
+    Without KEEPENDS the line end is dropped, `\\r\\n` as well as `\\n`; nothing else is.
     """
     records = text.split("\n")
     rest = records.pop()  # what follows the last newline: empty when the text is complete
-    if keepends:
-        return [record + "\n" for record in records] + ([rest] if rest else [])
-    return [record.removesuffix("\r") for record in records + ([rest] if rest else [])]
+    whole = ([record + "\n" for record in records] if keepends
+             else [record.removesuffix("\r") for record in records])
+    return whole + ([rest] if rest else [])
