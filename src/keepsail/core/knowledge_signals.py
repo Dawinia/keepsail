@@ -126,12 +126,9 @@ def signals_in_workspace(root: Path) -> SignalSet:
 
 def signals_at_commit(root: Path, commit: str, records_dir: str) -> SignalSet:
     from keepsail.core.git_objects import regular_blob_texts
-    from keepsail.core.scope_match import tracked_files_at_commit
+    from keepsail.core.knowledge_records import markdown_files_at_commit
 
-    prefix = signals_prefix(records_dir)
-    paths = sorted(p for p in tracked_files_at_commit(root, commit)
-                   if p.startswith(prefix) and p.endswith(".md")
-                   and "/" not in p[len(prefix):])
+    paths = markdown_files_at_commit(root, commit, signals_prefix(records_dir))
     return _parse_all(regular_blob_texts(root, commit, paths) if paths else {})
 
 

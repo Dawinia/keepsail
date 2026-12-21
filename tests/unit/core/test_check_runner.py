@@ -399,6 +399,20 @@ def test_changed_files_are_named_exactly(tmp_path, quotepath):
     assert changed_files(tmp_path) == names | {"src/已有.py"}
 
 
+@pytest.mark.parametrize("quotepath", [None, "false"])
+def test_changed_files_names_what_the_file_system_may_not_hold(tmp_path, quotepath):
+    """Tracked files missing from the worktree are changes too, so every name can be tested
+    on every platform."""
+    from keepsail.core.check_runner import changed_files
+
+    _anchored_repo(tmp_path, "src/plain.py", "tracked", quotepath)
+    head = commit_names(tmp_path, [name.encode("utf-8") for name in SPECIAL_NAMES])
+    for args in (["config", "core.protectNTFS", "false"], ["update-ref", "HEAD", head],
+                 ["read-tree", head]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    assert changed_files(tmp_path) == {*SPECIAL_NAMES, "src/plain.py"}
+
+
 def test_knowledge_check_does_not_pass_over_a_tracked_name_that_is_not_utf8(tmp_path):
     from click.testing import CliRunner
 

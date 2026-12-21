@@ -161,9 +161,12 @@ def test_a_name_that_is_not_utf8_is_refused_only_among_the_records(workspace, re
     assert set(records_at_commit(root, elsewhere).records) == RECORDS
     assert len(signals_at_commit(root, elsewhere, records_dir).signals) == 1
 
-    record = commit_names(root, [prefix + b"/bad\xff.md"], parent="main")
-    with pytest.raises(ApprovalError, match=r"bad\\xff\.md"):
-        records_at_commit(root, record)
-    signal = commit_names(root, [prefix + b"/signals/bad\xff.md"], parent="main")
-    with pytest.raises(ApprovalError, match=r"bad\\xff\.md"):
-        signals_at_commit(root, signal, records_dir)
+    # `_x.md` and `.x.md` are no records, but one that cannot be read must not go unseen.
+    for start in (b"", b"_", b"."):
+        record = commit_names(root, [prefix + b"/" + start + b"bad\xff.md"], parent="main")
+        with pytest.raises(ApprovalError, match=r"not UTF-8.*bad\\xff\.md"):
+            records_at_commit(root, record)
+        signal = commit_names(root, [prefix + b"/signals/" + start + b"bad\xff.md"],
+                              parent="main")
+        with pytest.raises(ApprovalError, match=r"not UTF-8.*bad\\xff\.md"):
+            signals_at_commit(root, signal, records_dir)

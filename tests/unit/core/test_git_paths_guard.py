@@ -5,12 +5,15 @@ page and newline conversion, so a path read that way is not the real path.
 
 The scan looks at the Python code under src/ and recognizes a Git command written as
 
-1. a list or tuple literal that starts with "git", or
-2. the arguments of a call to a helper named `_git...` defined in the same module,
+1. a list or tuple literal that starts with "git",
+2. the arguments of a call to a helper named `_git...`, or
+3. one string that starts with "git " and is the first argument of a call in RUNNERS,
 
-with the subcommand and its options as string literals. Ceiling: a command assembled at
-run time, a helper under another name, and scripts inside workflow templates are not
-seen; code review covers those.
+with the subcommand and its options as string literals. So that the way the output is
+read can be told, such a list must be written inside the call that runs it, the call may
+not hide options behind `**`, and the helper must be defined in the same module.
+Ceiling: a command assembled at run time, a helper under another name, and scripts inside
+workflow templates are not seen; code review covers those.
 """
 from __future__ import annotations
 
@@ -29,7 +32,10 @@ LIST_WITH = {
     "diff": DIFF_LISTS, "log": DIFF_LISTS, "show": DIFF_LISTS,
     "grep": {"-l", "-L", "--name-only", "--files-with-matches", "--files-without-match"},
 }
-TEXT_MODE = {"text", "universal_newlines", "encoding", "errors"}
+TEXT_MODE = {"text", "universal_newlines", "encoding", "errors", None}  # None: `**options`
+RUNNERS = {"run", "Popen", "call", "check_call", "check_output", "getoutput",
+           "getstatusoutput", "system", "popen", "run_command", "run_shell"}
+ALWAYS_TEXT = {"getoutput", "getstatusoutput", "popen", "run_command", "run_shell"}
 
 # (file, subcommand) -> (uses allowed, why the output is not read as paths).
 ALLOWED = {
@@ -68,7 +74,7 @@ def _callee(call: ast.Call) -> str:
 
 
 def _text_mode(call: ast.Call) -> bool:
-    return any(k.arg in TEXT_MODE for k in call.keywords)
+    return _callee(call) in ALWAYS_TEXT or any(k.arg in TEXT_MODE for k in call.keywords)
 
 
 def scan(source: str) -> list[tuple[int, str, str | None]]:
@@ -81,19 +87,29 @@ def scan(source: str) -> list[tuple[int, str, str | None]]:
              for arg in [*call.args, *(k.value for k in call.keywords)]}
     found: list[tuple[int, str, str | None]] = []
     for node in ast.walk(tree):
+        reading: str | None = None
         if isinstance(node, (ast.List, ast.Tuple)) and _words(node.elts[:1]) == ["git"]:
             words = _words(node.elts)[1:]
             call = owner.get(id(node))
-            text = call is not None and _text_mode(call)
-        elif isinstance(node, ast.Call) and _callee(node) in text_helpers:
-            words, text = _words(node.args), text_helpers[_callee(node)]
+            if call is None or _callee(call) not in RUNNERS:
+                reading = "not written inside the call that runs it"
+            elif _text_mode(call):
+                reading = "read in text mode"
+        elif isinstance(node, ast.Call) and _callee(node).startswith("_git"):
+            words = _words(node.args)
+            if _callee(node) not in text_helpers:
+                reading = "run by a helper of another module"
+            elif text_helpers[_callee(node)]:
+                reading = "read in text mode"
+        elif (isinstance(node, ast.Call) and _callee(node) in RUNNERS
+              and _words(node.args[:1])[:1] and _words(node.args[:1])[0].startswith("git ")):
+            words = _words(node.args[:1])[0].split()[1:]
+            reading = "read in text mode" if _text_mode(node) else None
         else:
             continue
         words = _command(words)
         if _lists_paths(words):
-            problem = ("no -z" if not _nul(words) else
-                       "read in text mode" if text else None)
-            found.append((node.lineno, words[0], problem))
+            found.append((node.lineno, words[0], reading if _nul(words) else "no -z"))
     return found
 
 
@@ -123,6 +139,14 @@ def test_src_reads_git_paths_as_nul_delimited_bytes() -> None:
     ('run(["git", "-C", "dir", "-c", "a.b=c", "ls-tree", ref])', "no -z"),
     ('run(["git", "-C", str(root), "ls-tree", ref])', "no -z"),
     ('run(["git", "ls-files", "-z"], text=True)', "read in text mode"),
+    ('run(["git", "ls-files", "-z"], **options)', "read in text mode"),
+    ('args = ["git", "ls-files", "-z"]\nrun(args, text=True)',
+     "not written inside the call that runs it"),
+    ('run(["git", "ls-files", "-z"] + more, text=True)',
+     "not written inside the call that runs it"),
+    ('_git(root, "ls-files", "-z")', "run by a helper of another module"),
+    ('getoutput("git ls-files -z")', "read in text mode"),
+    ('run("git ls-tree -r HEAD", shell=True)', "no -z"),
     ('run(["git", "log", "--name-status", "-z"], encoding="utf-8")', "read in text mode"),
     ('def _git(*a):\n    return run(["git", *a])\n_git(root, "ls-tree", "-r", ref)', "no -z"),
     ('def _git(*a):\n    return run(["git", *a], text=True)\n_git(root, "ls-tree", "-rz", ref)',

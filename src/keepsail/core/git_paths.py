@@ -11,9 +11,16 @@ from __future__ import annotations
 def nul_paths(output: bytes) -> list[str]:
     """The paths in the NUL-delimited OUTPUT of a listing command, in Git's order.
 
-    Names are UTF-8. keepsail does not support others; their invalid bytes come out as
-    `\\xNN`, so that a listing with an unrelated such name can still be read and an
-    attempt to read that file fails with a name that can be shown.
+    Names are UTF-8. keepsail does not support others: their invalid bytes come out as
+    lone surrogates, so such a name equals no real path, a listing that has an unrelated
+    one can still be used, and `not_utf8` finds the ones that matter.
     """
-    return [name.decode("utf-8", errors="backslashreplace")
+    return [name.decode("utf-8", errors="surrogateescape")
             for name in output.split(b"\0") if name]
+
+
+def not_utf8(paths: list[str]) -> list[str]:
+    """Those of PATHS (from `nul_paths`) whose name is not UTF-8, as text that can be
+    shown: each invalid byte as `\\xNN`."""
+    return [path.encode("utf-8", errors="surrogateescape").decode("utf-8", "backslashreplace")
+            for path in paths if path.encode("utf-8", errors="ignore").decode("utf-8") != path]

@@ -10,6 +10,7 @@ import pytest
 
 import keepsail.core.scope_match as scope_match_module
 from keepsail.core.approval import git_change_manifest, implementation_coverage
+from keepsail.core.git_paths import not_utf8
 from keepsail.core.scope_match import (
     GitScopeError,
     covered_by_scope,
@@ -168,5 +169,7 @@ def test_a_path_that_is_not_utf8_is_refused_where_every_path_counts(tmp_path: Pa
 
     with pytest.raises(GitScopeError, match="not UTF-8"):
         git_change_manifest(tmp_path, base=base, head=head)
-    # A listing that only looks for certain files still works, and shows the name.
-    assert tracked_files_at_commit(tmp_path, head) == ["bad\\xff.txt", "seed.txt"]
+    # A listing that only looks for certain files still works, and can name the bad one.
+    listed = tracked_files_at_commit(tmp_path, head)
+    assert "seed.txt" in listed and len(listed) == 2
+    assert not_utf8([*listed, *SPECIAL_NAMES]) == ["bad\\xff.txt"]
