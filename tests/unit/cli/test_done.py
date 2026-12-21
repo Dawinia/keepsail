@@ -668,8 +668,12 @@ def test_done_shows_scope_drift_as_a_warning(tmp_path: Path, as_json: bool) -> N
     assert r.exit_code == EXIT_OK, r.output
     assert _event_types(tmp_path)[-1] == "implementation_complete"
     if as_json:
-        rows = {row["id"]: row["status"] for row in json.loads(r.stdout)["data"]["results"]}
+        data = json.loads(r.stdout)["data"]
+        rows = {row["id"]: row["status"] for row in data["results"]}
         assert rows["scope-vs-plan-final"] == "warning"
+        archived = json.loads((tmp_path / data["summary_path"]).read_text(encoding="utf-8"))
+        assert archived["verdict"] == "passed"
+        assert {row["id"]: row["status"] for row in archived["results"]} == rows
         assert "scope-vs-plan-final" not in r.stderr
     else:
         assert "warning: scope-vs-plan-final" in r.stderr and base in r.stderr

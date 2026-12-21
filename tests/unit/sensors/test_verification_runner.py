@@ -1517,16 +1517,18 @@ def test_baseline_scope_reads_names_git_would_quote(tmp_path: Path, name: str) -
     assert _scope_result(root, tmp_path / "arch").status == "pass"
 
 
-def test_baseline_scope_reports_the_real_name(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", _GIT_QUOTED_NAMES)
+def test_baseline_scope_reports_the_real_name(tmp_path: Path, name: str) -> None:
     root = _harness_root(tmp_path / "work")
     _git_repo_with_main(root)
     _seed_events(root, "ch", _plan_items(scope_files=["mine.txt"]))
     _git(root, "checkout", "-b", "feature")
-    _commit_file(root, "中文.txt")
+    _commit_file(root, name)
     result = _scope_result(root, tmp_path / "arch")
     assert result.status == "fail"
-    assert "  - 中文.txt\n" in _report(result)
-    assert result.note is not None and "  - 中文.txt" in result.note
+    shown = repr(name) if "\t" in name else name  # a control character would break the line
+    assert f"  - {shown}\n" in _report(result)
+    assert result.note is not None and f"  - {shown}" in result.note
 
 
 def test_scope_drift_is_shown_as_a_warning_and_recorded_as_fail(

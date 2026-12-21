@@ -433,8 +433,11 @@ def done_cmd(
         for result in results:
             if result.note:
                 click.echo(result.note, err=True)
-    if any(r.must_pass and r.status != "pass" for r in results):
-        write_summary_json(archive, results, "failed")
+    failed = any(r.must_pass and r.status != "pass" for r in results)
+    if results:
+        # `details` names this file, so it exists whatever the outcome.
+        write_summary_json(archive, results, "failed" if failed else "passed")
+    if failed:
         if ctx.obj.get("json"):
             click.echo(json_envelope(command="done", status="fail", exit_code=EXIT_VALIDATION,
                                      data=details))
