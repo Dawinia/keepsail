@@ -6,6 +6,8 @@ Plan docs/plans/2026-12-03-knowledge-use.md, scenarios 1, 2, 2a, 4, 5 and 7.
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -361,6 +363,30 @@ def test_export_and_import_share_one_judgement(use_workspace, monkeypatch):
     assert conclude(w, candidate, "plan-b-2", "approve") == ["review_evidence_imported"]
 
 
+def follow(w: Workspace, message: str) -> list[str]:
+    """Run the commands a refusal prints, filling in only its <...> placeholders."""
+    w.counter += 1
+    values = {"<new-id>": f"followed-{w.counter}", "<why>": "stale", "<plan-file>": "plan.md",
+              "<ID=TEXT>": "'db=Use PostgreSQL 16'", "<scope>": "'[src/db/a.py]'"}
+    commands = re.findall(r"`keepsail ([^`]+)`", message)
+    assert commands, message
+    for command in commands:
+        for placeholder, value in values.items():
+            command = command.replace(placeholder, value)
+        assert "<" not in command, command
+        w.cli(*shlex.split(command))
+    return [" ".join(command.split()[:2]) for command in commands]
+
+
+def assert_exports_the_current_plan(w: Workspace) -> str:
+    """The export names the candidate and the basis the candidate was made under."""
+    exported = export(w, "change-b", "plan")["data"]
+    subject = state(w, "change-b").pending_revision["subject"]
+    assert exported["subject_id"] == subject["subject_id"]
+    assert exported["basis_digest"] == subject["knowledge_basis"]["digest"]
+    return exported["subject_id"]
+
+
 def test_a_stale_first_plan_names_steps_that_work(use_workspace):
     w = use_workspace
     deliver(w, "change-b", "[src/db/a.py]")
@@ -368,32 +394,25 @@ def test_a_stale_first_plan_names_steps_that_work(use_workspace):
     stale = state(w, "change-b").pending_revision["subject"]["subject_id"]
     revise_db_layer(w)
     message = export_refusal(w)
-    assert "db-layer" in message and "keepsail plan redeclare change-b`" in message
-    w.cli("plan", "redeclare", "change-b")
-    delivery = deliver(w, "change-b", "[src/db/a.py]")
-    plan_ready(w, "change-b", "[src/db/a.py]")
-    exported = export(w, "change-b", "plan")["data"]
-    assert exported["subject_id"] != stale
-    assert exported["basis_digest"] == delivery["basis_digest"]
+    assert "db-layer" in message
+    assert follow(w, message) == ["plan redeclare", "knowledge deliver", "plan ready"]
+    assert assert_exports_the_current_plan(w) != stale
 
 
-def test_a_stale_revision_names_steps_that_work(use_workspace):
+@pytest.mark.parametrize("delivered_meanwhile", [False, True])
+def test_a_stale_revision_names_steps_that_work(use_workspace, delivered_meanwhile):
+    """Also after a new delivery, which the revision was not made under."""
     w = use_workspace
     approve_first_plan(w)
     advance(w, "IMPLEMENTATION_IN_PROGRESS")
     stale = revise(w)
     revise_db_layer(w)
-    for _ in range(2):      # before and after a delivery the revision was not made under
-        message = export_refusal(w)
-        assert f"keepsail plan withdraw change-b --candidate {stale}" in message
-        assert "keepsail plan redeclare change-b --plan" in message
-        assert "plan ready" not in message
-        delivery = deliver(w, "change-b")
-    withdraw(w, stale)
-    candidate = revise(w)
-    exported = export(w, "change-b", "plan")["data"]
-    assert exported["subject_id"] == candidate != stale
-    assert exported["basis_digest"] == delivery["basis_digest"]
+    if delivered_meanwhile:
+        deliver(w, "change-b")
+    message = export_refusal(w)
+    assert ("was not made under the current delivery" in message) == delivered_meanwhile
+    assert follow(w, message) == ["plan withdraw", "knowledge deliver", "plan redeclare"]
+    assert assert_exports_the_current_plan(w) != stale
 
 
 def test_a_revision_missing_only_its_delivery_asks_only_for_it(use_workspace):
@@ -403,13 +422,8 @@ def test_a_revision_missing_only_its_delivery_asks_only_for_it(use_workspace):
     review(w, "change-b", "plan",
            state(w, "change-b").pending_revision["subject"]["subject_id"], "plan-b")
     candidate = revise(w)                                # the approval changed the basis
-    message = export_refusal(w)
-    assert "keepsail knowledge deliver change-b" in message
-    assert "withdraw" not in message and "redeclare" not in message
-    delivery = deliver(w, "change-b")
-    exported = export(w, "change-b", "plan")["data"]
-    assert exported["subject_id"] == candidate
-    assert exported["basis_digest"] == delivery["basis_digest"]
+    assert follow(w, export_refusal(w)) == ["knowledge deliver"]
+    assert assert_exports_the_current_plan(w) == candidate
 
 
 def revise_db_layer(w: Workspace) -> None:

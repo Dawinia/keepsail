@@ -1233,15 +1233,18 @@ def _plan_awaiting_review(state: Any) -> dict[str, Any]:
     }.get(standing.situation, "no plan subject is submitted"))
 
 
-def _plan_resubmission(state: Any, change: str, subject_id: str) -> str:
-    """The steps, valid in the current state, that put a plan under a new delivery."""
+def _plan_resubmission(state: Any, change: str, subject_id: str, deliver: str) -> str:
+    """The commands, valid in the current state, that put a plan under a new delivery.
+
+    Each names every option it needs; <...> is what only the caller can supply.
+    """
+    submit = "--plan <plan-file> --commitment <ID=TEXT>"
     if isinstance(state.effective_approval, dict):
-        return (f"run `keepsail plan withdraw {change} --candidate {subject_id} --reason ...`, "
-                f"`keepsail knowledge deliver {change}`, then submit the revision again with "
-                f"`keepsail plan redeclare {change} --plan ...`")
-    return (f"run `keepsail plan redeclare {change}`, "
-            f"`keepsail knowledge deliver {change} --scope ...`, then "
-            f"`keepsail plan ready {change}`")
+        return (f"run `keepsail plan withdraw {change} --candidate {subject_id} --reason <why>`, "
+                f"`{deliver}`, then submit the revision again with "
+                f"`keepsail plan redeclare {change} {submit}`")
+    return (f"run `keepsail plan redeclare {change}`, `{deliver} --scope <scope>`, then "
+            f"`keepsail plan ready {change} {submit} --scope <scope>`")
 
 
 def export_for_review(root: Path, change: str, kind: str, *,
@@ -1279,14 +1282,15 @@ def export_for_review(root: Path, change: str, kind: str, *,
     basis = (subject.get("knowledge_basis") or {}).get("digest")
     view = report(root, change, inputs=replay)
     _need(not view["blocking_reasons"], "; ".join(view["blocking_reasons"]))
-    deliver = f"run `keepsail knowledge deliver {change}`"
     if kind == "code":
-        stale_step, remake_step = f"{deliver} and refresh the subject", (
-            "refresh the subject (`keepsail done`)")
+        stale_step = f"run `keepsail knowledge deliver {change}` and refresh the subject"
+        remake_step = "refresh the subject (`keepsail done`)"
     else:
-        remake_step = _plan_resubmission(state, change, subject_id)
+        deliver = (f"keepsail knowledge deliver {change} --operation-id <new-id> "
+                   f"--expected-revision {view['revision']}")
+        remake_step = _plan_resubmission(state, change, subject_id, deliver)
         # A plan made under the current basis only lacks the delivery itself.
-        stale_step = deliver if basis == view["basis_digest"] else remake_step
+        stale_step = f"run `{deliver}`" if basis == view["basis_digest"] else remake_step
     latest = latest_delivery(replay.ledger, change)
     _need(latest is not None and delivery_is_current(latest[1], view),
           "the latest delivery is not current ("
