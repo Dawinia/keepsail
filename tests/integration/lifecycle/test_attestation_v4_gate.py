@@ -236,7 +236,7 @@ def test_a_file_name_with_a_unicode_line_separator_is_delivered(tmp_path, char):
     """The no-review completion is one line of the log and is read as one (#184)."""
     policy = v2_policy(plan=OWNER_PROCESS, code_review="off")
     repo, _ = PolicyRepo.approved(tmp_path / "repo", policy, "delivery", OWNER_PROCESS)
-    product = f"x{char}y{char}.txt"
+    product = f"{char}x{char}y{char}"
     record = deliver(repo, "delivery", OWNER_PROCESS, policy, code_review=False,
                      product=product, approved=True)
     assert product in [item["path"] for item in record["lifecycle"]["code_subject"]["manifest"]]

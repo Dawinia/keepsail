@@ -160,15 +160,15 @@ def test_paths_listed_by_git_are_read_whole(tmp_path: Path, char: str) -> None:
     root = _harness_root(tmp_path)
     _git_repo_with_main(root)
     _git(root, "config", "core.quotepath", "false")  # otherwise Git escapes the character
-    name = f"x{char}y"
+    name = around(char)
     _seed_events(root, "ch", _plan_items(scope_files=[name], tier="Normal"))
     _git(root, "checkout", "-b", "feature")
     (root / name).write_text("x\n", encoding="utf-8")
     listed = changed_files(root)
-    assert listed is not None and name in listed and not {"x", "y"} & listed
+    assert listed is not None and name in listed and not {"a", "b"} & listed
     _git(root, "add", name)
     _git(root, "commit", "-m", "add")
-    assert tracked_files_at_commit(root, "HEAD") == ["seed.txt", name]
+    assert tracked_files_at_commit(root, "HEAD") == sorted(["seed.txt", name])
     result = _baseline_scope_vs_plan(
         "ch", context=_ctx(root), archive=RunArchive(tmp_path / "arch"),
         log=changes.read(root, "ch"))
@@ -203,11 +203,11 @@ def test_a_default_branch_name_is_read_whole(
 
 @separators
 def test_codex_patch_lines_are_read_whole(char: str) -> None:
-    patch = "\n".join(["*** Begin Patch", f"*** Add File: src/x{char}y.py", f"+a{char}b",
+    patch = "\n".join(["*** Begin Patch", f"*** Add File: {around(char)}", f"+a{char}b",
                        "*** Update File: z.py", "@@", f"-old{char}", f"+new{char}line",
                        "*** End Patch"])
-    assert codex_patch_paths(patch) == [f"src/x{char}y.py", "z.py"]
-    assert codex_patch_paths(patch.replace("\n", "\r\n")) == [f"src/x{char}y.py", "z.py"]
+    assert codex_patch_paths(patch) == [around(char), "z.py"]
+    assert codex_patch_paths(patch.replace("\n", "\r\n")) == [around(char), "z.py"]
 
 
 # Where `src/` may use splitlines(): file -> (number of uses, why no record is split).

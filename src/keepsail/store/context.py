@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import string
 import tempfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -949,7 +950,7 @@ def codex_patch_paths(patch: Any) -> list[str]:
     paths, i = [], 1
 
     def add(raw: str) -> None:
-        if not raw or raw.strip() != raw or "\x00" in raw:
+        if not raw or raw.strip(string.whitespace) != raw or "\x00" in raw:
             raise KnowledgeError("invalid patch path")
         if raw not in paths:
             paths.append(raw)
