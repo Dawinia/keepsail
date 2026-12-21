@@ -934,18 +934,17 @@ def validate_implementation_assessment(
 
 
 def _git(root: Path, *args: str) -> str:
+    """Output as Git wrote it. No text mode: it would turn a CR in a path into LF."""
+    command = f"`git {' '.join(args)}`"
     try:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=True,
-        )
+        proc = subprocess.run(["git", *args], cwd=root, capture_output=True, check=True)
     except (OSError, subprocess.CalledProcessError) as exc:
-        raise GitScopeError(f"`git {' '.join(args)}` failed: {exc}") from exc
-    return proc.stdout
+        raise GitScopeError(f"{command} failed: {exc}") from exc
+    try:
+        return proc.stdout.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise GitScopeError(f"{command} printed a name that is not UTF-8, which keepsail does "
+                            f"not support: {exc}") from exc
 
 
 def resolve_contract_base(root: Path, *, fresh: bool = False) -> str:
