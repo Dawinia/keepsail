@@ -371,6 +371,8 @@ def verify_cmd(
         # see cli/verify_render.py for the renderer + OPEN-ITEMS #6 / S6 for
         # the smoke-walkthrough that motivated this.
         click.echo(result.summary)
+        for note in result.notes:
+            click.echo(note, err=True)
         if not passed:
             rich = render_failure_summary(result.details or {})
             if rich:

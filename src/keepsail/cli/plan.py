@@ -14,7 +14,7 @@ not the new-contract authorization boundary.
 from __future__ import annotations
 
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import click
 import yaml
@@ -29,6 +29,7 @@ from keepsail.core.approval import (
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
+from keepsail.core.git_diff import canonical_path
 from keepsail.core.knowledge import read_inputs
 from keepsail.core.paths import (
     HarnessNotInitialized,
@@ -78,6 +79,45 @@ def _resolve_scope_files(raw: str) -> list[str]:
     if not isinstance(parsed, list):
         raise _ScopeError(f"--scope must be a yaml list of files, got {type(parsed).__name__}")
     return [str(item) for item in parsed]
+
+
+def _unmatchable_scope_entries(root: Path, scope_files: list[str]) -> list[tuple[str, str]]:
+    """Scope entries that no file of a delivery can match, each with what is wrong with it.
+
+    `scope.files` is matched by exact canonical path (`engineering.attestation`, and the
+    `scope-vs-plan-final` check), so a directory or a pattern covers nothing. A submodule
+    and a symbolic link are one path in Git, also when they lead to a directory. A path
+    that does not exist yet is fine: plans declare files they will add.
+    """
+    found: list[tuple[str, str]] = []
+    for entry in scope_files:
+        path = canonical_path(entry)
+        target = root / path
+        if not path:
+            problem = "names no file"
+        elif (path.startswith("/") or path == ".." or path.startswith("../")
+              or PureWindowsPath(path).drive):
+            problem = "is not a repository-relative path"
+        elif target.is_symlink() or (target / ".git").exists():
+            continue
+        elif entry.strip().endswith(("/", "\\")) or target.is_dir():
+            problem = "is a directory"
+        elif any(char in path for char in "*?") and not target.exists():
+            problem = "is a pattern"
+        else:
+            continue
+        found.append((entry, problem))
+    return found
+
+
+def _warn_unmatchable_scope_entries(entries: list[tuple[str, str]]) -> None:
+    """Point out scope mistakes where they are made; the scope is recorded as given."""
+    for entry, problem in entries:
+        click.echo(
+            f"warning: scope entry {entry!r} {problem} and covers no file: the merge gate "
+            "matches scope.files by exact file path only. List each file.",
+            err=True,
+        )
 
 
 def _detect_plan_artifacts(root: Path, slug: str, scope_files: list[str]) -> list[str]:
@@ -146,7 +186,8 @@ def _warn_revoked_plan_artifacts(outgoing: list[str], prev: ChangeState | None) 
     "--scope",
     "scope_raw",
     default=None,
-    help="scope.files as an inline yaml list, or `@<path>` to read the yaml from a file.",
+    help="scope.files as an inline yaml list of exact file paths, or `@<path>` to read the "
+         "yaml from a file. A directory covers no file and is warned about.",
 )
 @click.option(
     "--tier-hint",
@@ -319,6 +360,7 @@ def ready(
         sys.exit(EXIT_VALIDATION)
     changes.refresh(root, ev.change_id, after=after)
     _warn_revoked_plan_artifacts(recorded_artifacts, cs)
+    _warn_unmatchable_scope_entries(_unmatchable_scope_entries(root, scope_files or []))
 
     new_cs = derive_state(after).get(slug)
     new_state = new_cs.current_state if new_cs is not None else None

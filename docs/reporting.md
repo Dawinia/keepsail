@@ -83,9 +83,12 @@ Verify and CI failures are not independent defect findings. These partial
 observations neither measure total validation value nor support a total-value
 score or a claim that keepsail did nothing when recorded findings are zero.
 
-The optional `scope-vs-plan-final` verification sensor still compares changed
-paths with the initial `scope.files` estimate. Its advisory difference is not an
-approval or attestation verdict. Within-approval additions update assessment and
+The optional `scope-vs-plan-final` verification sensor still compares the files
+changed on this branch with the initial `scope.files` estimate, by exact path. It
+compares with the trusted base keepsail resolves (the remote's default branch, else
+`origin/main`, else a local `main`) and names it in its output; a pull request may
+target another branch. Its advisory difference is shown as `warning` and is not an
+approval or attestation verdict; recorded check conclusions keep it as `fail`. Within-approval additions update assessment and
 actual coverage; the new-contract completion/attestation checks those separately.
 
 For recognized external approvals, final attestation coverage uses the validated

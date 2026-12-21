@@ -35,6 +35,7 @@ from keepsail.exit_codes import (
 )
 from keepsail.store import _layout, changes
 from tests.change_logs import all_lines
+from tests.unit.cli.test_verify import drifted_workspace
 
 _PASS_YAML = """\
 layers:
@@ -657,6 +658,22 @@ def test_done_passing_baseline_completes(tmp_path: Path) -> None:
     assert {row["id"] for row in data["results"]} == {"lifecycle-ordering",
                                                       "scope-vs-plan-final"}
     assert _event_types(tmp_path)[-1] == "implementation_complete"
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_done_shows_scope_drift_as_a_warning(tmp_path: Path, as_json: bool) -> None:
+    base = drifted_workspace(tmp_path)
+    r = CliRunner().invoke(main, ["--workspace", str(tmp_path), *(["--json"] if as_json else []),
+                                  "done", "my-change"])
+    assert r.exit_code == EXIT_OK, r.output
+    assert _event_types(tmp_path)[-1] == "implementation_complete"
+    if as_json:
+        rows = {row["id"]: row["status"] for row in json.loads(r.stdout)["data"]["results"]}
+        assert rows["scope-vs-plan-final"] == "warning"
+        assert "scope-vs-plan-final" not in r.stderr
+    else:
+        assert "warning: scope-vs-plan-final" in r.stderr and base in r.stderr
+        assert "中文.txt" in r.stderr
 
 
 def test_done_checks_actual_coverage_and_keeps_old_untracked_scope(

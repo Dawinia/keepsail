@@ -941,7 +941,7 @@ keepsail plan ready [OPTIONS] SLUG
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `SLUG` | text | *required* |  |
-| `--scope` | text | — | scope.files as an inline yaml list, or `@<path>` to read the yaml from a file. |
+| `--scope` | text | — | scope.files as an inline yaml list of exact file paths, or `@<path>` to read the yaml from a file. A directory covers no file and is warned about. |
 | `--tier-hint` | {Micro\|Normal\|Large} | — | Optional tier estimate (Micro/Normal/Large); recorded as tier_hint → cs.tier. |
 | `--plan` | text | — | Plan artifact to snapshot into a new-contract plan subject. |
 | `--commitment` | text (repeatable) | — | Binding commitment as ID=TEXT (repeatable). |

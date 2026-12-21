@@ -69,6 +69,9 @@ class SensorResult:
     details: dict[str, Any] | None = None
     emit_events: list[Event] = field(default_factory=list)
     suggested_action: str | None = None
+    # Lines for the person running the command; not part of `details` (a frozen
+    # `--json` contract) and never recorded.
+    notes: tuple[str, ...] = ()
 
 
 class Sensor(ABC):

@@ -953,12 +953,17 @@ def resolve_contract_base(root: Path, *, fresh: bool = False) -> str:
     Pinned for the operation (see ``_contract_base_candidates``); ``fresh=True``
     re-reads the refs for a re-check right before a write.
     """
-    for _ref, oid, kind in _contract_base_candidates(root, fresh=fresh):
+    return resolve_contract_base_ref(root, fresh=fresh)[1]
+
+
+def resolve_contract_base_ref(root: Path, *, fresh: bool = False) -> tuple[str, str]:
+    """The base ``resolve_contract_base`` returns, with the full name of the ref it came from."""
+    for ref, oid, kind in _contract_base_candidates(root, fresh=fresh):
         if kind == "commit":
-            return oid
+            return ref, oid
         if kind == "tag":
             try:
-                return resolve_commit(root, oid)
+                return ref, resolve_commit(root, oid)
             except GitScopeError:
                 continue
     raise ApprovalError("new-contract code subjects require a reachable trusted baseline")
@@ -1341,6 +1346,7 @@ __all__ = [
     "recognition_contract_active",
     "recognition_policy_digest",
     "resolve_contract_base",
+    "resolve_contract_base_ref",
     "validate_approval",
     "validate_code_subject",
     "validate_evidence",
