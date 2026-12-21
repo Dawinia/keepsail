@@ -429,8 +429,15 @@ def done_cmd(
              if cfg.layers.baseline else [])
     results = run_checks(tasks, mode="sequential", max_workers=1, fail_fast=False)
     details = verify_data_block(resolved, results, archive, root)
-    if any(r.must_pass and r.status != "pass" for r in results):
-        write_summary_json(archive, results, "failed")
+    if not ctx.obj.get("quiet") and not ctx.obj.get("json"):
+        for result in results:
+            if result.note:
+                click.echo(result.note, err=True)
+    failed = any(r.must_pass and r.status != "pass" for r in results)
+    if results:
+        # `details` names this file, so it exists whatever the outcome.
+        write_summary_json(archive, results, "failed" if failed else "passed")
+    if failed:
         if ctx.obj.get("json"):
             click.echo(json_envelope(command="done", status="fail", exit_code=EXIT_VALIDATION,
                                      data=details))

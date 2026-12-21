@@ -1410,6 +1410,165 @@ def test_baseline_scope_git_unavailable_passes_with_note(tmp_path: Path) -> None
     assert "skipped" in Path(res.output_path).read_text()
 
 
+def _git_out(root: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True,
+                          text=True, encoding="utf-8").stdout.strip()
+
+
+def _commit_file(root: Path, name: str) -> None:
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
+    (root / name).write_text("x\n", encoding="utf-8")
+    _git(root, "add", "--", name)
+    _git(root, "commit", "-m", "add a file")
+
+
+def _scope_result(root: Path, archive: Path) -> CheckResult:
+    return _baseline_scope_vs_plan(
+        "ch", context=_ctx(root), archive=RunArchive(archive), log=changes.read(root, "ch"))
+
+
+def _report(result: CheckResult) -> str:
+    assert result.output_path is not None
+    return Path(result.output_path).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("default_branch", "origin_head"),
+                         [("main", True), ("develop", True), ("main", False)])
+def test_baseline_scope_lists_only_the_branchs_own_changes(
+    tmp_path: Path, default_branch: str, origin_head: bool,
+) -> None:
+    """A file merged in from a newer remote default branch is not this branch's change (#151)."""
+    root = _harness_root(tmp_path / "work")
+    _git_repo_with_main(root)
+    _seed_events(root, "ch", _plan_items(scope_files=["mine.txt"]))
+    tracking = f"refs/remotes/origin/{default_branch}"
+    _git(root, "checkout", "-b", "upstream")
+    _commit_file(root, "other.txt")
+    _git(root, "update-ref", tracking, "HEAD")  # local `main` stays behind
+    if origin_head:
+        _git(root, "symbolic-ref", "refs/remotes/origin/HEAD", tracking)
+    _git(root, "checkout", "-b", "feature", "main")
+    _commit_file(root, "mine.txt")
+    _git(root, "merge", "--no-edit", tracking)
+    base = _git_out(root, "rev-parse", tracking)
+
+    result = _scope_result(root, tmp_path / "arch")
+    assert result.status == "pass"
+    compared = f"origin/{default_branch} at {base[:12]}"
+    assert compared in _report(result)
+    assert result.note is not None and compared in result.note
+
+    _commit_file(root, "rogue.txt")
+    result = _scope_result(root, tmp_path / "arch2")
+    assert result.status == "fail"
+    assert "rogue.txt" in _report(result) and "other.txt" not in _report(result)
+    assert compared in _report(result)
+    assert result.note is not None and result.note.startswith("warning: ")
+    assert compared in result.note and "rogue.txt" in result.note
+
+
+def test_baseline_scope_names_a_local_base(tmp_path: Path) -> None:
+    root = _harness_root(tmp_path / "work")
+    _git_repo_with_main(root)
+    _seed_events(root, "ch", _plan_items(scope_files=["mine.txt"]))
+    base = _git_out(root, "rev-parse", "main")
+    _git(root, "checkout", "-b", "feature")
+    _commit_file(root, "mine.txt")
+    result = _scope_result(root, tmp_path / "arch")
+    assert result.status == "pass"
+    assert f"main (local branch) at {base[:12]}" in _report(result)
+
+
+def test_baseline_scope_without_any_base_says_it_did_not_compare(tmp_path: Path) -> None:
+    root = _harness_root(tmp_path / "work")
+    _git_repo_with_main(root)
+    _seed_events(root, "ch", _plan_items(scope_files=["mine.txt"]))
+    _git(root, "branch", "-m", "main", "work")
+    _commit_file(root, "rogue.txt")
+    result = _scope_result(root, tmp_path / "arch")
+    assert result.status == "pass"
+    assert "skipped" in _report(result) and "rogue.txt" not in _report(result)
+    assert result.note is not None and "no comparison was made" in result.note
+
+
+def test_baseline_scope_with_unrelated_history_says_it_did_not_compare(tmp_path: Path) -> None:
+    root = _harness_root(tmp_path / "work")
+    _git_repo_with_main(root)
+    _seed_events(root, "ch", _plan_items(scope_files=["mine.txt"]))
+    _git(root, "checkout", "--orphan", "unrelated")
+    _commit_file(root, "rogue.txt")
+    result = _scope_result(root, tmp_path / "arch")
+    assert result.status == "pass"
+    assert "Git could not compare" in _report(result)
+
+
+_GIT_QUOTED_NAMES = ["中文.txt", "目录/文件 二.txt", "naïve.txt",
+                     *([] if sys.platform == "win32" else ['quo"te.txt', "tab\there.txt"])]
+
+
+@pytest.mark.parametrize("name", _GIT_QUOTED_NAMES)
+def test_baseline_scope_reads_names_git_would_quote(tmp_path: Path, name: str) -> None:
+    root = _harness_root(tmp_path / "work")
+    _git_repo_with_main(root)
+    _git(root, "config", "core.quotepath", "true")
+    _seed_events(root, "ch", _plan_items(scope_files=[name]))
+    _git(root, "checkout", "-b", "feature")
+    _commit_file(root, name)
+    assert _scope_result(root, tmp_path / "arch").status == "pass"
+
+
+@pytest.mark.parametrize("name", _GIT_QUOTED_NAMES)
+def test_baseline_scope_reports_the_real_name(tmp_path: Path, name: str) -> None:
+    root = _harness_root(tmp_path / "work")
+    _git_repo_with_main(root)
+    _seed_events(root, "ch", _plan_items(scope_files=["mine.txt"]))
+    _git(root, "checkout", "-b", "feature")
+    _commit_file(root, name)
+    result = _scope_result(root, tmp_path / "arch")
+    assert result.status == "fail"
+    shown = repr(name) if "\t" in name else name  # a control character would break the line
+    assert f"  - {shown}\n" in _report(result)
+    assert result.note is not None and f"  - {shown}" in result.note
+
+
+def test_scope_drift_is_shown_as_a_warning_and_recorded_as_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The merge gate reads recorded statuses with the target branch's code; it knows `fail`."""
+    from keepsail.core.check_conclusions import validate_conclusions
+    from keepsail.sensors import verification_runner as module
+
+    trusted = _TRUSTED_TWO.replace("baseline: { enabled: false }", "baseline: { enabled: true }")
+    _approved_runner(tmp_path, monkeypatch, trusted=trusted)
+
+    def run(tasks: list, **kw: object) -> list:
+        return [CheckResult(task.id, "fail", 1, 1, False, f"builtin:{task.id}", None,
+                            note="warning: drift")
+                if task.id == "scope-vs-plan-final"
+                else CheckResult(task.id, "pass", 0, 1, task.must_pass, task.id, None)
+                for task in tasks]
+
+    monkeypatch.setattr(module, "run_checks", run)
+    result = VerificationRunner().check(Activity(type="cli_verify", change_id="ch", payload={}),
+                                        WorkspaceContext(workspace_root=tmp_path))
+    assert result.status == "pass" and result.notes == ("warning: drift",)
+    assert result.details is not None
+    shown = {row["id"]: row["status"] for row in result.details["results"]}
+    assert shown["scope-vs-plan-final"] == "warning"
+    archived = json.loads((tmp_path / result.details["summary_path"]).read_text(encoding="utf-8"))
+    assert {row["id"]: row["status"] for row in archived["results"]} == shown
+    conclusions = validate_conclusions(result.emit_events[0].payload["check_conclusions"])
+    recorded = {row["id"]: row for row in conclusions["records"]}
+    assert recorded["scope-vs-plan-final"]["status"] == "fail"
+    assert recorded["scope-vs-plan-final"]["evidence"]["result"]["status"] == "fail"
+
+
+def test_a_failing_advisory_project_check_is_still_shown_as_fail(tmp_path: Path) -> None:
+    results = [CheckResult("lint", "fail", 1, 1, False, "lint", None)]
+    block = verify_data_block("ch", results, RunArchive(tmp_path / "arch"), tmp_path)
+    assert block["results"][0]["status"] == "fail"
+
+
 def test_baseline_scope_directory_entry_no_longer_covers_files_under_it(
     tmp_path: Path,
 ) -> None:

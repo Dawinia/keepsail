@@ -41,11 +41,15 @@ import subprocess
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from keepsail.core.approval import ApprovalError, resolve_contract_base
+from keepsail.core.approval import (
+    ApprovalError,
+    resolve_contract_base,
+    resolve_contract_base_ref,
+)
 from keepsail.core.baseline_contract import builtin_check_contract
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.check_conclusions import (
@@ -61,7 +65,6 @@ from keepsail.core.events import Actor, Event
 from keepsail.core.git_diff import canonical_path
 from keepsail.core.git_objects import regular_blob_text
 from keepsail.core.paths import verification_yaml_path
-from keepsail.core.record_lines import record_lines
 from keepsail.core.reducer import derive_state
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.scope_match import GitScopeError, resolve_commit
@@ -146,6 +149,8 @@ class CheckResult:
     # The suffixes of the outputs this result archived, in order: the archive's key
     # for its content (`output_path` is display and evidence text only).
     archived: tuple[str, ...] = ()
+    # What to tell the person running the command, beyond the status; never recorded.
+    note: str | None = None
 
 
 def run_check(
@@ -407,6 +412,35 @@ def _baseline_lifecycle_ordering(
     )
 
 
+def _base_label(root: Path, ref: str) -> str:
+    """The name to show for the resolved base ref: `origin/main`, or `main (local branch)`."""
+    if ref == "refs/remotes/origin/HEAD":
+        # Show the branch the remote's default points at, not the pointer.
+        proc = subprocess.run(["git", "symbolic-ref", "--quiet", ref], cwd=root,
+                              capture_output=True)
+        ref = proc.stdout.decode("utf-8", errors="replace").rstrip("\r\n") or ref
+    if ref.startswith("refs/heads/"):
+        return f"{ref[len('refs/heads/'):]} (local branch)"
+    return ref.removeprefix("refs/remotes/")
+
+
+def _own_changed_paths(root: Path, base: str) -> list[str]:
+    """Paths changed on HEAD since its common ancestor with `base`, exactly as Git names them.
+
+    `-z` turns off Git's quoting of non-ASCII names, and the bytes are decoded as UTF-8
+    whatever the system encoding is. A name that is not UTF-8 cannot be declared in a
+    scope; it is listed with replacement characters.
+    """
+    proc = subprocess.run(["git", "diff", "--name-only", "-z", f"{base}...HEAD"], cwd=root,
+                          capture_output=True, check=True)
+    return [name.decode("utf-8", errors="replace") for name in proc.stdout.split(b"\0") if name]
+
+
+def _shown_path(path: str) -> str:
+    """A path as one readable line: names with control or separator characters are escaped."""
+    return path if path.isprintable() else repr(path)
+
+
 def _baseline_scope_vs_plan(
     change_id: str,
     *,
@@ -414,80 +448,55 @@ def _baseline_scope_vs_plan(
     archive: RunArchive,
     log: ChangeLog,
 ) -> CheckResult:
-    """Baseline (advisory): changed files fall within the declared plan scope.
+    """Baseline (advisory): this branch's own changes fall within the declared plan scope.
 
-    Compares the plan's declared `scope.files` against the files actually changed
-    on this branch vs `main`. A changed file not covered by any declared entry
-    (exact path or prefix match) is out-of-scope drift → fail. Empty declared
-    scope OR no changed files → pass.
+    Compares the plan's declared `scope.files` with the files changed on this branch
+    since its common ancestor with the trusted base (`resolve_contract_base_ref`: the
+    remote's default branch, else `origin/main`, else a local `main`), so files merged in
+    from that base are not listed however old the local `main` is. The report and the note
+    name the base. A changed file that no declared entry names exactly is drift. Empty
+    declared scope OR no changed files → pass.
 
     Advisory (must_pass=False), mirroring the `scope_drift_detected` warning
-    nature (sensor-gate §3.1.4): drift never fails the verdict.
+    nature (sensor-gate §3.1.4): drift never fails the verdict, and it is shown as
+    `warning` (`_shown_status`).
 
-    Graceful degradation: if git is unavailable or `main` is missing, the check
+    Graceful degradation: if there is no base or git cannot compare with it, the check
     CANNOT assert drift, so it returns pass with an explanatory note rather than
     crying wolf or crashing.
     """
     t0 = time.perf_counter()
+
+    def result(*, passed: bool, report: str | None, note: str | None) -> CheckResult:
+        return replace(
+            _make_baseline_result(
+                _BASELINE_SCOPE, passed=passed, must_pass=False, t0=t0,
+                command=f"builtin:{_BASELINE_SCOPE}", report=report, archive=archive),
+            note=note)
+
     states = derive_state(log)
     cs = states.get(change_id)
     declared_files = list(cs.scope.get("files", [])) if cs is not None else []
     if not declared_files:
-        return _make_baseline_result(
-            _BASELINE_SCOPE,
-            passed=True,
-            must_pass=False,
-            t0=t0,
-            command=f"builtin:{_BASELINE_SCOPE}",
-            report=None,
-            archive=archive,
-        )
+        return result(passed=True, report=None, note=None)
 
-    # TODO(post-v0.1): detect/config base branch (per-repo default branch,
-    # PR-target branch, or a verification.yaml setting). Hardcoded to `main` for
-    # v0.1 — no base-branch detection exists yet.
-    base = "main"
+    root = context.workspace_root
     try:
-        # Inherits the full ambient env (no `env=`), unlike the check subprocess
+        # Git inherits the full ambient env (no `env=`), unlike the check subprocess
         # which uses `scrubbed_environ()`. Safe here: git reads no
         # `KEEPSAIL_*` and spawns no harness hooks. If a future baseline
         # shells out to a harness-aware tool, route it through the scrubbed env.
-        proc = subprocess.run(
-            ["git", "diff", "--name-only", f"{base}...HEAD"],
-            cwd=context.workspace_root,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
-        # Cannot determine the diff (git missing / `main` absent / not a repo):
-        # do NOT cry wolf. Pass with a note. must_pass=False → never fails verdict.
-        note = (
-            f"scope-vs-plan skipped for change {change_id}: could not compute "
-            f"`git diff --name-only {base}...HEAD` ({type(e).__name__}). "
-            f"Cannot assert scope drift; treating as pass.\n"
-        )
-        return _make_baseline_result(
-            _BASELINE_SCOPE,
-            passed=True,
-            must_pass=False,
-            t0=t0,
-            command=f"builtin:{_BASELINE_SCOPE}",
-            report=note,
-            archive=archive,
-        )
-
-    changed = [ln for ln in record_lines(proc.stdout) if ln]
-    if not changed:
-        return _make_baseline_result(
-            _BASELINE_SCOPE,
-            passed=True,
-            must_pass=False,
-            t0=t0,
-            command=f"builtin:{_BASELINE_SCOPE}",
-            report=None,
-            archive=archive,
-        )
+        ref, base = resolve_contract_base_ref(root)
+        compared = f"{_base_label(root, ref)} at {base[:12]}"
+        changed = _own_changed_paths(root, base)
+    except (ApprovalError, GitScopeError, subprocess.CalledProcessError, OSError) as e:
+        # Cannot determine the diff (git missing / no base ref / no common ancestor /
+        # not a repo): do NOT cry wolf. Pass with a note.
+        reason = ("Git could not compare HEAD with the base"
+                  if isinstance(e, subprocess.CalledProcessError) else str(e))
+        skipped = (f"{_BASELINE_SCOPE} skipped for change {change_id}: no comparison was made "
+                   f"({reason}). Cannot assert scope drift; treating as pass.")
+        return result(passed=True, report=skipped + "\n", note=f"note: {skipped}")
 
     # Canonical-path SET MEMBERSHIP — the same matcher the merge gate uses
     # (`engineering.attestation.verify_attestations`), not the segment-aware prefix
@@ -503,7 +512,7 @@ def _baseline_scope_vs_plan(
     # - stricter here: the gate unions the coverage of every newly added attestation
     #   and exempts `.harness/attestations/*.jsonl` from subjects, so this baseline can
     #   report drift the gate would let through;
-    # - LOOSER here, on renames: `git diff --name-only` above emits only a rename's
+    # - LOOSER here, on renames: `git diff --name-only` emits only a rename's
     #   destination path, while `cli.attest` runs `git diff --name-status` and the gate
     #   makes BOTH paths of an `R` entry subjects. A rename whose source path is
     #   undeclared passes this check and is refused at the merge boundary.
@@ -511,29 +520,27 @@ def _baseline_scope_vs_plan(
     # So a clean report is not a promise about the gate in either direction.
     declared_set = {canonical_path(d) for d in declared_files}
     drifted = [f for f in changed if canonical_path(f) not in declared_set]
-    report = None
-    if drifted:
-        report = (
-            f"Files outside the initial scope.files estimate "
-            f"(advisory comparison only, not an approval or attestation verdict) "
-            f"for change {change_id}:\n"
-            + "\n".join(f"  - {f}" for f in drifted)
-            + "\ndeclared scope.files:\n"
-            + "\n".join(f"  - {d}" for d in declared_files)
-            + "\nWith the active external-evidence contract, within-approval additions "
-            "update implementation assessment/coverage; file additions alone do not "
-            "require new plan approval. Attestation checks actual coverage and current "
-            "evidence separately. Historical contracts retain their original rules.\n"
-        )
-    return _make_baseline_result(
-        _BASELINE_SCOPE,
-        passed=not drifted,
-        must_pass=False,
-        t0=t0,
-        command=f"builtin:{_BASELINE_SCOPE}",
-        report=report,
-        archive=archive,
+    if not drifted:
+        summary = (f"compared with {compared}: {len(changed)} changed file(s) on this branch, "
+                   "none outside scope.files")
+        return result(passed=True, report=summary + "\n",
+                      note=f"note: {_BASELINE_SCOPE} {summary}")
+    listed = "\n".join(f"  - {_shown_path(f)}" for f in drifted)
+    report = (
+        f"Files outside the initial scope.files estimate "
+        f"(advisory comparison only, not an approval or attestation verdict) "
+        f"for change {change_id}, compared with {compared}:\n"
+        + listed
+        + "\ndeclared scope.files:\n"
+        + "\n".join(f"  - {d}" for d in declared_files)
+        + "\nWith the active external-evidence contract, within-approval additions "
+        "update implementation assessment/coverage; file additions alone do not "
+        "require new plan approval. Attestation checks actual coverage and current "
+        "evidence separately. Historical contracts retain their original rules.\n"
     )
+    return result(passed=False, report=report,
+                  note=(f"warning: {_BASELINE_SCOPE} compared with {compared}: {len(drifted)} "
+                        f"changed file(s) outside scope.files (advisory):\n{listed}"))
 
 
 def baseline_check_tasks(
@@ -857,6 +864,21 @@ def run_checks(
         return parallel_results
 
 
+def _shown_status(result: CheckResult) -> str:
+    """The status to show: scope drift is a `warning`, everything else as it is.
+
+    Display only. Recorded check conclusions keep `fail`: the merge gate reads them with
+    the target branch's code, which knows a fixed set of statuses (`conclusion_shape`).
+    """
+    if result.command == f"builtin:{_BASELINE_SCOPE}" and result.status == "fail":
+        return "warning"
+    return result.status
+
+
+def _notes(results: list[CheckResult]) -> tuple[str, ...]:
+    return tuple(r.note for r in results if r.note)
+
+
 def write_summary_json(
     archive: RunArchive,
     results: list[CheckResult],
@@ -888,7 +910,7 @@ def write_summary_json(
         "results": [
             {
                 "id": r.id,
-                "status": r.status,
+                "status": _shown_status(r),
                 "exit_code": r.exit_code,
                 "duration_ms": r.duration_ms,
                 "must_pass": r.must_pass,
@@ -931,7 +953,7 @@ def verify_data_block(
         `{change_id, all_pass_must, checks_run, results[...], summary_path}` where
         each result row is `{id, status, exit_code, duration_ms, must_pass,
         output_path}` (`output_path` repo-relative or `None`) and `summary_path`
-        is the repo-relative path to `archive/summary.json`.
+        is the repo-relative path to `archive/summary.json`. `status` is `_shown_status`.
     """
     return {
         "change_id": change_id,
@@ -940,7 +962,7 @@ def verify_data_block(
         "results": [
             {
                 "id": r.id,
-                "status": r.status,
+                "status": _shown_status(r),
                 "exit_code": r.exit_code,
                 "duration_ms": r.duration_ms,
                 "must_pass": r.must_pass,
@@ -1154,6 +1176,7 @@ class VerificationRunner(Sensor):
             summary=(f"verification {verdict} ({len(results)} checks, "
                      f"{len(must_pass_failed)} failed)"),
             details=verify_data_block(change_id, results, archive, root),
+            notes=_notes(results),
             emit_events=[make_verification_event(evt_type, change_id, results, archive)],
         )
 
@@ -1211,6 +1234,7 @@ class VerificationRunner(Sensor):
         verdict = "passed" if not must_pass_failed else "failed"
         write_summary_json(archive, results, verdict)
         details = verify_data_block(change_id, results, archive, root)
+        notes = _notes(results)
         reuse_note = f"; {len(reused)} reused from earlier runs" if reused else ""
         summary = (f"verification {verdict} ({len(results)} checks, "
                    f"{len(must_pass_failed)} failed){reuse_note}")
@@ -1219,10 +1243,10 @@ class VerificationRunner(Sensor):
             unchanged = (resolve_commit(root) == checked_commit
                          and resolve_contract_base(root, fresh=True) == trusted_base)
         except (ApprovalError, GitScopeError) as exc:
-            return SensorResult(status="fail", details=details,
+            return SensorResult(status="fail", details=details, notes=notes,
                                 summary=f"{summary}; no conclusion recorded: {exc}")
         if not unchanged:
-            return SensorResult(status="fail", details=details,
+            return SensorResult(status="fail", details=details, notes=notes,
                                 summary=f"{summary}; no conclusion recorded: HEAD or the trusted "
                                         "base moved during verification")
         records = [*reused]
@@ -1254,6 +1278,7 @@ class VerificationRunner(Sensor):
             status="pass" if verdict == "passed" else "fail",
             summary=summary,
             details=details,
+            notes=notes,
             emit_events=[make_verification_event(evt_type, change_id, results, archive,
                                                  conclusions=conclusions)],
         )
@@ -1277,6 +1302,7 @@ class VerificationRunner(Sensor):
         status: SensorStatus = "pass" if verdict == "passed" else "fail"
         return SensorResult(
             status=status, details=verify_data_block(change_id, results, archive, root),
+            notes=_notes(results),
             summary=(f"partial verification {verdict} ({len(results)} checks, "
                      f"{len(must_pass_failed)} failed); no lifecycle verification recorded"),
             suggested_action="Run all required checks for completion.")

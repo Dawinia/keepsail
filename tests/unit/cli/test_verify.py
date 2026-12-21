@@ -16,6 +16,7 @@ Coverage:
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from unittest import mock
 
@@ -177,6 +178,64 @@ def test_verify_json_data_is_result_details(tmp_path: Path) -> None:
         "must_pass",
         "output_path",
     }
+
+
+_BASELINE_YAML = _PASS_YAML.replace("baseline: { enabled: false }", "baseline: { enabled: true }")
+
+
+def drifted_workspace(ws: Path) -> str:
+    """An in-progress Change `my-change` whose branch changed one undeclared file.
+
+    Returns how the comparison base is named in the output.
+    """
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               *args], cwd=ws, check=True, capture_output=True, text=True,
+                              encoding="utf-8").stdout.strip()
+
+    (ws / ".harness").mkdir(parents=True, exist_ok=True)
+    (ws / ".harness" / "verification.yaml").write_text(_BASELINE_YAML)
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    git("checkout", "-q", "-b", "feature")
+    (ws / "中文.txt").write_text("x\n", encoding="utf-8")
+    git("add", "中文.txt")
+    git("commit", "-q", "-m", "undeclared")
+    for evt_type, payload in (("intent_declared", {}),
+                              ("plan_ready", {"scope": {"files": ["mine.txt"]}}),
+                              ("plan_approved", {}), ("implementation_started", {})):
+        changes.emit(ws, Event(event_id=new_event_id(), type=evt_type, change_id="my-change",
+                               timestamp="2026-05-29T00:00:00Z",
+                               actor=Actor(type="human", identifier="cli"), framework="plain",
+                               payload=payload))
+    changes.refresh(ws)
+    return f"main (local branch) at {git('rev-parse', 'main')[:12]}"
+
+
+def test_verify_shows_scope_drift_as_a_warning(tmp_path: Path) -> None:
+    base = drifted_workspace(tmp_path)
+    r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "verify", "my-change"])
+    assert r.exit_code == EXIT_OK, r.output
+    assert "verification passed" in r.stdout and "warning" not in r.stdout
+    assert "warning: scope-vs-plan-final" in r.stderr and base in r.stderr
+    assert "中文.txt" in r.stderr and "fail" not in r.stderr
+
+
+def test_verify_json_shows_scope_drift_as_a_warning(tmp_path: Path) -> None:
+    drifted_workspace(tmp_path)
+    r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "verify", "my-change"])
+    assert r.exit_code == EXIT_OK, r.output
+    payload = json.loads(r.stdout)
+    assert payload["status"] == "pass" and payload["data"]["all_pass_must"] is True
+    assert {row["id"]: row["status"] for row in payload["data"]["results"]}[
+        "scope-vs-plan-final"] == "warning"
+    assert "scope-vs-plan-final" not in r.stderr
+
+
+def test_verify_quiet_does_not_print_the_scope_note(tmp_path: Path) -> None:
+    drifted_workspace(tmp_path)
+    r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--quiet", "verify", "my-change"])
+    assert r.exit_code == EXIT_OK and r.output == ""
 
 
 def test_verify_no_harness_exit_3(tmp_path: Path) -> None:

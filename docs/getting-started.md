@@ -712,7 +712,7 @@ implementation start, completion, code review and merge:
 
 ```bash
 keepsail knowledge deliver <slug> --operation-id <id> --expected-revision <rev> \
-  --scope "[src/auth, docs/plans/<slug>.md]"
+  --scope "[src/auth/passwords.py, docs/plans/<slug>.md]"
 keepsail knowledge export <slug> --for plan   # the constraints for the reviewer's packet
 ```
 

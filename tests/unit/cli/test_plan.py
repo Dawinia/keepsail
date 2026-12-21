@@ -19,9 +19,11 @@ the plan review). Strict emit — terminal states / unknown slug are rejected.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
-from click.testing import CliRunner
+import pytest
+from click.testing import CliRunner, Result
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
@@ -223,6 +225,66 @@ def test_ready_illegal_state_rejected_no_event(tmp_path: Path) -> None:
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "plan", "ready", "c"])
     assert r.exit_code == EXIT_VALIDATION, r.output
     assert len(_events(tmp_path)) == before
+
+
+_UNMATCHABLE_ENTRIES = {
+    "pkg": "is a directory",
+    "pkg/": "is a directory",
+    "nosuch/": "is a directory",
+    "nosuch\\": "is a directory",
+    ".": "names no file",
+    "": "names no file",
+    "/etc/hosts": "is not a repository-relative path",
+    "C:/x.py": "is not a repository-relative path",
+    "../other/x.py": "is not a repository-relative path",
+    "pkg/*.py": "is a pattern",
+    "src/**": "is a pattern",
+}
+
+
+def _ready_json(ws: Path, scope: list[str]) -> Result:
+    _seed(ws, "c", "intent_declared")
+    (ws / "pkg").mkdir()
+    (ws / "pkg" / "a.py").write_text("x\n", encoding="utf-8")
+    return CliRunner().invoke(
+        main, ["--workspace", str(ws), "--json", "plan", "ready", "c", "--scope",
+               json.dumps(scope)])
+
+
+@pytest.mark.parametrize(("entry", "problem"), _UNMATCHABLE_ENTRIES.items())
+def test_ready_warns_about_a_scope_entry_no_file_can_match(
+    tmp_path: Path, entry: str, problem: str,
+) -> None:
+    # The merge gate matches scope.files by exact path, so such an entry covers nothing (#151).
+    # It only warns: the event and the JSON output are those of any other `plan ready`.
+    r = _ready_json(tmp_path, [entry, "pkg/a.py"])
+    assert r.exit_code == EXIT_OK, r.output
+    assert r.stderr.count("warning: scope entry") == 1
+    assert f"{entry!r} {problem}" in r.stderr and "exact file path" in r.stderr
+    assert _events(tmp_path)[-1]["payload"] == {"scope": {"files": [entry, "pkg/a.py"]}}
+    assert json.loads(r.stdout) == {
+        "command": "plan ready", "version": json.loads(r.stdout)["version"], "status": "pass",
+        "exit_code": EXIT_OK, "errors": [],
+        "data": {"change": "c", "event_emitted": "plan_ready",
+                 "new_state": "AWAITING_PLAN_REVIEW"}}
+
+
+def test_ready_does_not_warn_about_files_new_files_or_submodules(tmp_path: Path) -> None:
+    (tmp_path / "vendored").mkdir()
+    (tmp_path / "vendored" / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    r = _ready_json(tmp_path, ["pkg/a.py", "./pkg/a.py", "pkg/new.py", "Makefile", "中文.txt",
+                               "app/[id]/page.tsx", "vendored"])
+    assert r.exit_code == EXIT_OK, r.output
+    assert "warning: scope entry" not in r.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs symlink and wildcard file names")
+def test_ready_does_not_warn_about_links_or_files_named_like_patterns(tmp_path: Path) -> None:
+    (tmp_path / "link").symlink_to(tmp_path, target_is_directory=True)
+    (tmp_path / "what?.txt").write_text("x\n", encoding="utf-8")
+    r = _ready_json(tmp_path, ["link", "what?.txt"])
+    assert r.exit_code == EXIT_OK, r.output
+    assert "warning: scope entry" not in r.stderr
 
 
 def test_ready_malformed_scope_yaml_rejected(tmp_path: Path) -> None:
