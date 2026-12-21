@@ -1,12 +1,27 @@
 ---
 id: p-record-only-repo-content-and-assigned-ids
-status: proposed
+status: ratified
+ratified_by: keepsail-product-owner
+ratified_at: '2026-12-21T07:29:05.614026Z'
+ratified_text_hash: sha256:061cbf7b16eda401e89ccd4e5fe446b46d666b4431ac04a5b740ea111f3750e0
 authority: constraint
 applies_to:
   global: true
 source:
 - owner ruling 2026-12-20 in Change 2026-12-20-checks-import-allowlist (#186), after
   plan review round 2
+recognition:
+  decision: ratify
+  by: keepsail-product-owner
+  process: keepsail-owner-knowledge
+  at: '2026-12-21T07:29:05.614026Z'
+  change_id: 2026-12-21-record-lines-lf-only
+  fields_digest: sha256:52e2d13800bb1ff41008093e2cef4308968b7f8d47095c9e6ab989ba9b2ba706
+  human_authorization:
+    by: keepsail-product-owner
+    at: '2026-12-21T07:29:05.614026Z'
+    statement: interactive confirmation 'recognize 1' of ratify for p-record-only-repo-content-and-assigned-ids
+      (status)
 proposed:
   change: 2026-12-20-checks-import-allowlist
   at: '2026-12-19T17:36:12.474608Z'
