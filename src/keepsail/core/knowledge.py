@@ -25,6 +25,7 @@ from keepsail.core.approval import (
     ApprovalError,
     digest_record,
     load_json_input,
+    plan_review_standing,
     resolve_contract_base,
 )
 from keepsail.core.change_log import ChangeLog
@@ -1217,13 +1218,44 @@ EXPORT_SCHEMA = "knowledge-export/v1"
 EXPORT_KINDS = ("plan", "code")
 
 
+def _plan_awaiting_review(state: Any) -> dict[str, Any]:
+    """The plan subject awaiting review, or a refusal naming why there is none."""
+    standing = plan_review_standing(state)
+    subject = standing.subject
+    if standing.situation == "awaiting" and subject is not None:
+        return subject
+    subject_id = subject.get("subject_id") if subject is not None else None
+    raise KnowledgeError("no plan subject awaits review: " + {
+        "finished": f"the Change is finished ({state.current_state})",
+        "withdrawn": f"{subject_id} was withdrawn",
+        "concluded": f"{subject_id} already has a review conclusion; the export is not used "
+                     "after it",
+    }.get(standing.situation, "no plan subject is submitted"))
+
+
+def _plan_resubmission(state: Any, change: str, subject_id: str, deliver: str) -> str:
+    """The commands, valid in the current state, that put a plan under a new delivery.
+
+    Each names every option it needs; <...> is what only the caller can supply.
+    """
+    submit = "--plan <plan-file> --commitment <ID=TEXT>"
+    if isinstance(state.effective_approval, dict):
+        return (f"run `keepsail plan withdraw {change} --candidate {subject_id} --reason <why>`, "
+                f"`{deliver}`, then submit the revision again with "
+                f"`keepsail plan redeclare {change} {submit}`")
+    return (f"run `keepsail plan redeclare {change}`, `{deliver} --scope <scope>`, then "
+            f"`keepsail plan ready {change} {submit} --scope <scope>`")
+
+
 def export_for_review(root: Path, change: str, kind: str, *,
                       inputs: KnowledgeInputs) -> dict[str, Any]:
     """The applicable constraints bound to the subject now awaiting review.
 
     Only valid while that exact subject awaits its review conclusion: the basis embeds
     the effective approval, so after a conclusion the subject's basis and a current
-    delivery can no longer agree. Read-only; writes nothing.
+    delivery can no longer agree. Whether a plan awaits review is the judgement
+    `review import` uses, not a lifecycle state: a revision submitted during
+    implementation awaits review too. Read-only; writes nothing.
     """
     from keepsail.core.decisions import compute_body_hash
 
@@ -1235,37 +1267,38 @@ def export_for_review(root: Path, change: str, kind: str, *,
     state = replay.states.get(change)
     _need(state is not None, "unknown Change")
     assert state is not None
-    concluded = {e.get("subject_id") for e in state.evidence_references}
     if kind == "plan":
-        pending = state.pending_revision or {}
-        _need(state.current_state == "AWAITING_PLAN_REVIEW",
-              f"no plan subject awaits review in {state.current_state} (the plan export is "
-              "valid only in AWAITING_PLAN_REVIEW)")
-        _need(pending.get("status") == "pending",
-              "no plan subject awaits review (it has a conclusion or none was submitted); "
-              "the export is not used after a conclusion")
-        subject = pending["subject"]
+        subject = _plan_awaiting_review(state)
     else:
         _need(state.current_state == "AWAITING_CODE_REVIEW"
               and state.current_code_subject is not None,
               "no code subject awaits review; run `keepsail done` first")
         subject = state.current_code_subject
+        concluded = {e.get("subject_id") for e in state.evidence_references}
+        _need(subject["subject_id"] not in concluded,
+              f"{subject['subject_id']} already has a review conclusion; the export is not "
+              "used after it")
     subject_id = subject["subject_id"]
-    _need(subject_id not in concluded,
-          f"{subject_id} already has a review conclusion; the export is not used after it")
+    basis = (subject.get("knowledge_basis") or {}).get("digest")
     view = report(root, change, inputs=replay)
     _need(not view["blocking_reasons"], "; ".join(view["blocking_reasons"]))
+    if kind == "code":
+        stale_step = f"run `keepsail knowledge deliver {change}` and refresh the subject"
+        remake_step = "refresh the subject (`keepsail done`)"
+    else:
+        deliver = (f"keepsail knowledge deliver {change} --operation-id <new-id> "
+                   f"--expected-revision {view['revision']}")
+        remake_step = _plan_resubmission(state, change, subject_id, deliver)
+        # A plan made under the current basis only lacks the delivery itself.
+        stale_step = f"run `{deliver}`" if basis == view["basis_digest"] else remake_step
     latest = latest_delivery(replay.ledger, change)
     _need(latest is not None and delivery_is_current(latest[1], view),
           "the latest delivery is not current ("
-          + stale_detail(replay.ledger, change, view)
-          + f"); run `keepsail knowledge deliver {change}` and refresh the subject")
+          + stale_detail(replay.ledger, change, view) + f"); {stale_step}")
     assert latest is not None
     delivery_id, delivery = latest
-    basis = (subject.get("knowledge_basis") or {}).get("digest")
     _need(basis == delivery["basis_digest"],
-          f"{subject_id} was not made under the current delivery; refresh the subject "
-          + ("(`keepsail plan ready`)" if kind == "plan" else "(`keepsail done`)"))
+          f"{subject_id} was not made under the current delivery; {remake_step}")
 
     def entry(v: dict[str, Any]) -> dict[str, Any]:
         return {"knowledge_id": v["knowledge_id"], "version_digest": v["version_digest"],

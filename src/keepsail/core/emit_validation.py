@@ -37,6 +37,7 @@ from keepsail.core.approval import (
     load_trusted_recognition,
     make_code_subject,
     missing_coverage,
+    plan_review_standing,
     recognition_contract_active,
     resolve_contract_base,
     resolve_review_reference,
@@ -380,7 +381,7 @@ def validate_authority_context(
             pending = current.pending_revision
             if not isinstance(pending, dict):
                 raise ApprovalError("plan approval requires a current plan subject")
-            if pending.get("status") == "withdrawn":
+            if plan_review_standing(current).withdrawn:
                 raise ApprovalError("a withdrawn plan candidate cannot become approved")
             if pending.get("candidate_id") != approval.get("subject_id"):
                 raise ApprovalError("plan approval does not match the current plan candidate")
@@ -572,16 +573,7 @@ def _current_subject(state: object, kind: str) -> dict[str, object] | None:
     if kind == "code":
         subject = getattr(state, "current_code_subject", None)
         return subject if isinstance(subject, dict) else None
-    pending = getattr(state, "pending_revision", None)
-    if isinstance(pending, dict):
-        subject = pending.get("subject")
-        if isinstance(subject, dict):
-            return subject
-    approval = getattr(state, "effective_approval", None)
-    if isinstance(approval, dict):
-        subject = approval.get("subject")
-        return subject if isinstance(subject, dict) else None
-    return None
+    return plan_review_standing(state).subject
 
 
 def _find_evidence(state: object, evidence_id: str) -> dict[str, object] | None:

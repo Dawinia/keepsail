@@ -317,7 +317,8 @@ def export(ctx: click.Context, change: str, kind: str) -> None:
     """Export the applicable constraints bound to the subject awaiting review (read-only).
 
     The output goes verbatim into the reviewer's packet. Valid only while that exact
-    subject awaits its conclusion and the latest delivery is current.
+    subject awaits its conclusion and the latest delivery is current. A plan revision
+    submitted during implementation awaits review like a first plan does.
     """
     _run(ctx, "knowledge export", lambda root: export_for_review(
         root, change, kind, inputs=changes.knowledge_inputs(root, change)))

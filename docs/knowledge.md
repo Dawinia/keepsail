@@ -130,9 +130,12 @@ revision and review.
 
 `keepsail knowledge export <change> --for plan|code` prints, read-only, the constraints
 and guidance (id, authority, applicability, text hash, text) of the latest delivery,
-bound to the plan subject or code subject that is awaiting review. It refuses when that
-subject already has a conclusion, when the delivery is not current, or when the subject
-was not made under that delivery. The recognized review process puts this output
+bound to the plan subject or code subject that is awaiting review. `--for plan` works
+whenever a submitted plan has no conclusion yet, including a revision submitted with
+`plan redeclare --plan` during implementation. It refuses, and says why, when no plan was
+submitted, when the plan already has a conclusion or was withdrawn, or when the Change is
+finished. Both kinds refuse when the delivery is not current or the subject was not made
+under that delivery. The recognized review process puts this output
 verbatim into the reviewer's packet; the reviewer checks the work against each record in
 addition to its own judgment, and the export is retained in the imported evidence.
 

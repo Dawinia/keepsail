@@ -14,6 +14,7 @@ from keepsail.core.approval import (
     load_recognition,
     make_code_subject,
     make_plan_subject,
+    plan_review_standing,
     recognition_contract_active,
     recognition_policy_digest,
     resolve_contract_base,
@@ -197,6 +198,47 @@ def test_evidence_replacement_must_supersede_latest_subject_conclusion() -> None
             [base],
             subject_id="plan:x",
         )
+
+
+def _plan_state(**values):
+    from keepsail.core.state import ChangeState
+
+    return ChangeState(change_id="c", **values)
+
+
+def _candidate(status: str) -> dict:
+    return {"candidate_id": "plan:new", "subject": {"subject_id": "plan:new"}, "status": status}
+
+
+APPROVED = {"approval_id": "approval:e0", "subject": {"subject_id": "plan:old"}}
+
+
+@pytest.mark.parametrize(("values", "situation", "subject", "conclusion"), [
+    ({}, "not_submitted", None, None),
+    ({"pending_revision": _candidate("pending")}, "awaiting", "plan:new", None),
+    ({"pending_revision": _candidate("pending"), "effective_approval": APPROVED,
+      "evidence_references": [{"evidence_id": "e0", "subject_id": "plan:old"}]},
+     "awaiting", "plan:new", None),
+    ({"pending_revision": _candidate("pending"),
+      "evidence_references": [{"evidence_id": "e1", "subject_id": "plan:new"},
+                              {"evidence_id": "e2", "subject_id": "plan:new"}]},
+     "concluded", "plan:new", "e2"),
+    ({"pending_revision": _candidate("rejected")}, "concluded", "plan:new", None),
+    ({"effective_approval": APPROVED,
+      "evidence_references": [{"evidence_id": "e0", "subject_id": "plan:old"}]},
+     "concluded", "plan:old", "e0"),
+    ({"pending_revision": _candidate("withdrawn")}, "withdrawn", "plan:new", None),
+])
+def test_plan_review_standing_does_not_depend_on_an_open_lifecycle_state(
+    values, situation, subject, conclusion,
+) -> None:
+    from keepsail.core.state import STATES, TERMINAL_STATES
+
+    for lifecycle in STATES:
+        standing = plan_review_standing(_plan_state(current_state=lifecycle, **values))
+        assert standing.situation == ("finished" if lifecycle in TERMINAL_STATES else situation)
+        assert (standing.subject or {}).get("subject_id") == subject
+        assert standing.conclusion_id == conclusion
 
 
 def test_code_subject_contains_rename_mode_and_blob_identity(tmp_path: Path) -> None:

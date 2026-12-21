@@ -27,7 +27,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 
@@ -39,6 +39,7 @@ from keepsail.core.scope_match import (
     merge_base_commit,
     resolve_commit,
 )
+from keepsail.core.state import TERMINAL_STATES
 
 PLAN_SUBJECT_VERSION = "plan-authority/v1"
 CODE_SUBJECT_VERSION = "code-subject/v1"
@@ -1303,6 +1304,62 @@ def has_unresolved_candidate(state: object) -> bool:
     return False
 
 
+PlanReviewSituation = Literal["awaiting", "concluded", "withdrawn", "not_submitted", "finished"]
+
+
+@dataclass(frozen=True)
+class PlanReviewStanding:
+    """Where a Change's plan review stands.
+
+    The one judgement behind both `review import` (which conclusion a plan may take) and
+    `knowledge export --for plan` (whether a plan awaits its review). Except for a
+    finished Change it does not depend on the lifecycle state: a revision submitted
+    during implementation awaits review like a first plan does.
+    """
+
+    subject: dict[str, Any] | None
+    """The current candidate; the approved subject once approval has consumed it."""
+    conclusion_id: str | None
+    """The latest conclusion on that subject, which a further one must supersede."""
+    concluded: bool
+    withdrawn: bool
+    finished: bool
+
+    @property
+    def situation(self) -> PlanReviewSituation:
+        if self.finished:
+            return "finished"
+        if self.subject is None:
+            return "not_submitted"
+        if self.withdrawn:
+            return "withdrawn"
+        return "concluded" if self.concluded else "awaiting"
+
+
+def plan_review_standing(state: object) -> PlanReviewStanding:
+    """Judge a Change's plan review from its derived state (see PlanReviewStanding)."""
+    candidate = getattr(state, "pending_revision", None)
+    status = candidate.get("status") if isinstance(candidate, dict) else None
+    subject = candidate.get("subject") if isinstance(candidate, dict) else None
+    if not isinstance(subject, dict):
+        # Approval clears the candidate; what was reviewed is the approved subject.
+        approval = getattr(state, "effective_approval", None)
+        subject = approval.get("subject") if isinstance(approval, dict) else None
+        status = "approved"
+    if not isinstance(subject, dict):
+        subject = None
+    prior = [item.get("evidence_id") for item in getattr(state, "evidence_references", [])
+             if subject is not None and isinstance(item, dict)
+             and item.get("subject_id") == subject.get("subject_id")]
+    return PlanReviewStanding(
+        subject=subject,
+        conclusion_id=prior[-1] if prior else None,
+        concluded=subject is not None and (bool(prior) or status != "pending"),
+        withdrawn=status == "withdrawn",
+        finished=getattr(state, "current_state", None) in TERMINAL_STATES,
+    )
+
+
 def authorizing_event(event_type: str) -> bool:
     return event_type in {
         "plan_approved",
@@ -1325,6 +1382,7 @@ __all__ = [
     "RECOGNITION_VERSION",
     "ApprovalError",
     "DuplicateKeyError",
+    "PlanReviewStanding",
     "Recognition",
     "approval_record",
     "artifact_digest",
@@ -1343,6 +1401,7 @@ __all__ = [
     "missing_coverage",
     "normalize_plan_text",
     "plan_approval_is_applicable",
+    "plan_review_standing",
     "recognition_contract_active",
     "recognition_policy_digest",
     "resolve_contract_base",
