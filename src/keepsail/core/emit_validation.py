@@ -396,6 +396,7 @@ def validate_authority_context(
                 raise ApprovalError("plan approval requires its imported approving evidence")
             if evidence_digest(approved_evidence) != approval.get("evidence_digest"):
                 raise ApprovalError("plan approval evidence digest does not match the import")
+            _require_latest_conclusion(current, approved_evidence)
         elif new_event.type == "plan_rejected":
             _require_submitted_revision(current)
             if not new_contract:
@@ -417,6 +418,7 @@ def validate_authority_context(
             imported = _find_evidence(current, str(evidence["evidence_id"]))
             if imported is None or evidence_digest(imported) != evidence_digest(evidence):
                 raise ApprovalError("plan rejection requires its imported evidence")
+            _require_latest_conclusion(current, evidence)
         elif new_event.type == "implementation_recorded":
             if current is None or current.effective_approval is None:
                 raise ApprovalError(
@@ -580,6 +582,13 @@ def _require_submitted_revision(current: ChangeState | None) -> None:
                             "submit one first with `plan redeclare --plan`")
     if plan_review_standing(current).withdrawn:
         raise ApprovalError("the plan revision was withdrawn and takes no conclusion")
+
+
+def _require_latest_conclusion(current: ChangeState, evidence: dict[str, Any]) -> None:
+    """In PLAN_APPROVED a plan milestone references the revision's latest conclusion."""
+    if (current.current_state == "PLAN_APPROVED"
+            and evidence.get("evidence_id") != plan_review_standing(current).conclusion_id):
+        raise ApprovalError("the plan review evidence was superseded by a later conclusion")
 
 
 def _current_subject(state: object, kind: str) -> dict[str, object] | None:

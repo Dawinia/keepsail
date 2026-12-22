@@ -17,6 +17,7 @@ from keepsail.core.approval import (
     approval_record,
     evidence_digest,
     make_code_subject,
+    resolve_contract_base,
 )
 from keepsail.core.attestation_v4 import parse_v4_line
 from keepsail.core.clock import utc_now_iso
@@ -24,6 +25,7 @@ from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
 from keepsail.core.knowledge import KnowledgeError, prepare
 from keepsail.core.reducer import derive_state
+from keepsail.core.review_basis import resolve_local_review_basis
 from keepsail.core.ulid import new_event_id
 from keepsail.store import changes
 from tests.change_logs import log as change_log
@@ -387,6 +389,73 @@ def test_import_rules_for_a_revision_in_plan_approved(use_workspace):
     assert standing() == ("PLAN_APPROVED", current, None)
 
 
+def direct_event(w: Workspace, event_type: str, payload: dict) -> Event:
+    return Event(
+        event_id=new_event_id(), type=event_type, change_id="change-b", timestamp=utc_now_iso(),
+        actor=Actor(type="human", identifier="owner"),
+        framework=state(w, "change-b").framework, payload=payload)
+
+
+def direct_milestone(w: Workspace, eid: str) -> Event:
+    """The plan milestone `review import` would write for the filed evidence EID."""
+    current = state(w, "change-b")
+    evidence = next(e for e in current.evidence_references if e["evidence_id"] == eid)
+    digest = evidence_digest(evidence)
+    payload = {"review_reference_version": REVIEW_REFERENCE_VERSION,
+               "evidence_id": eid, "evidence_digest": digest}
+    if evidence["decision"] == "approve":
+        payload["approval"] = approval_record(subject=current.pending_revision["subject"],
+                                              evidence_id=eid, evidence_digest=digest)
+        return direct_event(w, "plan_approved", payload)
+    return direct_event(w, "plan_rejected", {**payload, "candidate_id": evidence["subject_id"]})
+
+
+def file_evidence(w: Workspace, subject: str, eid: str, decision: str,
+                  supersedes: str | None = None) -> None:
+    """Write only the evidence event of a plan conclusion, without its milestone."""
+    evidence = {
+        "version": "review-evidence/v1", "evidence_id": eid, "kind": "plan",
+        "subject_id": subject, "decision": decision, "issuer": "owner",
+        "process": {"id": "owner-review", "version": "1"},
+        "original_evidence": {"decision": decision, "source": "isolated test fixture"},
+        "provenance": {"policy_digest": w.review["process"]["policy_digest"]},
+        **({"supersedes": supersedes} if supersedes else {}),
+    }
+    base = resolve_contract_base(w.root)
+    basis = resolve_local_review_basis(w.root, state(w, "change-b"), evidence, expected_base=base)
+    changes.emit(w.root, direct_event(w, "review_evidence_imported", {
+        "evidence": evidence, "evidence_digest": evidence_digest(evidence),
+        "subject_id": subject, "trusted_base": base, "recognition_basis": basis,
+        "historical_only": False}))
+
+
+@pytest.mark.parametrize("superseded,latest", [("approve", "reject"), ("reject", "approve")])
+def test_a_superseded_conclusion_takes_no_effect_in_plan_approved(use_workspace, superseded,
+                                                                  latest):
+    w = use_workspace
+    first = approve_first_plan(w)
+    candidate = revise(w)
+    file_evidence(w, candidate, "old", superseded)
+    file_evidence(w, candidate, "new", latest, supersedes="old")
+    before = state(w, "change-b")
+    raw = change_log(w.root, "change-b").read_bytes()
+    with pytest.raises(EmitPreconditionError, match="superseded"):
+        changes.emit(w.root, direct_milestone(w, "old"))
+    assert change_log(w.root, "change-b").read_bytes() == raw
+    assert state(w, "change-b") == before
+    changes.emit(w.root, direct_milestone(w, "new"))
+    after = state(w, "change-b")
+    assert after.current_state == "PLAN_APPROVED"
+    if latest == "approve":
+        assert after.effective_approval["subject_id"] == candidate
+        assert after.effective_approval["evidence_id"] == "new"
+        assert after.pending_revision is None
+    else:
+        assert after.effective_approval == before.effective_approval
+        assert after.effective_approval["subject_id"] == first
+        assert after.pending_revision["status"] == "rejected"
+
+
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 def test_a_withdrawn_revision_takes_no_direct_conclusion_in_plan_approved(use_workspace,
                                                                           decision):
@@ -399,20 +468,7 @@ def test_a_withdrawn_revision_takes_no_direct_conclusion_in_plan_approved(use_wo
     before = state(w, "change-b")
     evidence = before.evidence_references[-1]
     assert (evidence["evidence_id"], evidence["subject_id"]) == ("late", candidate)
-    digest = evidence_digest(evidence)
-    payload = {"review_reference_version": REVIEW_REFERENCE_VERSION,
-               "evidence_id": "late", "evidence_digest": digest}
-    if decision == "approve":
-        payload["approval"] = approval_record(subject=before.pending_revision["subject"],
-                                              evidence_id="late", evidence_digest=digest)
-    else:
-        payload["candidate_id"] = candidate
-    event = Event(
-        event_id=new_event_id(),
-        type="plan_approved" if decision == "approve" else "plan_rejected",
-        change_id="change-b", timestamp=utc_now_iso(),
-        actor=Actor(type="human", identifier="owner"),
-        framework=before.framework, payload=payload)
+    event = direct_milestone(w, "late")
     raw = change_log(w.root, "change-b").read_bytes()
     with pytest.raises(EmitPreconditionError, match="withdrawn"):
         changes.emit(w.root, event)
