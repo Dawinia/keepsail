@@ -8,6 +8,7 @@ network (the wrapper needs root and Linux). The PR body comes from a file, not G
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from importlib.resources import files
@@ -26,12 +27,17 @@ from tests.integration.lifecycle.policy_repo import (
     git,
     v2_policy,
 )
-from tests.integration.lifecycle.test_merged_change import _bash
+from tests.integration.lifecycle.test_merged_change import _bash as _posix_shell
 
 SLUG = "2026-05-30-add-foo"  # the Change _complete_metadata_body names
 POLICY = v2_policy(plan=OWNER_PROCESS)
 SUDO = 'sudo() { while [ "$1" != "--" ]; do shift; done; shift; "$@"; }\n'
 JOBS = ["pr-decorate", "pr-validate", "attest-verify", "decision-check", "doc-check"]
+
+
+def _bash() -> str:
+    """Actions runs `run:` with bash; a plain POSIX shell may lack `pipefail`."""
+    return _posix_shell() if os.name == "nt" else (shutil.which("bash") or "bash")
 
 
 def _workflow() -> dict[Any, Any]:
