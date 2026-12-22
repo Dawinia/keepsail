@@ -250,13 +250,15 @@ def pr_validate(ctx: click.Context, pr_number: int, base: str | None, head: str 
     # 3. Run the three blocker checks.
     blockers: list[str] = []
     block = parse_metadata_block(body)
-    fields_complete = block.present and REQUIRED_METADATA_KEYS <= block.fields.keys()
+    # Nothing can be checked about a Change that is named by an empty value.
+    missing = sorted(key for key in REQUIRED_METADATA_KEYS
+                     if key not in block.fields or (key == "Change" and not block.fields[key]))
+    fields_complete = block.present and not missing
     if not block.present:
         blockers.append("no keepsail metadata block")
     elif block.block_count >= 2:
         blockers.append("multiple metadata blocks (AC-3 violation)")
     elif not fields_complete:
-        missing = sorted(REQUIRED_METADATA_KEYS - block.fields.keys())
         blockers.append(f"missing required keys {missing}")
 
     # Lifecycle checks are only meaningful once we resolved a change_id from the
@@ -274,6 +276,10 @@ def pr_validate(ctx: click.Context, pr_number: int, base: str | None, head: str 
             blockers.append(f"invalid Change in the metadata block: {exc}")
         else:
             if not local_log:
+                empty = sorted(key for key in REQUIRED_METADATA_KEYS & block.fields.keys()
+                               if not block.fields[key])
+                if empty:
+                    blockers.append(f"required keys without a value {empty}")
                 missing_record = _delivery_record_blocker(root, change_id, base, head)
                 if missing_record is not None:
                     blockers.append(missing_record)

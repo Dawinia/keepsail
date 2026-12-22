@@ -19,10 +19,8 @@ from __future__ import annotations
 
 import os
 import shlex
-import shutil
 import subprocess
 import sys
-import sysconfig
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -83,9 +81,9 @@ def find_merge(root: Path, state: ChangeState) -> MergeFinding | None:
         from keepsail.core.approval import resolve_contract_base_ref
         from keepsail.core.attestation_v4 import attestation_path, parse_v4_line
 
-        ref, tip = resolve_contract_base_ref(root)
+        git = _LocalGit(root)  # its deadline covers finding the target branch too
+        ref, tip = resolve_contract_base_ref(root, seconds=_SECONDS)
         target = _shown(ref)
-        git = _LocalGit(root)
         path = attestation_path(state.change_id)
         listed = git("ls-tree", "-z", tip, "--", path)
         if not listed:
@@ -121,20 +119,28 @@ def _shown(ref: str) -> str:
     return ref.removeprefix("refs/remotes/").removeprefix("refs/heads/")
 
 
-def _program() -> str:
-    """The running installation's own `keepsail`: another one may be first on PATH."""
-    name = "keepsail.exe" if os.name == "nt" else "keepsail"
-    for directory in (Path(sysconfig.get_path("scripts")), Path(sys.argv[0]).resolve().parent):
-        if (directory / name).is_file():
-            return (directory / name).as_posix()
-    found = shutil.which("keepsail")
-    return Path(found).as_posix() if found else "keepsail"
+def _program() -> list[str]:
+    """How to start this very installation again.
+
+    The `keepsail` beside the console script that is running (its own or the hook's).
+    Started any other way, there is no such script to trust: another installation's may
+    be in the interpreter's scripts directory or on PATH. Then it is this interpreter,
+    told not to import from the directory the command is run in."""
+    suffix = ".exe" if os.name == "nt" else ""
+    running = Path(sys.argv[0])
+    if running.name.removesuffix(suffix) in {"keepsail", "keepsail-hook"}:
+        beside = running.resolve().parent / ("keepsail" + suffix)
+        if beside.is_file():
+            return [beside.as_posix()]
+    return [Path(sys.executable).as_posix(), "-c",
+            "import sys; sys.path[:] = [p for p in sys.path if p]; "
+            "from keepsail.cli import main; main()"]
 
 
 def archive_command(root: Path, change_id: str, commit: str) -> str:
     """The complete command that archives the Change, for a POSIX shell (Git Bash on
     Windows). It is valid in PowerShell too while no part of it needs quoting."""
-    return shlex.join([_program(), "--workspace", root.resolve().as_posix(), "on-merge",
+    return shlex.join([*_program(), "--workspace", root.resolve().as_posix(), "on-merge",
                        "--commit", commit, "--change", change_id])
 
 

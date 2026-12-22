@@ -184,6 +184,18 @@ def test_validate_refuses_missing_metadata(pull_request: PolicyRepo) -> None:
     assert result.returncode == 2 and "no keepsail metadata block" in result.stderr
 
 
+@pytest.mark.parametrize(("line", "blocker"), [
+    (f"Change: {SLUG}", "missing required keys ['Change']"),
+    ("Tier: Normal", "required keys without a value ['Tier']"),
+])
+def test_validate_refuses_an_empty_value(
+    pull_request: PolicyRepo, line: str, blocker: str,
+) -> None:
+    empty = line.split(": ")[0] + ": "
+    result = _validate(pull_request, _complete_metadata_body().replace(line, empty))
+    assert result.returncode == 2 and blocker in result.stderr, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("name", ["another-change", "../escape"])
 def test_validate_refuses_a_change_this_pr_does_not_deliver(
     pull_request: PolicyRepo, name: str,

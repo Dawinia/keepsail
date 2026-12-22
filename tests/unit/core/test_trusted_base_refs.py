@@ -101,11 +101,11 @@ def test_a_failed_resolution_is_not_pinned(repo, monkeypatch):
     real = approval._git
     failures = []
 
-    def failing_once(root_arg, *args):
+    def failing_once(root_arg, *args, **options):
         if args and args[0] == "for-each-ref" and not failures:
             failures.append(True)
             raise approval.GitScopeError("transient")
-        return real(root_arg, *args)
+        return real(root_arg, *args, **options)
 
     monkeypatch.setattr(approval, "_git", failing_once)
     with git_fact_scope():

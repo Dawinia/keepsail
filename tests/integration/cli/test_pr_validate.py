@@ -280,6 +280,14 @@ def test_pr_validate_without_a_local_log_needs_a_delivery_record(tmp_path: Path)
     assert json.loads(found.stdout)["data"]["blockers"] == []
 
 
+def test_pr_validate_refuses_a_block_that_names_no_change(tmp_path: Path) -> None:
+    _init(tmp_path)
+    with mock.patch(VIEW_PR, return_value={"body": _complete_metadata_body("")}):
+        r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "pr", "validate", "7"])
+    assert r.exit_code == 2
+    assert "missing required keys ['Change']" in r.stderr
+
+
 @pytest.mark.parametrize("args", [["--base", "a" * 40], ["--base", "main", "--head", "HEAD"]])
 def test_pr_validate_needs_both_full_commits(tmp_path: Path, args: list[str]) -> None:
     _init(tmp_path)

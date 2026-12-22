@@ -266,6 +266,42 @@ def test_the_command_survives_a_path_with_spaces(tmp_path: Path) -> None:
     _assert_archived(repo, merged)
 
 
+def test_the_command_names_the_running_installation_not_another_one(
+    delivered: PolicyRepo, tmp_path: Path,
+) -> None:
+    """Started through the interpreter, keepsail cannot tell whose script lies in the scripts
+    directory or on PATH, so the command starts the same interpreter. It must also work
+    where a ``keepsail`` package of someone else lies in the current directory."""
+    merged = _merge_on_host(delivered)
+    git(delivered.root, "fetch", "-q", "origin")
+    shown = subprocess.run(
+        [sys.executable, "-c", "from keepsail.cli import main; main()", "status"],
+        cwd=delivered.root, capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    [command] = _commands(shown)
+    assert Path(sys.executable).as_posix() in command
+    decoy = tmp_path / "decoy/keepsail"
+    decoy.mkdir(parents=True)
+    (decoy / "__init__.py").write_text("raise SystemExit('the wrong keepsail')\n",
+                                       encoding="utf-8")
+    _run_as_printed(command, decoy.parent, [_bash(), "-c"])
+    _assert_archived(delivered, merged)
+
+
+@pytest.mark.parametrize("name", ["keepsail", "keepsail-hook"])
+def test_the_script_beside_the_running_one_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    """A second installation, such as a per-user one, prints its own script."""
+    scripts = tmp_path / "user-scripts"
+    scripts.mkdir()
+    for script in ("keepsail", "keepsail-hook"):
+        (scripts / (script + EXE)).write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [str(scripts / (name + EXE))])
+    command = merged_change.archive_command(tmp_path, SLUG, "a" * 40)
+    assert (scripts / ("keepsail" + EXE)).resolve().as_posix() in command
+    assert str(BIN) not in command and BIN.as_posix() not in command
+
+
 @pytest.mark.skipif(os.name != "nt", reason="PowerShell on Windows")
 def test_the_command_runs_in_powershell(delivered: PolicyRepo, tmp_path: Path) -> None:
     if " " in str(tmp_path) or " " in str(BIN):
@@ -375,6 +411,7 @@ def test_only_local_git_reads_are_used(
 
     def spy(self: Any, args: Any, *rest: Any, **options: Any) -> None:
         assert args[0] == "git", args
+        assert options["env"]["GIT_NO_LAZY_FETCH"] == "1", args
         used.add(args[1])
         original(self, args, *rest, **options)
 

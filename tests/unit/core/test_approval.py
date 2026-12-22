@@ -100,7 +100,7 @@ def test_automatic_coverage_does_not_turn_git_failure_into_empty_coverage(tmp_pa
                  ("config", "user.name", "Test"), ("commit", "-qm", "base", "--allow-empty")):
         subprocess.run(["git", *args], cwd=tmp_path, check=True)
 
-    def failed(*args):
+    def failed(*args, **_options):
         raise GitScopeError("test Git failure")
 
     monkeypatch.setattr(approval, "_git", failed)
