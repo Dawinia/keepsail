@@ -159,7 +159,7 @@ _EXIT_CODES: dict[str, list[str]] = {
     "pr validate": [
         "`0` valid",
         "`1` generic error",
-        "`2` invalid metadata or lifecycle violation",
+        "`2` invalid metadata, lifecycle violation, or (without a local log) no delivery record",
         "`3` no `.harness/`",
         "`4` `gh` CLI failure",
     ],

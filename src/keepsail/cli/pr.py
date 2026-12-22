@@ -3,12 +3,13 @@
 Phase 12 shipped the read-only `pr validate <num>` verdict: pulls a PR body via
 `gh pr view`, parses the keepsail metadata block (engineering-integration
 §2.5), and runs three blocker checks — block complete / lifecycle sequence
-violation-free / change READY_TO_MERGE. It is a pure verdict: it neither emits
-events nor mutates state (it only READS `.harness/events.jsonl` for the lifecycle
-checks, which is why a missing `.harness/` is EXIT_NO_CONFIG, same as verify/done).
+violation-free / change READY_TO_MERGE. Without a log of the Change (CI), the last
+two are replaced by: the PR contains the Change's delivery record. It is a pure
+verdict: it neither emits events nor mutates state (it only READS the Change's log for
+the lifecycle checks, which is why a missing `.harness/` is EXIT_NO_CONFIG, same as verify/done).
 
 Phase 13 Task 13.7 adds `pr emit-opened` — the CI-side `pr_opened` emitter,
-symmetric with `on-merge`. CI workflow on `pull_request: opened` calls
+CI workflow on `pull_request: opened` calls
 ``keepsail pr emit-opened --pr <num> --change <slug>`` → emit ``pr_opened``
 → refresh state → one-shot `SensorDispatcher([PRDecorator()])` injects the §2.5
 metadata block into the PR body. Internal / CI-only; humans use `pr create`.
@@ -44,6 +45,7 @@ import click
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.core.approval import ApprovalError, load_recognition, resolve_contract_base
+from keepsail.core.attestation_v4 import attestation_path
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.effective_policy import load_effective_v2
 from keepsail.core.emit_validation import (
@@ -52,14 +54,14 @@ from keepsail.core.emit_validation import (
 )
 from keepsail.core.events import Actor, Event
 from keepsail.core.frontmatter import split_frontmatter
-from keepsail.core.git_objects import regular_blob_text
+from keepsail.core.git_objects import optional_blob_id, regular_blob_text
 from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
 )
 from keepsail.core.plan_paths import SLUG_PLACEHOLDER, load_plan_paths
 from keepsail.core.reducer import derive_state
-from keepsail.core.scope_match import GitScopeError
+from keepsail.core.scope_match import GitScopeError, resolve_commit
 from keepsail.core.slug import SlugError, validate_slug
 from keepsail.core.strict_yaml import parse_unique_yaml
 from keepsail.core.ulid import new_event_id
@@ -178,11 +180,44 @@ def pr_resolve_slug(
         click.echo(slug)
 
 
+def _delivery_record_blocker(root: Path, change_id: str, base: str | None,
+                             head: str | None) -> str | None:
+    """Why the PR does not deliver CHANGE_ID, judged from committed content only.
+
+    Used where the Change has no log, as in CI. With BASE and HEAD the PR itself must add
+    or change the record; without them the record must be in the checked-out commit."""
+    path = attestation_path(change_id)
+    try:
+        if base is None or head is None:
+            found = optional_blob_id(root, resolve_commit(root), path) is not None
+            where = "the checked-out commit"
+        else:
+            found = bool(subprocess.run(
+                ["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM",
+                 f"{base}...{head}", "--", path],
+                cwd=root, capture_output=True, check=True).stdout)
+            where = "this PR"
+    except (ApprovalError, GitScopeError, OSError, subprocess.CalledProcessError) as exc:
+        return f"cannot look for the delivery record of {change_id}: {exc}"
+    return None if found else f"no delivery record for {change_id} in {where} ({path})"
+
+
 @pr_group.command("validate")
 @click.argument("pr_number", type=int)
+@click.option("--base", help="Base commit SHA of the PR (used when the Change has no local log).")
+@click.option("--head", help="Head commit SHA of the PR (used when the Change has no local log).")
 @click.pass_context
-def pr_validate(ctx: click.Context, pr_number: int) -> None:
-    """Validate a PR's metadata block + the change's lifecycle (read-only verdict)."""
+def pr_validate(ctx: click.Context, pr_number: int, base: str | None, head: str | None) -> None:
+    """Validate a PR's metadata block and its Change (read-only verdict).
+
+    Where the Change has a log, its lifecycle must be valid and READY_TO_MERGE. Where it
+    has none, as in CI, the PR must contain the Change's delivery record.
+    """
+    if (base is None) != (head is None):
+        raise click.UsageError("--base and --head must be passed together")
+    if any(sha is not None and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)
+           for sha in (base, head)):
+        raise click.UsageError("--base and --head must be full Git commit SHAs")
     # 1. Resolve the workspace root (walk-up, like verify/done/status). Reads
     #    events.jsonl for the lifecycle checks, so a missing .harness/ is a hard
     #    EXIT_NO_CONFIG — and, like verify, the "couldn't run" branch prints
@@ -230,20 +265,32 @@ def pr_validate(ctx: click.Context, pr_number: int) -> None:
     change_id = block.fields.get("Change") if block.present else None
     valid_sequence = False
     merge_ready = False
+    local_log = False
     if change_id:
+        try:
+            validate_slug(change_id)
+            local_log = changes.has_log(root, change_id)
+        except SlugError as exc:
+            blockers.append(f"invalid Change in the metadata block: {exc}")
+        else:
+            if not local_log:
+                missing_record = _delivery_record_blocker(root, change_id, base, head)
+                if missing_record is not None:
+                    blockers.append(missing_record)
+    if change_id and local_log:
         log = changes.read(root, change_id)
         cs = derive_state(log).get(change_id)
         builtin_version = "keepsail-baseline/v1"
         try:
             if cs is not None and cs.effective_approval is not None:
-                base = resolve_contract_base(root)
+                trusted = resolve_contract_base(root)
                 policy = parse_unique_yaml(regular_blob_text(
-                    root, base, ".harness/review-recognition.yaml"
+                    root, trusted, ".harness/review-recognition.yaml"
                 ))
                 if isinstance(policy, dict) and policy.get("version") == "review-recognition/v2":
-                    builtin_version = load_effective_v2(root, base).policy.builtin_checks_version
+                    builtin_version = load_effective_v2(root, trusted).policy.builtin_checks_version
                 else:
-                    load_recognition(root, ref=base)
+                    load_recognition(root, ref=trusted)
             # The v2 ordering check replays each no-review decision against its
             # historical trusted policy and frozen subject.
             valid_sequence = not find_mixed_policy_ordering_violations(
@@ -306,7 +353,7 @@ def pr_validate(ctx: click.Context, pr_number: int) -> None:
 # `pr emit-opened` — CI-side `pr_opened` emitter (Phase 13 Task 13.7)
 # --------------------------------------------------------------------------- #
 #
-# Symmetric with `on-merge` (Task 13.6); see this module's docstring + the
+# See this module's docstring + the
 # cli-command-surface §`pr emit-opened` spec. Internal / CI-only.
 #
 # Flow:
@@ -404,8 +451,6 @@ def pr_emit_opened(
         type="pr_opened",
         change_id=change,
         timestamp=utc_now_iso(),
-        # Distinct actor identifier from on-merge's "on-merge" so the two CI
-        # emitters are distinguishable by actor.identifier in events.jsonl.
         actor=Actor(type="ci", identifier="pr-emit-opened"),
         framework="plain",
         payload={"pr_number": pr_number},

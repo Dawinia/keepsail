@@ -1,6 +1,6 @@
 """Integration tests for ``keepsail on-merge --commit <sha>`` (Phase 13 Task 13.6).
 
-``on-merge`` is the CI-side ``merged`` emitter. The ``merged`` event transitions
+``on-merge`` records a merge; a person runs it. The ``merged`` event transitions
 the change directly to ARCHIVED — there is no post-merge sensor dispatch.
 
 Coverage map:
@@ -32,6 +32,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 from click.testing import CliRunner
 
 from keepsail.cli import main
@@ -249,8 +250,11 @@ def test_unresolved_exits_1_with_actionable_stderr(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_emits_merged_event_then_refreshes_state(tmp_path: Path) -> None:
+def test_emits_merged_event_then_refreshes_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Happy path emits a ``merged`` event AND refreshes the Change's caches."""
+    monkeypatch.setenv("KEEPSAIL_ACTOR", "the-person")
     _drive_to_ready_to_merge(tmp_path, CHANGE_ID)
 
     r = CliRunner().invoke(
@@ -273,7 +277,7 @@ def test_emits_merged_event_then_refreshes_state(tmp_path: Path) -> None:
     assert ev["change_id"] == CHANGE_ID
     # Payload key is `merge_commit_sha` (reducer SSOT — see core/reducer.py:146).
     assert ev["payload"].get("merge_commit_sha") == "deadbeef"
-    assert ev["actor"]["type"] == "ci"
+    assert ev["actor"] == {"type": "human", "identifier": "the-person"}
 
     # The refresh reflects the merge: the Change's derived summary is ARCHIVED and the
     # list of finished Changes names it.

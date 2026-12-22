@@ -4,16 +4,21 @@ name: keepsail
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-  push:
-    branches: [main]
+
+# The keepsail every job installs. Change it here only. This default works once
+# that version is on PyPI; until then, or to pin a source, use a Git address
+# your CI can read with a full commit id:
+#   git+https://github.com/Dawinia/keepsail@<commit>
+env:
+  KEEPSAIL_PACKAGE: keepsail==0.1.0
 
 jobs:
   # On opening, use the PR's Change metadata or bootstrap it from a changed
   # plan at the exact PR head. Later PR events already have their metadata.
-  # Require pr-validate and verification in branch protection. Those jobs
-  # also surface a failed decoration on opening.
+  # Require pr-validate and attest-verify in branch protection. pr-validate
+  # also surfaces a failed decoration on opening.
   pr-decorate:
-    if: github.event_name == 'pull_request' && github.event.action == 'opened'
+    if: github.event.action == 'opened'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -24,7 +29,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - name: Install keepsail
-        run: pipx install keepsail==0.1.0
+        run: pipx install "$KEEPSAIL_PACKAGE"
       - name: Inject PR metadata block
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -35,10 +40,12 @@ jobs:
           slug=$(keepsail pr resolve-slug "$PR_NUMBER" --base "$BASE_SHA" --head "$HEAD_SHA")
           keepsail pr emit-opened --pr "$PR_NUMBER" --change "$slug" --bootstrap-metadata
 
-  # Wait for decoration on opening and validate metadata on each PR event.
+  # Wait for decoration on opening. On each PR event, the metadata must be
+  # complete and name a Change whose delivery record this PR adds. Whether that
+  # record is a compliant delivery is decided by attest-verify.
   pr-validate:
     needs: pr-decorate
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -50,189 +57,62 @@ jobs:
           DECORATE_RESULT: ${{ needs.pr-decorate.result }}
         run: test "$DECORATE_RESULT" = success || { echo 'PR metadata decoration failed' >&2; exit 1; }
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - name: Install keepsail
-        run: pipx install keepsail==0.1.0
-      - name: Validate PR metadata + lifecycle
+        run: pipx install "$KEEPSAIL_PACKAGE"
+      - name: Validate PR metadata + delivery record
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: keepsail pr validate "$PR_NUMBER"
-
-  # Run local-source required checks for the Change identified by PR metadata.
-  # Your own CI jobs run CI-sourced checks. Import their conclusions with
-  # `keepsail checks import <slug>` before writing the attestation.
-  verification:
-    needs: pr-decorate
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - name: Require PR metadata decoration on opening
-        if: github.event.action == 'opened'
-        env:
-          DECORATE_RESULT: ${{ needs.pr-decorate.result }}
-        run: test "$DECORATE_RESULT" = success || { echo 'PR metadata decoration failed' >&2; exit 1; }
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
-      - name: Install keepsail
-        run: pipx install keepsail==0.1.0
-      - name: Run keepsail verification
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: keepsail verify --pr "$PR_NUMBER"
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: keepsail pr validate "$PR_NUMBER" --base "$BASE_SHA" --head "$HEAD_SHA"
 
   # Layer-2 merge gate (HG-DF C): re-derive from the PR diff + committed
   # attestation/v4 records (.harness/attestations/v4/<slug>.jsonl) whether every
-  # changed file went through a complete lifecycle whose coverage includes it.
-  # Pure git + committed evidence — no daemon, no events.jsonl, agent-agnostic
+  # changed file went through a complete lifecycle whose coverage includes it,
+  # and whether every required check has a passing conclusion for exactly this
+  # content. The checks are not run again here: to have CI run one, declare it
+  # with a `ci` source in .harness/verification.yaml, run it in your own job and
+  # import its conclusion with `keepsail checks import <slug>`.
+  # Pure git + committed evidence — no daemon, no Change log, agent-agnostic
   # (catches edits that bypassed any agent's edit-time hook). fetch-depth: 0 is
-  # required so the base...head merge-base is reachable. BASE/HEAD SHAs are
-  # mapped through env: (never raw ${{ }} in run) per the script-injection guard.
-  # NOTE: needs a keepsail release that ships `attest verify` — bump the
-  # pinned version below when that release lands.
+  # required so the base...head merge-base is reachable. The policy and the
+  # required checks are read from the base commit, and the working tree is the
+  # base's too, so nothing the PR changes configures its own verifier. BASE/HEAD
+  # SHAs are mapped through env: (never raw ${{ }} in run) per the
+  # script-injection guard. The verifier runs without a network.
   attest-verify:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    env:
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      TARGET_REF: refs/heads/${{ github.event.pull_request.base.ref }}
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - name: Checkout trusted baseline verifier source
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: .harness-trusted-base
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
-      - name: Build isolated verifier from trusted BASE_SHA
-        shell: bash
-        run: |
-          python -m venv "$RUNNER_TEMP/keepsail-verifier"
-          verifier="$RUNNER_TEMP/keepsail-verifier/bin"
-          trusted_sha="$(git -C .harness-trusted-base rev-parse HEAD)"
-          test "$trusted_sha" = "$BASE_SHA"
-          "$verifier/python" -m pip install --disable-pip-version-check \
-            "$GITHUB_WORKSPACE/.harness-trusted-base[dev]"
-          env -u PYTHONPATH TRUSTED_ROOT="$GITHUB_WORKSPACE/.harness-trusted-base" \
-            BASE_SHA="$BASE_SHA" "$verifier/python" -I -c \
-            'import hashlib, importlib, os, pathlib, subprocess, tomllib; trusted = pathlib.Path(os.environ["TRUSTED_ROOT"]); project = tomllib.loads((trusted / "pyproject.toml").read_text())["project"]; namespace = project["scripts"][project["name"]].split(".", 1)[0]; attest = importlib.import_module(namespace + ".cli.attest"); events = importlib.import_module(namespace + ".core.events"); verifier = pathlib.Path(attest.__file__).resolve(); installed = pathlib.Path(events.__file__).resolve(); expected = trusted / "src" / namespace / "core" / "events.py"; assert subprocess.check_output(["git", "-C", str(trusted), "rev-parse", "HEAD"], text=True).strip() == os.environ["BASE_SHA"]; assert "site-packages" in str(verifier); assert "site-packages" in str(installed); assert ".harness-trusted-base" not in str(verifier); assert ".harness-trusted-base" not in str(installed); assert hashlib.sha256(installed.read_bytes()).hexdigest() == hashlib.sha256(expected.read_bytes()).hexdigest(); print("A17 verifier loaded from {} and matches trusted BASE_SHA={}".format(verifier, os.environ["BASE_SHA"]))'
-      - name: Prepare trusted BASE workspace with exact target evidence
-        shell: bash
-        run: |
-          git -C .harness-trusted-base fetch --no-tags "$GITHUB_WORKSPACE" "$HEAD_SHA"
-          env -u PYTHONPATH python -I - <<'PY'
-          import os
-          import pathlib
-          import subprocess
-
-          root = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / ".harness-trusted-base"
-          def git(*args):
-              return subprocess.check_output(["git", "-C", str(root), *args])
-          assert git("rev-parse", "HEAD").decode().strip() == os.environ["BASE_SHA"]
-          target = git("rev-parse", "--verify", os.environ["HEAD_SHA"] + "^{commit}").decode().strip()
-          assert target == os.environ["HEAD_SHA"]
-          entries = git("ls-tree", "-rz", target, "--", ".harness/attestations").split(b"\0")
-          for entry in filter(None, entries):
-              metadata, raw_path = entry.split(b"\t", 1)
-              mode, kind, oid = metadata.split()
-              path = pathlib.PurePosixPath(raw_path.decode("utf-8"))
-              assert mode in (b"100644", b"100755") and kind == b"blob", "nonregular attestation"
-              assert path.parts[:2] == (".harness", "attestations")
-              assert len(path.parts) == 3 or (
-                  len(path.parts) == 4 and path.parts[2] in ("v2", "v3", "v4")
-              ), "unsupported attestation location"
-              assert path.suffix == ".jsonl" and ".." not in path.parts
-              destination = root.joinpath(*path.parts)
-              assert destination.resolve().is_relative_to(root.resolve())
-              content = git("cat-file", "blob", oid.decode())
-              destination.parent.mkdir(parents=True, exist_ok=True)
-              destination.write_bytes(content)
-              assert destination.read_bytes() == content
-          print("Trusted BASE workspace; only target attestation blobs projected")
-          PY
-      - name: Verify lifecycle attestations cover the diff
-        shell: bash
-        run: |
-          cd "$GITHUB_WORKSPACE/.harness-trusted-base"
-          # The trusted base may predate Keepsail; select only its installed CLI.
-          verifier="$RUNNER_TEMP/keepsail-verifier/bin"
-          base_cli="$(env -u PYTHONPATH "$verifier/python" -I -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["name"])')"
-          cli="$verifier/$base_cli"
-          if env -u PYTHONPATH "$cli" attest verify --help | grep -q -- '--repository-id'; then
-            sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" -- \
-              env -u PYTHONPATH "$cli" attest verify --base "$BASE_SHA" --head "$HEAD_SHA" \
-              --repository-id "$GITHUB_REPOSITORY" --target-ref "$TARGET_REF"
-          else
-            sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" -- \
-              env -u PYTHONPATH "$cli" attest verify --base "$BASE_SHA" --head "$HEAD_SHA"
-          fi
-
-  candidate-acceptance:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
-      - name: Install candidate package for candidate tests only
-        run: python -m pip install --disable-pip-version-check ".[dev]"
-      - name: Run new-contract acceptance tests
-        run: python -m pytest -q tests/unit/core/test_approval.py tests/integration/lifecycle/test_plan_authority.py
-
-  # Find the PR merged at the push SHA, then use its Change metadata.
-  on-merge:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    # `on-merge` only emits the `merged` lifecycle event; the l1-updater
-    # follow-up PR (the only writer) was retired, so this job no longer
-    # pushes / commits / creates a PR — read-only perms suffice (the PR
-    # lookup uses `gh api .../commits/<sha>/pulls`, a read).
-    permissions:
-      contents: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - name: Install keepsail
-        run: pipx install keepsail==0.1.0
-      - name: Process merged PR change
+        run: pipx install "$KEEPSAIL_PACKAGE"
+      - name: Verify lifecycle attestations cover the diff
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          COMMIT_SHA: ${{ github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TARGET_REF: refs/heads/${{ github.event.pull_request.base.ref }}
         run: |
-          associated=$(gh api --paginate "/repos/{owner}/{repo}/commits/$COMMIT_SHA/pulls" \
-            --jq '.[] | select(.merged_at != null and .base.ref == "main") | [.merge_commit_sha, .number] | @tsv')
-          prs=$(printf '%s\n' "$associated" | awk -v sha="$COMMIT_SHA" '$1 == sha {print $2}')
-          case "$prs" in
-            '') echo "No merged PR for $COMMIT_SHA"; exit 0 ;;
-            *$'\n'*) echo "Multiple merged PRs for $COMMIT_SHA" >&2; exit 1 ;;
-          esac
-          slug=$(keepsail pr resolve-slug "$prs")
-          keepsail on-merge --commit "$COMMIT_SHA" --change "$slug"
+          cli="$(command -v keepsail)"
+          git checkout -q --detach "$BASE_SHA"
+          mkdir -p .harness  # absent when this PR introduces keepsail
+          sudo unshare --net --setgid="$(id -g)" --setuid="$(id -u)" -- \
+            env -u PYTHONPATH "$cli" attest verify --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --repository-id "$GITHUB_REPOSITORY" --target-ref "$TARGET_REF"
 
   # Decision-conformance dangling check (referential integrity): block anchors
   # that name no ratified decision; warn on ratified decisions with no code.
   # Mark this required in branch protection for it to actually block.
   decision-check:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -241,7 +121,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - name: Install keepsail
-        run: pipx install keepsail==0.1.0
+        run: pipx install "$KEEPSAIL_PACKAGE"
       - name: Knowledge conformance (dangling check)
         run: keepsail knowledge check
 
@@ -249,7 +129,6 @@ jobs:
   # doc and fail the PR if the committed copy drifts from the regenerated
   # output. Mark this required in branch protection for it to actually block.
   doc-check:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -258,6 +137,6 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - name: Install keepsail
-        run: pipx install keepsail==0.1.0
+        run: pipx install "$KEEPSAIL_PACKAGE"
       - name: Derivable-doc conformance (regen-and-diff)
         run: keepsail doc check

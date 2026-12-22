@@ -97,9 +97,9 @@ def test_workflow_template_command_invocation_counts() -> None:
     text = _load_template()
     assert text.count("keepsail pr emit-opened") == 1
     assert text.count("keepsail pr validate") == 1
-    # trailing space is defensive future-proofing (won't match "verify-" prefixed tokens)
-    assert text.count("keepsail verify ") == 1
-    assert text.count("keepsail on-merge") == 1
+    # Both need the Change's log, which CI never has.
+    assert "keepsail verify " not in text
+    assert "keepsail on-merge" not in text
 
 
 def _run_slug_step(
@@ -143,63 +143,14 @@ keepsail() {
 def test_pr_checks_require_decoration_only_on_opening() -> None:
     jobs = yaml.safe_load(_load_template())["jobs"]
     assert jobs["pr-decorate"]["if"].endswith("github.event.action == 'opened'")
-    for name in ("pr-validate", "verification"):
-        job = jobs[name]
-        assert job["needs"] == "pr-decorate"
-        assert job["if"] == "${{ !cancelled() && github.event_name == 'pull_request' }}"
-        guard = job["steps"][0]
-        assert guard["if"] == "github.event.action == 'opened'"
-        assert guard["env"]["DECORATE_RESULT"] == "${{ needs.pr-decorate.result }}"
-        assert _run_slug_step(guard["run"], "", DECORATE_RESULT="failure").returncode == 1
-        assert _run_slug_step(guard["run"], "", DECORATE_RESULT="success").returncode == 0
-    verify = jobs["verification"]
-    assert verify["permissions"]["pull-requests"] == "read"
-    assert verify["steps"][-1]["env"]["GH_TOKEN"] == "${{ secrets.GITHUB_TOKEN }}"
-    assert verify["steps"][-1]["env"]["PR_NUMBER"] == "${{ github.event.pull_request.number }}"
-    assert verify["steps"][-1]["run"] == 'keepsail verify --pr "$PR_NUMBER"'
-
-
-@pytest.mark.parametrize(
-    ("rows", "api_exit", "slug_exit", "exit_code", "merged"),
-    [
-        ("other-sha\t41\nmerge-sha\t42", "0", "0", 0, True),
-        ("other-sha\t41", "0", "0", 0, False),
-        ("merge-sha\t41\nmerge-sha\t42", "0", "0", 1, False),
-        ("merge-sha\t42", "1", "0", 1, False),
-        ("merge-sha\t42", "0", "2", 2, False),
-    ],
-)
-def test_push_processes_only_unambiguous_merged_pr_slug(
-    rows: str, api_exit: str, slug_exit: str, exit_code: int, merged: bool,
-) -> None:
-    job = yaml.safe_load(_load_template())["jobs"]["on-merge"]
-    step = job["steps"][-1]
-    assert step["shell"] == "bash"
-    result = _run_slug_step(step["run"], """
-gh() {
-    test "$1" = api && test "$2" = --paginate &&
-        test "$3" = '/repos/{owner}/{repo}/commits/merge-sha/pulls' &&
-        test "$4" = --jq || return 90
-    case "$5" in
-        *'.merged_at != null and .base.ref == "main"'*'.merge_commit_sha, .number'*) ;;
-        *) return 91 ;;
-    esac
-    printf '%s\n' "$PR_ROWS"
-    return "$API_EXIT"
-}
-keepsail() {
-    if [ "$1" = pr ]; then
-        test "$*" = 'pr resolve-slug 42' || return 92
-        echo 2026-01-01-x
-        return "$SLUG_EXIT"
-    fi
-    printf '%s\n' "$*"
-}
-""", COMMIT_SHA="merge-sha", HEAD_REF="feature/x", PR_ROWS=rows,
-        API_EXIT=api_exit, SLUG_EXIT=slug_exit)
-    assert result.returncode == exit_code, result.stderr
-    calls = [line for line in result.stdout.splitlines() if line.startswith("on-merge")]
-    assert calls == (["on-merge --commit merge-sha --change 2026-01-01-x"] if merged else [])
+    job = jobs["pr-validate"]
+    assert job["needs"] == "pr-decorate"
+    assert job["if"] == "${{ !cancelled() }}"
+    guard = job["steps"][0]
+    assert guard["if"] == "github.event.action == 'opened'"
+    assert guard["env"]["DECORATE_RESULT"] == "${{ needs.pr-decorate.result }}"
+    assert _run_slug_step(guard["run"], "", DECORATE_RESULT="failure").returncode == 1
+    assert _run_slug_step(guard["run"], "", DECORATE_RESULT="success").returncode == 0
 
 
 def test_workflow_template_no_stale_tokens() -> None:
@@ -264,16 +215,12 @@ jobs:
 def test_workflow_template_pr_jobs_grant_contents_read() -> None:
     """Regression for S10 — private-repo checkout requires contents: read.
 
-    `pr-decorate`, `pr-validate`, and `verification` all ship explicit
-    `permissions:` blocks. Without `contents: read` they silently drop the
-    default contents grant → on PRIVATE repos `actions/checkout@v4` fails
-    with `fatal: repository not found`. `on-merge` already has
-    `contents: write` so it is unaffected. This test guards every PR-event
-    job that runs `actions/checkout` against the same exposure class.
+    Every job ships an explicit `permissions:` block. Without `contents: read`
+    it silently drops the default contents grant → on PRIVATE repos
+    `actions/checkout@v4` fails with `fatal: repository not found`.
     """
-    parsed = yaml.safe_load(_load_template())
-    for job in ("pr-decorate", "pr-validate", "verification", "attest-verify"):
-        perms = parsed["jobs"][job].get("permissions") or {}
+    for job, body in yaml.safe_load(_load_template())["jobs"].items():
+        perms = body.get("permissions") or {}
         assert perms.get("contents") == "read", (
             f"{job}.permissions.contents must be 'read' "
             f"(else actions/checkout fails on PRIVATE repos): got {perms!r}"
@@ -292,18 +239,15 @@ def test_template_has_attest_verify_job() -> None:
     )
     assert checkout["with"]["fetch-depth"] == 0
     template = _load_template()
-    assert template.count("attest verify --base") == 2  # trusted reader and legacy fallback
-    assert "Checkout trusted baseline verifier source" in template
+    assert template.count("attest verify --base") == 1
     assert "env -u PYTHONPATH" in template
-    assert template.count("sudo unshare --net") == 2
-    assert "candidate-acceptance" in parsed["jobs"]
+    assert template.count("sudo unshare --net") == 1
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="CI verifier runs Python 3.12")
-@pytest.mark.parametrize("source", ["template", "self-host"])
 @pytest.mark.parametrize("supports_identity", [False, True])
 def test_trusted_baseline_command_is_executed_from_its_own_metadata(
-    tmp_path: Path, source: str, supports_identity: bool,
+    tmp_path: Path, supports_identity: bool,
 ) -> None:
     bash = shutil.which("bash")
     if os.name == "nt":
@@ -312,9 +256,8 @@ def test_trusted_baseline_command_is_executed_from_its_own_metadata(
         bash = str(git_bash) if git_bash and git_bash.is_file() else None
     if bash is None:
         pytest.skip("workflow execution requires bash")
-    text = (_load_template() if source == "template" else
-            (Path(__file__).resolve().parents[3] / ".github/workflows/merge-gate.yml")
-            .read_text(encoding="utf-8"))
+    text = (Path(__file__).resolve().parents[3] / ".github/workflows/merge-gate.yml").read_text(
+        encoding="utf-8")
     steps = yaml.safe_load(text)["jobs"]["attest-verify"]["steps"]
     command = next(step["run"] for step in steps
                    if step.get("name") == "Verify lifecycle attestations cover the diff")
@@ -394,9 +337,8 @@ def test_template_has_doc_check_job() -> None:
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="CI verifier runs Python 3.12")
-@pytest.mark.parametrize("source", ["template", "self-host"])
 def test_bootstrap_uses_installed_baseline_with_hostile_candidate_imports(
-    tmp_path: Path, source: str,
+    tmp_path: Path,
 ) -> None:
     bash = shutil.which("bash")
     if os.name == "nt":
@@ -405,9 +347,8 @@ def test_bootstrap_uses_installed_baseline_with_hostile_candidate_imports(
         bash = str(git_bash) if git_bash and git_bash.is_file() else None
     if bash is None:
         pytest.skip("workflow execution requires bash")
-    text = (_load_template() if source == "template" else
-            (Path(__file__).resolve().parents[3] / ".github/workflows/merge-gate.yml")
-            .read_text(encoding="utf-8"))
+    text = (Path(__file__).resolve().parents[3] / ".github/workflows/merge-gate.yml").read_text(
+        encoding="utf-8")
     steps = yaml.safe_load(text)["jobs"]["attest-verify"]["steps"]
     build = next(step["run"] for step in steps
                  if step.get("name") == "Build isolated verifier from trusted BASE_SHA")

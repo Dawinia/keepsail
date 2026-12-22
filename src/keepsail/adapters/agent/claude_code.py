@@ -404,6 +404,8 @@ class ClaudeCodeAdapter(AgentAdapter):
             [_CLI_BINARY, "change", "resume", change_id],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         return result.stdout or ""

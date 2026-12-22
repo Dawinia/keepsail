@@ -905,7 +905,7 @@ keepsail observe stop [OPTIONS]
 
 ## keepsail on-merge
 
-Emit a ``merged`` event (transitions the change to ARCHIVED).
+Record that a Change was merged and archive it.
 
 ```
 keepsail on-merge [OPTIONS]
@@ -913,8 +913,8 @@ keepsail on-merge [OPTIONS]
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `--commit` | text | *required* | Merge commit SHA (opaque; CI passes ${{ github.sha }}). |
-| `--change` | text | — | Slug override (CI passes ${{ github.head_ref }} = branch = slug). |
+| `--commit` | text | *required* | Merge commit SHA, as shown by `keepsail status` (recorded as given). |
+| `--change` | text | — | The Change that was merged (default: the branch named in the merge commit subject). |
 
 **Exit codes:**
 
@@ -1095,7 +1095,7 @@ keepsail pr resolve-slug [OPTIONS] PR_NUMBER
 
 ## keepsail pr validate
 
-Validate a PR's metadata block + the change's lifecycle (read-only verdict).
+Validate a PR's metadata block and its Change (read-only verdict).
 
 ```
 keepsail pr validate [OPTIONS] PR_NUMBER
@@ -1104,12 +1104,14 @@ keepsail pr validate [OPTIONS] PR_NUMBER
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `PR_NUMBER` | integer | *required* |  |
+| `--base` | text | — | Base commit SHA of the PR (used when the Change has no local log). |
+| `--head` | text | — | Head commit SHA of the PR (used when the Change has no local log). |
 
 **Exit codes:**
 
 - `0` valid
 - `1` generic error
-- `2` invalid metadata or lifecycle violation
+- `2` invalid metadata, lifecycle violation, or (without a local log) no delivery record
 - `3` no `.harness/`
 - `4` `gh` CLI failure
 

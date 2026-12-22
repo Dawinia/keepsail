@@ -22,12 +22,14 @@ lock, and the lock order is Change-before-state, never nested.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Event
+from keepsail.core.merged_change import MergeFinding, find_merge
 from keepsail.core.paths import file_at
 from keepsail.core.state import ChangeState
 from keepsail.store import _index, _layout, _writer, governing
@@ -71,6 +73,7 @@ __all__ = [
     "load_change_index",
     "load_index",
     "load_summaries",
+    "merged_changes",
     "open_legacy_changes",
     "read",
     "read_all",
@@ -104,6 +107,22 @@ def governing_change(root: Path) -> ChangeState | None:
     which Change it is about: like any first use, it decides the one-time switch."""
     ensure_switched(root)
     return governing.governing_change(root)
+
+
+def merged_changes(root: Path, *, besides: str | None = None) -> list[MergeFinding]:
+    """The unfinished Changes here that are already merged, leaving out BESIDES, which the
+    caller shows itself. While `KEEPSAIL_CHANGE_ID` names an unfinished Change, only that
+    one is looked at. Writes nothing and never raises: it only adds a hint to other output."""
+    named = os.environ.get("KEEPSAIL_CHANGE_ID")
+    if besides is not None and named == besides:
+        return []
+    try:
+        states = governing.unfinished_changes(root)
+    except (NotEstablished, OSError):
+        return []
+    states = [state for state in states if state.change_id == named] or states
+    found = [find_merge(root, state) for state in states if state.change_id != besides]
+    return [finding for finding in found if finding is not None and finding.commit]
 
 
 def has_log(root: Path, change_id: str) -> bool:

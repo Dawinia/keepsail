@@ -30,21 +30,10 @@ slug-format gate (``core/slug.py::validate_slug``) is applied only on the
 ``--pr`` path (attacker-influenceable input); positional / active-change
 slugs skip A6.
 
-Trust model for positional slug: in local use, the positional ``<slug>``
-argument comes from the operator (trusted). In CI, the bundled
-``keepsail.yml`` workflow's ``verification`` job passes
-``${{ github.head_ref }}`` as the positional slug. ``head_ref`` is
-PR-author-controlled (kebab branch name = slug per VISION convention), but
-A6 is NOT applied on the positional path — git ref-name rules permit
-characters like ``/`` that A6 forbids (so a ``feature/foo`` head_ref reaches
-``verify`` unvalidated by A6); the workflow's defense-in-depth is the
-``pr-decorate`` job, which applies A6 inside ``pr emit-opened --change`` and
-fails first (exit 1) on non-kebab refs — ``verify`` is therefore never
-reached with a non-conforming slug under normal CI flow. Summary:
-positional / active-change inherit upstream validation (CLI args, ``change
-start``, git ref-name rules); only ``--pr <num>`` (which parses an
-attacker-controlled PR body) invokes A6 inside
-``resolve_slug_from_pr_body_strict``.
+Trust model for the slug: the positional ``<slug>`` argument comes from the operator
+(trusted), and the active-change slug was validated by ``change start``; neither
+applies A6. Only ``--pr <num>``, which parses an attacker-controlled PR body,
+invokes A6 inside ``resolve_slug_from_pr_body_strict``.
 
 Exit codes (cli-command-surface §2.2):
 - 0 — implementation_complete emitted.

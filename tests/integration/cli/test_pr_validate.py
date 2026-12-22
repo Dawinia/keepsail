@@ -36,10 +36,12 @@ Coverage map:
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from unittest import mock
 
-from click.testing import CliRunner
+import pytest
+from click.testing import CliRunner, Result
 
 from keepsail.cli import main
 from keepsail.core.events import Actor, Event
@@ -248,6 +250,43 @@ def test_pr_validate_complete_block_not_ready_exits_2(tmp_path: Path) -> None:
     assert "not READY_TO_MERGE" in r.stderr
     # The lifecycle sequence itself is clean, so only the merge-ready blocker fires.
     assert "lifecycle sequence invalid" not in r.stderr
+
+
+def test_pr_validate_without_a_local_log_needs_a_delivery_record(tmp_path: Path) -> None:
+    """In a fresh checkout the committed delivery record stands in for the Change's log."""
+    _init(tmp_path)
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                       cwd=tmp_path, check=True, capture_output=True)
+
+    def validate() -> Result:
+        with mock.patch(VIEW_PR, return_value={"body": _complete_metadata_body()}):
+            return CliRunner().invoke(
+                main, ["--workspace", str(tmp_path), "--json", "pr", "validate", "7"])
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "no record")
+    missing = validate()
+    assert missing.exit_code == 2
+    assert "no delivery record" in json.loads(missing.stdout)["data"]["blockers"][0]
+    record = tmp_path / f".harness/attestations/v4/{CHANGE_ID}.jsonl"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("{}\n", encoding="utf-8")
+    git("add", "-f", record.relative_to(tmp_path).as_posix())
+    git("commit", "-qm", "record")
+    found = validate()
+    assert found.exit_code == 0, found.output
+    assert json.loads(found.stdout)["data"]["blockers"] == []
+
+
+@pytest.mark.parametrize("args", [["--base", "a" * 40], ["--base", "main", "--head", "HEAD"]])
+def test_pr_validate_needs_both_full_commits(tmp_path: Path, args: list[str]) -> None:
+    _init(tmp_path)
+    with mock.patch(VIEW_PR) as view:
+        r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "pr", "validate", "7", *args])
+    assert r.exit_code == 2
+    view.assert_not_called()
 
 
 def test_pr_validate_lifecycle_violation_exits_2(tmp_path: Path) -> None:

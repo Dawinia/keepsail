@@ -1,0 +1,377 @@
+"""A Change merged on the host is reported, with a command that archives it as printed.
+
+Real Git repositories and the installed console scripts. The Change's branch
+(``candidate``) never has the Change's name.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from keepsail.core import merged_change
+from keepsail.store.context import bind_startup
+from tests.integration.lifecycle.policy_repo import OWNER_PROCESS, PolicyRepo, git, v2_policy
+
+SLUG = "delivery"
+EXE = ".exe" if os.name == "nt" else ""
+BIN = Path(sys.executable).parent
+POLICY = v2_policy(plan=OWNER_PROCESS)
+
+
+def _build(area: Path) -> tuple[PolicyRepo]:
+    repo = PolicyRepo(area, POLICY)
+    repo.approve(SLUG, OWNER_PROCESS, POLICY)
+    _complete(repo, "delivery\n")
+    return (repo,)
+
+
+def _complete(repo: PolicyRepo, content: str) -> None:
+    (repo.root / "product.txt").write_text(content, encoding="utf-8")
+    repo.commit("implement the change")
+    repo.record(SLUG, ["product.txt"])
+    repo.ok("done", SLUG)
+    repo.attest(SLUG)
+
+
+@pytest.fixture(autouse=True)
+def _no_named_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KEEPSAIL_CHANGE_ID", raising=False)
+    monkeypatch.setenv("KEEPSAIL_ACTOR", "the-person")
+
+
+@pytest.fixture
+def delivered(tmp_path: Path) -> PolicyRepo:
+    """READY_TO_MERGE with a committed delivery record; nothing pushed yet."""
+    (repo,) = PolicyRepo.prepared(tmp_path / "dev", "merged-change", _build)
+    return repo
+
+
+def _merge_on_host(repo: PolicyRepo, how: str = "merge", *, branch: str = "main") -> str:
+    """Push, merge the way a host does, and return the merging commit. Nothing is fetched."""
+    area = repo.root.parent
+    origin, host = area / "origin.git", area / "host"
+    subprocess.check_call(["git", "init", "-q", "--bare", "-b", branch, str(origin)])
+    git(repo.root, "remote", "add", "origin", str(origin))
+    git(repo.root, "push", "-q", "origin", f"main:{branch}", "candidate")
+    subprocess.check_call(["git", "clone", "-q", str(origin), str(host)])
+    git(host, "config", "user.email", "host@example.invalid")
+    git(host, "config", "user.name", "host")
+    if how == "merge":
+        git(host, "merge", "-q", "--no-ff", "-m", "Land it", "origin/candidate")
+    else:
+        git(host, "merge", "-q", "--squash", "origin/candidate")
+        git(host, "commit", "-qm", "Land it (#1)")
+    git(host, "push", "-q", "origin", branch)
+    return git(host, "rev-parse", "HEAD")
+
+
+def _later_commit(repo: PolicyRepo) -> None:
+    host = repo.root.parent / "host"
+    (host / "later.txt").write_text("later\n", encoding="utf-8")
+    git(host, "add", "later.txt")
+    git(host, "commit", "-qm", "later work")
+    git(host, "push", "-q", "origin", "HEAD")
+
+
+def _run(cwd: Path, exe: str, *args: str, stdin: Any = None,
+         **env: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([str(BIN / (exe + EXE)), *args], cwd=cwd,
+                          input=None if stdin is None else json.dumps(stdin),
+                          capture_output=True, text=True, encoding="utf-8",
+                          env={**os.environ, **env})
+
+
+def _hook_payload(repo: PolicyRepo, **more: Any) -> dict[str, Any]:
+    return {"hook_event_name": "PreToolUse", "cwd": str(repo.root), "tool_name": "Write",
+            "tool_input": {"file_path": str(repo.root / "product.txt")}, **more}
+
+
+def _context(output: str) -> dict[str, Any]:
+    return json.loads(json.loads(output)["hookSpecificOutput"]["additionalContext"])
+
+
+def _surfaces(repo: PolicyRepo) -> dict[str, str]:
+    """What a person or an agent reads at each place; JSON answers are flattened to text."""
+    root = repo.root
+    cli = str(BIN / ("keepsail" + EXE))
+    shown: dict[str, str] = {}
+    for name, args in {"status": ["status"], "status slug": ["status", SLUG],
+                       "status all": ["status", "--all"], "resume": ["change", "resume"],
+                       "resume slug": ["change", "resume", SLUG]}.items():
+        result = _run(root, "keepsail", *args)
+        assert result.returncode == 0, (name, result.stderr)
+        shown[name] = result.stdout
+    for name, args in {"json status": ["status"], "json status all": ["status", "--all"],
+                       "json status slug": ["status", SLUG]}.items():
+        entry = json.loads(_run(root, "keepsail", "--json", *args).stdout)["data"]["changes"][0]
+        shown[name + " merged"] = _flat(entry["merged"])
+        shown[name + " next"] = str(entry["next"])
+    resumed = json.loads(_run(root, "keepsail", "--json", "change", "resume").stdout)["data"]
+    shown["json resume"] = _flat(resumed["merged"])
+
+    payload = _hook_payload(repo)
+    blocked = _run(root, "keepsail-hook", "--agent", "claude-code", stdin=payload)
+    assert blocked.returncode == 2
+    shown["gate claude"] = blocked.stderr
+    codex = _run(root, "keepsail-hook", "--agent", "codex",
+                 stdin={"tool_name": "apply_patch", "tool_input": {"command": "x"}})
+    denied = json.loads(codex.stdout)["hookSpecificOutput"]
+    assert denied["permissionDecision"] == "deny"
+    shown["gate codex"] = denied["permissionDecisionReason"]
+    positional = _run(root, "keepsail-hook", "Write", "product.txt")
+    assert positional.returncode == 1
+    shown["gate positional"] = positional.stderr
+    check = ["gate", "check", "pre-tool-use", "--tool", "Write", "--file", "product.txt"]
+    checked = _run(root, "keepsail", *check)
+    assert checked.returncode != 0
+    shown["gate check"] = checked.stdout + checked.stderr
+    data = json.loads(_run(root, "keepsail", "--json", *check).stdout)["data"]
+    shown["gate check json"] = _strings(data)
+
+    start = {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(root)}
+    context = ["--context", "--cli", cli]
+    started = _run(root, "keepsail-hook", "--agent", "claude-code", *context,
+                   "--event", "session-start", stdin={**start, "session_id": "claude-session"},
+                   KEEPSAIL_CHANGE_ID=SLUG)
+    shown["claude context start"] = _strings(_context(started.stdout))
+    gated = _run(root, "keepsail-hook", "--agent", "claude-code", *context,
+                 stdin={**payload, "session_id": "claude-session"}, KEEPSAIL_CHANGE_ID=SLUG)
+    assert gated.returncode == 2
+    shown["gate claude context"] = gated.stderr
+    unbound = _run(root, "keepsail-hook", "--agent", "claude-code", *context,
+                   "--event", "session-start", stdin={**start, "session_id": "unbound"})
+    text = json.loads(unbound.stdout)["hookSpecificOutput"]["additionalContext"]
+    shown["claude context start, no change named"] = _strings(json.loads(text.splitlines()[-1])) \
+        if "on-merge" in text else text
+
+    identity = {"cwd": str(root), "session_id": "codex-session"}
+    hook = ["--agent", "codex", *context, "--event"]
+    started = _run(root, "keepsail-hook", *hook, "session-start", stdin={**start, **identity})
+    hint = _context(started.stdout)
+    shown["codex context start"] = _strings(hint)
+    _run(root, "keepsail-hook", *hook, "user-prompt-submit",
+         stdin={**identity, "hook_event_name": "UserPromptSubmit", "turn_id": "t"})
+    bind_startup(root, SLUG, hint["startup_id"])
+    gated = _run(root, "keepsail-hook", *hook, "pre-tool-use",
+                 stdin={**payload, **identity, "turn_id": "t"})
+    shown["gate codex context"] = json.loads(gated.stdout)["hookSpecificOutput"][
+        "permissionDecisionReason"]
+    return shown
+
+
+def _flat(details: dict[str, Any] | None) -> str:
+    return "" if details is None else _strings(details)
+
+
+def _strings(value: Any) -> str:
+    """Every string in VALUE, one per line."""
+    if isinstance(value, dict):
+        return "\n".join(_strings(item) for item in value.values())
+    if isinstance(value, list):
+        return "\n".join(_strings(item) for item in value)
+    return value if isinstance(value, str) else ""
+
+
+def _commands(text: str) -> list[str]:
+    """The archive commands in TEXT, exactly as printed."""
+    return [line for line in text.splitlines() if " on-merge " in line]
+
+
+def _log(repo: PolicyRepo, change: str = SLUG) -> bytes:
+    return (repo.harness / "changes" / change / "events.jsonl").read_bytes()
+
+
+def _path_without_keepsail() -> str:
+    """Git and the system's own tools; the command must not need more."""
+    git_program = shutil.which("git")
+    assert git_program
+    directories = [str(Path(git_program).parent)]
+    directories += ([str(Path(os.environ["SystemRoot"]) / "System32")] if os.name == "nt"
+                    else ["/usr/bin", "/bin"])
+    path = os.pathsep.join(directories)
+    assert shutil.which("keepsail", path=path) is None
+    return path
+
+
+def _bash() -> str:
+    if os.name != "nt":
+        return "/bin/sh"
+    git_program = shutil.which("git")
+    for directory in Path(git_program).resolve().parents if git_program else ():
+        if (directory / "bin/bash.exe").is_file():
+            return str(directory / "bin/bash.exe")
+    pytest.skip("needs Git Bash")
+
+
+def _run_as_printed(command: str, cwd: Path, shell: list[str]) -> None:
+    result = subprocess.run([*shell, command], cwd=cwd, capture_output=True, text=True,
+                            env={**os.environ, "PATH": _path_without_keepsail()})
+    assert result.returncode == 0, (command, result.stdout, result.stderr)
+
+
+def _assert_archived(repo: PolicyRepo, merged: str) -> None:
+    last = json.loads(_log(repo).splitlines()[-1])
+    assert last["type"] == "merged"
+    assert last["payload"]["merge_commit_sha"] == merged
+    assert last["actor"] == {"type": "human", "identifier": "the-person"}
+    assert repo.state(SLUG).current_state == "ARCHIVED"
+
+
+@pytest.mark.parametrize("how", ["merge", "squash"])
+def test_every_place_names_the_commit_and_a_command_that_archives(
+    delivered: PolicyRepo, tmp_path: Path, how: str,
+) -> None:
+    merged = _merge_on_host(delivered, how)
+    before = _log(delivered)
+    for name, text in _surfaces(delivered).items():  # merged, but not fetched yet
+        assert "on-merge" not in text and merged not in text, (name, text)
+
+    git(delivered.root, "fetch", "-q", "origin")
+    shown = _surfaces(delivered)
+    commands = {name: _commands(text) for name, text in shown.items()}
+    assert {name for name, found in commands.items() if len(found) != 1} == set(), shown
+    assert len({found[0] for found in commands.values()}) == 1, commands
+    for name, text in shown.items():
+        assert merged in text, name
+        assert "Open/merge the PR" not in text, name
+
+    # Later work on the target branch does not move the answer, nor does losing the remote.
+    _later_commit(delivered)
+    git(delivered.root, "fetch", "-q", "origin")
+    (tmp_path / "origin.git").rename(tmp_path / "gone.git")
+    [command] = _commands(_run(delivered.root, "keepsail", "status").stdout)
+    assert command == commands["status"][0]
+    assert _log(delivered) == before, "a read command wrote an event"
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _run_as_printed(command, elsewhere, [_bash(), "-c"])
+    _assert_archived(delivered, merged)
+    assert "on-merge" not in _run(delivered.root, "keepsail", "status", "--all").stdout
+
+
+def test_the_command_survives_a_path_with_spaces(tmp_path: Path) -> None:
+    (repo,) = PolicyRepo.prepared(tmp_path / "my project's copy", "merged-change", _build)
+    merged = _merge_on_host(repo)
+    git(repo.root, "fetch", "-q", "origin")
+    [command] = _commands(_run(repo.root, "keepsail", "status").stdout)
+    _run_as_printed(command, tmp_path, [_bash(), "-c"])
+    _assert_archived(repo, merged)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PowerShell on Windows")
+def test_the_command_runs_in_powershell(delivered: PolicyRepo, tmp_path: Path) -> None:
+    if " " in str(tmp_path) or " " in str(BIN):
+        pytest.skip("only promised without spaces")
+    powershell = shutil.which("powershell")
+    assert powershell
+    merged = _merge_on_host(delivered)
+    git(delivered.root, "fetch", "-q", "origin")
+    [command] = _commands(_run(delivered.root, "keepsail", "status").stdout)
+    _run_as_printed(command, tmp_path, [powershell, "-NoProfile", "-Command"])
+    _assert_archived(delivered, merged)
+
+
+def test_a_default_branch_with_another_name(delivered: PolicyRepo) -> None:
+    merged = _merge_on_host(delivered, "squash", branch="trunk")
+    _later_commit(delivered)
+    git(delivered.root, "fetch", "-q", "origin")
+    git(delivered.root, "remote", "set-head", "origin", "trunk")
+    finding = merged_change.find_merge(delivered.root, delivered.state(SLUG))
+    assert finding is not None and finding.commit == merged
+
+
+def test_a_record_only_on_the_changes_own_branch_is_not_a_merge(delivered: PolicyRepo) -> None:
+    git(delivered.root, "update-ref", "refs/remotes/origin/candidate", "HEAD")
+    git(delivered.root, "update-ref", "refs/remotes/origin/main", delivered.base)
+    assert merged_change.find_merge(delivered.root, delivered.state(SLUG)) is None
+
+
+def test_a_later_completion_is_not_taken_for_the_merged_one(delivered: PolicyRepo) -> None:
+    _merge_on_host(delivered)
+    git(delivered.root, "fetch", "-q", "origin")
+    assert "on-merge" in _run(delivered.root, "keepsail", "status").stdout
+    delivered.ok("implementation", "reopen", SLUG, "--reason", "one more fix")
+    (delivered.root / "product.txt").write_text("fixed\n", encoding="utf-8")
+    delivered.commit("one more fix")
+    delivered.record(SLUG, ["product.txt"])
+    delivered.ok("done", SLUG)
+    assert delivered.state(SLUG).current_state == "READY_TO_MERGE"
+    assert merged_change.find_merge(delivered.root, delivered.state(SLUG)) is None
+
+
+def test_a_shallow_history_gives_the_reason_instead_of_a_guess(delivered: PolicyRepo) -> None:
+    _merge_on_host(delivered)
+    _later_commit(delivered)
+    origin = (delivered.root.parent / "origin.git").as_uri()
+    git(delivered.root, "remote", "set-url", "origin", origin)
+    git(delivered.root, "fetch", "-q", "--depth", "1", "origin")
+    status = _run(delivered.root, "keepsail", "status")
+    assert status.returncode == 0, status.stderr
+    assert "on-merge" not in status.stdout
+    assert "whether it was merged cannot be told" in status.stdout
+    assert "git fetch --unshallow" in status.stdout
+    [entry] = json.loads(_run(delivered.root, "keepsail", "--json", "status").stdout)[
+        "data"]["changes"]
+    assert entry["merged"]["commit"] is None and entry["merged"]["reason"]
+
+
+def test_git_trouble_changes_neither_the_gate_nor_the_reads(delivered: PolicyRepo) -> None:
+    _merge_on_host(delivered)
+    git(delivered.root, "fetch", "-q", "origin")
+    record = git(delivered.root, "rev-parse",
+                 f"origin/main:.harness/attestations/v4/{SLUG}.jsonl")
+    before = _log(delivered)
+    lost = delivered.root / ".git/objects" / record[:2] / record[2:]
+    lost.chmod(0o600)
+    lost.unlink()
+    for args in (["status"], ["status", "--all"], ["change", "resume"]):
+        result = _run(delivered.root, "keepsail", *args)
+        assert result.returncode == 0, (args, result.stderr)
+        assert SLUG in result.stdout and "on-merge" not in result.stdout
+    hook = _run(delivered.root, "keepsail-hook", "--agent", "claude-code",
+                stdin=_hook_payload(delivered))
+    assert hook.returncode == 2 and "READY_TO_MERGE" in hook.stderr
+    assert _log(delivered) == before
+
+
+def test_the_next_change_does_not_hide_the_merged_one(delivered: PolicyRepo) -> None:
+    merged = _merge_on_host(delivered)
+    git(delivered.root, "fetch", "-q", "origin")
+    delivered.ok("change", "start", "next-work", "--framework", "plain")
+    root = delivered.root
+    for args in (["status"], ["change", "resume"]):
+        text = _run(root, "keepsail", *args).stdout
+        assert "next-work" in text and merged in text and len(_commands(text)) == 1, text
+        data = json.loads(_run(root, "keepsail", "--json", *args).stdout)["data"]
+        assert [other["commit"] for other in data["other_merged"]] == [merged]
+        named = _run(root, "keepsail", *args, KEEPSAIL_CHANGE_ID="next-work").stdout
+        assert "next-work" in named and "on-merge" not in named, named
+
+
+def test_only_local_git_reads_are_used(
+    delivered: PolicyRepo, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    merged = _merge_on_host(delivered)
+    git(delivered.root, "fetch", "-q", "origin")
+    state = delivered.state(SLUG)
+    used: set[str] = set()
+    original = subprocess.Popen.__init__
+
+    def spy(self: Any, args: Any, *rest: Any, **options: Any) -> None:
+        assert args[0] == "git", args
+        used.add(args[1])
+        original(self, args, *rest, **options)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", spy)
+    finding = merged_change.find_merge(delivered.root, state)
+    assert finding is not None and finding.commit == merged
+    assert used <= {"cat-file", "for-each-ref", "ls-tree", "rev-list", "rev-parse",
+                    "symbolic-ref"}, used

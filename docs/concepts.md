@@ -13,7 +13,7 @@ INTENT_DECLARED
   → IMPLEMENTATION_IN_PROGRESS (implementation_started)
   → AWAITING_CODE_REVIEW      (implementation_complete, emitted by `done`)
   → READY_TO_MERGE            (code_review_passed, when review is required)
-  → ARCHIVED                  (merged, after the PR lands on main)
+  → ARCHIVED                  (merged, recorded by a person with `on-merge`)
 ```
 
 When the active policy determines code review is not required, `done` records

@@ -127,6 +127,7 @@ def _hint(root: Path, session: str) -> dict[str, Any] | None:
 
 def run_context_hook(event: str, cli: str | None) -> None:
     from keepsail.core.paths import HarnessNotInitialized, find_harness_root
+    from keepsail.daemon.context_hook import merge_hint
     from keepsail.daemon.hook_entry import decide_codex_edit, read_call, tell_codex
     from keepsail.gates import GateDecision
 
@@ -152,7 +153,11 @@ def run_context_hook(event: str, cli: str | None) -> None:
             if not cli:
                 raise KnowledgeError("installed startup hook must pin --cli")
             start_session(root, payload, cli_executable=cli)
+            # No Change is bound yet, so every one that was merged is named.
+            merges = merge_hint(root)
             result = _hint(root, payload["session_id"])
+            if merges:
+                result = {**(result or {}), **merges}
         elif event == "user-prompt-submit":
             record_prompt(root, payload)
             result = _hint(root, payload["session_id"])

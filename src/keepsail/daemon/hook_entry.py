@@ -109,7 +109,23 @@ def _format_block(reason: str, suggested: str | None) -> str:
     (suggested_action, F8 — previously dropped by the daemon dispatch) + the halt
     hint. `suggested` is None for allowing states / no-active-change."""
     next_step = f" {suggested}" if suggested else ""
-    return f"keepsail: BLOCK ({reason}).{next_step} {_HALT_HINT}"
+    # A suggestion that ends in a command line keeps that line to itself.
+    separator = "\n" if suggested and "\n" in suggested else " "
+    return f"keepsail: BLOCK ({reason}).{next_step}{separator}{_HALT_HINT}"
+
+
+def _tell_merge(root: Path, result: GateResult, state: ChangeState | None) -> GateResult:
+    """The same block; when the Change was already merged, its next step is to archive it."""
+    from keepsail.gates.decisions import SUGGESTIONS
+
+    if (state is None or state.current_state != "READY_TO_MERGE"
+            or result.suggested_action != SUGGESTIONS["READY_TO_MERGE"]):
+        return result
+    from keepsail.core.merged_change import find_merge, merge_notice
+
+    finding = find_merge(root, state)
+    notice = merge_notice(root, finding) if finding is not None else None
+    return replace(result, suggested_action=notice) if notice else result
 
 
 def main() -> None:  # console_script entry
@@ -132,6 +148,10 @@ def _main() -> None:
         argv = argv[:i] + argv[i + 2 :]
     if argv[:1] == ["--agent"]:
         agent = argv[1] if len(argv) > 1 else ""
+        # Agents read UTF-8 whatever the system code page is; a message may name a path.
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
         if agent == "claude-code":
             if event == "stop":
                 from keepsail.adapters.agent.claude_code import ClaudeCodeAdapter
@@ -328,7 +348,7 @@ def decide_codex_edit(root: Path, session: str, turn: str, tool: str,
             result = gate.decide(ProposedAction(kind="edit", file=path, resolved_path=path),
                                  state, [])
             if result.decision is GateDecision.BLOCK:
-                return result, state
+                return _tell_merge(root, result, state), state
         return (replace(result, notice=outside.notice) if outside else result), state
     except Exception as exc:  # no failure on the way to a decision may allow the edit
         return GateResult(
@@ -437,7 +457,7 @@ def decide_edit(
         patterns = patterns_for_state(root, state, PLAN_PATH_ALLOW_STATES)
         result = PreToolUseGate(plan_path_patterns=patterns, entry_context=entry_context,
                                 bound_change=change_id).decide(action, state, [])
-        return result, change_id, state
+        return _tell_merge(root, result, state), change_id, state
     except Exception as exc:
         # The state is not known then; where the file is may be.
         return located or GateResult(

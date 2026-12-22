@@ -28,6 +28,7 @@ import click
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.core.events import EventSchemaError
+from keepsail.core.merged_change import MergeFinding, find_merge, merge_details, merge_notice
 from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
@@ -228,6 +229,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
     # Listing shapes (no Change, --all) read each Change's derived summary only
     # (plan C1.2); `status <change>` reads that Change's own log.
     listed: dict[str, dict[str, Any]] | None = None
+    others: list[MergeFinding] = []  # merged but not archived, besides the one shown
     one_log: ChangeLog | None = None
     if all_changes:
         listed = load_summaries(root)
@@ -268,6 +270,8 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
             _echo_not_established(ctx, exc)
             sys.exit(EXIT_VALIDATION)
         target = [] if governing is None else [governing]
+        if governing is not None:
+            others = changes.merged_changes(root, besides=governing.change_id)
         # Named: only that Change's files are looked at. Not named, the question was
         # about the whole workspace, so its caches are completed like by any listing.
         # What fails there does not matter to the answer: the Change's own log still tells.
@@ -471,7 +475,10 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 if slug:
                     entry["approval_recognition"] = approval_recognition(root, cs)
                 reviewer, governance = _reviewer_info(cs)
-                entry["next"] = _next_step(cs, reviewer)
+                merged = find_merge(root, cs)
+                entry["merged"] = merge_details(root, merged)
+                entry["next"] = ((merge_notice(root, merged) if merged else None)
+                                 or _next_step(cs, reviewer))
                 if reviewer is not None:
                     assert governance is not None
                     entry["reviewer"] = reviewer
@@ -488,6 +495,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                     status="pass",
                     exit_code=EXIT_OK,
                     data={"changes": changes_data,
+                          "other_merged": [merge_details(root, other) for other in others],
                           "trusted_policy_error": _trusted_policy_error(root),
                           "legacy_trust_files": legacy_trust_files(root)},
                 )
@@ -610,9 +618,15 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                         if isinstance(options, dict) and options:
                             click.echo(f"      agent_options: {_format_agent_options(options)}")
                     click.echo(f"  review next: {progress['next_command']}")
-                nxt = _next_step(cs, reviewer)
+                merged = find_merge(root, cs)
+                if merged is not None and merged.commit is None:
+                    click.echo(f"  whether it was merged cannot be told: {merged.reason}")
+                nxt = ((merge_notice(root, merged) if merged else None)
+                       or _next_step(cs, reviewer))
                 if nxt:
                     click.echo(f"  next: {nxt}")
+            for other in others:
+                click.echo(merge_notice(root, other))
     except (ValueError, GitScopeError) as e:
         click.echo(format_error(subcommand="status", message=str(e)), err=True)
         sys.exit(EXIT_VALIDATION)

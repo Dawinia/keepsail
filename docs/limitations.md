@@ -104,7 +104,7 @@ deleted or stale derived summary is rebuilt from its log once.
   is organized. It does not prove substantive review quality or cryptographic
   identity in the owner-controlled local trust environment.
 - Daemon-autonomous event-driven dispatch — v0.1 uses CLI one-shot dispatchers
-  (e.g., `keepsail on-merge` dispatches the merged-event sensors).
+  (e.g., `keepsail pr emit-opened` runs the PR decorator).
 
 **Plan-authoring gate carve-out (reject-loop revision):**
 - Recording a change's plan artifacts (so PLAN_REJECTED allows editing them) happens

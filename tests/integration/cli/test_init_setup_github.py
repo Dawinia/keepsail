@@ -587,6 +587,7 @@ def test_setup_github_advisories_appear_on_fresh_success(tmp_path: Path):
     assert "gh CLI: ok" in out, out
     assert "wrote .github/pull_request_template.md" in out, out
     assert "wrote .github/workflows/keepsail.yml" in out, out
+    assert "KEEPSAIL_PACKAGE" in out and "PyPI" in out, out
     assert "repo merge settings: enabled" in out, out
     # Final line still present.
     assert "keepsail initialized at" in out

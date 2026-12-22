@@ -38,7 +38,7 @@ from keepsail.core.paths import file_at, path_mode
 from keepsail.core.state import TERMINAL_STATES, ChangeState
 from keepsail.store import _layout, _summary
 
-__all__ = ["NotEstablished", "governing_change"]
+__all__ = ["NotEstablished", "governing_change", "unfinished_changes"]
 
 _ROUNDS = 8
 
@@ -102,6 +102,14 @@ def governing_change(root: Path, *, designated: str | None = None) -> ChangeStat
         for name in moved:
             readings.pop(name, None)
     raise NotEstablished("the Changes kept changing while they were read", "Try again.")
+
+
+def unfinished_changes(root: Path) -> list[ChangeState]:
+    """Every unfinished Change whose records can be read, sorted by id. For telling
+    something about them, never for deciding: one that cannot be read is left out."""
+    finished = _summary.read_finished(root) or frozenset()
+    readings = [_read(root, name) for name in _change_names(root) if name not in finished]
+    return [r.state for r in readings if r.state is not None and not r.finished]
 
 
 def _pick(readings: list[_Reading]) -> ChangeState | None:

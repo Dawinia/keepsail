@@ -29,8 +29,7 @@ def projection_program(workflow_path: str) -> str:
     return step["run"].split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
 
 
-@pytest.mark.parametrize("workflow_path", [".github/workflows/merge-gate.yml",
-                                           "src/keepsail/templates/keepsail_workflow.yml"])
+@pytest.mark.parametrize("workflow_path", [".github/workflows/merge-gate.yml"])
 def test_projection_interpreter_ignores_candidate_and_pythonpath(tmp_path, workflow_path):
     workflow = yaml.safe_load((Path(__file__).resolve().parents[3] / workflow_path).read_text(
         encoding="utf-8"))
@@ -83,8 +82,7 @@ def test_required_verifier_rejects_unsuccessful_candidate_acceptance(outcome):
     assert (result.returncode == 0) == (outcome == "success")
 
 
-@pytest.mark.parametrize("workflow_path", [".github/workflows/merge-gate.yml",
-                                           "src/keepsail/templates/keepsail_workflow.yml"])
+@pytest.mark.parametrize("workflow_path", [".github/workflows/merge-gate.yml"])
 @pytest.mark.parametrize("case", ["valid", "v2", "v3", "v4", "unknown-directory",
                                   "deep-directory", "missing-object", "symlink", "wrong-base"])
 def test_workflow_projects_only_regular_target_evidence(tmp_path, case, workflow_path):

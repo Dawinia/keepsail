@@ -24,6 +24,7 @@ from keepsail.core.knowledge import (
     load_policy,
     read_inputs,
 )
+from keepsail.core.state import ChangeState
 from keepsail.store import changes
 from keepsail.store.context import (
     acquired_versions,
@@ -59,11 +60,34 @@ def _supplied(knowledge: dict[str, Any]) -> list[dict[str, Any]]:
     return list(knowledge.get("constraints") or []) + list(knowledge.get("guidance") or [])
 
 
-def _summary(root: Path, entry: dict[str, Any], projection: dict[str, Any]) -> str:
+def merge_hint(root: Path, state: ChangeState | None = None) -> dict[str, Any]:
+    """What a session start must say about Changes merged but not archived here: the
+    session's own Change STATE, and without one every such Change."""
+    from keepsail.core.merged_change import find_merge, merge_details
+
+    if state is not None:
+        found = find_merge(root, state)
+        findings = [] if found is None else [found]
+    else:
+        findings = changes.merged_changes(root)
+    if not findings:
+        return {}
+    hint: dict[str, Any] = {
+        "merged_not_archived": [merge_details(root, finding) for finding in findings[:5]],
+        "merged_instructions": "Tell the human; the human runs archive_command.",
+    }
+    if len(findings) > 5:
+        hint["merged_not_shown"] = f"{len(findings) - 5} more; run `keepsail status --all`"
+    return hint
+
+
+def _summary(root: Path, entry: dict[str, Any], projection: dict[str, Any],
+             merges: dict[str, Any]) -> str:
     approval = projection["authorization"] or {}
     knowledge = projection["knowledge"]
     summary = {
         "change": entry["change_id"], "state": projection["identity"]["current_state"],
+        **merges,
         "session": entry["session_id"], "entry": entry["entry_id"],
         "approval": approval.get("approval_id"), "complete_context_required": True,
         "constraints": [{"id": v["knowledge_id"], "version": v["version_digest"]}
@@ -201,7 +225,9 @@ def run_context_hook(event: str, cli: str | None) -> None:
                             return
                     except (ValueError, KeyError, TypeError, OSError):
                         pass  # A prepared hint is not proof that the session received it.
-            text = _summary(root, entry, projection)
+            merges = (merge_hint(root, inputs.states.get(change))
+                      if event == "session-start" else {})
+            text = _summary(root, entry, projection, merges)
             save_announced(root, entry["entry_id"], announced)
         sys.stdout.write(json.dumps({"hookSpecificOutput": {
             "hookEventName": names[event], "additionalContext": text,
@@ -223,6 +249,12 @@ def run_context_hook(event: str, cli: str | None) -> None:
                 line = None
             if line:
                 message += "\n" + line
+            try:
+                merges = merge_hint(_root(Path.cwd()))
+            except Exception:  # so is this
+                merges = {}
+            if merges:
+                message += "\n" + json.dumps(merges, ensure_ascii=False)
         sys.stdout.write(json.dumps({"hookSpecificOutput": {
             "hookEventName": names[event], "additionalContext": message,
         }}, ensure_ascii=False) + "\n")

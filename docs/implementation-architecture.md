@@ -78,7 +78,9 @@ state × event transition table is generated into
 
 The lifecycle is **plain-mode complete via the CLI** (`change start`, `plan ready`,
 `review import`, `implementation start|record`, `done`, `attest write`, and
-`on-merge`). Review execution is outside the core: an owner-recognized external
+`on-merge`). `on-merge` is run by a person in the checkout that holds the Change's
+log. `core.merged_change` only detects the merge, from fetched Git objects, and
+`status`, `change resume`, session starts and the edit gate show the command. Review execution is outside the core: an owner-recognized external
 process produces a structured conclusion, and keepsail imports the exact
 subject, conclusion, and provenance; no retained original is required. There is no active
 producer, model profile, round, retry, or TTY reviewer executor. A skipped
@@ -103,11 +105,12 @@ Two enforcement paths, sorted by how hard they are:
   `Bash` is never gated, so the switch is always reachable. A bypass is recorded in the
   Change that governs; when it cannot be recorded, the hook says so to its caller.
 - **Cold-path (CI, un-bypassable):** the bundled `keepsail.yml` workflow runs
-  eight jobs — `pr-decorate`, `pr-validate`, `verification`, `attest-verify`,
-  `candidate-acceptance`, `on-merge`, `decision-check` and `doc-check`. The gates
-  that actually guard `main` are `pr-validate`, `verification`, `attest-verify`,
-  `candidate-acceptance`, `decision-check` and `doc-check`.
-  Because branch protection makes these required, the hard guarantees live here. The
+  five jobs — `pr-decorate`, `pr-validate`, `attest-verify`, `decision-check` and
+  `doc-check`. The gates that actually guard `main` are the last four. They run a
+  pinned keepsail release, set in one place in that file; policy and required checks
+  are read from the base commit. CI does not run the project's checks again:
+  `attest-verify` requires their recorded conclusions.
+  When branch protection makes these required, the hard guarantees live here. The
   hot-path is the cooperative-agent early-warning; CI is the floor.
 
 All GitHub interaction goes through the `gh` CLI — no webhooks, no PATs, no bot

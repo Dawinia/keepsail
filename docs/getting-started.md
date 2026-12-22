@@ -194,9 +194,10 @@ immediately when stdin is not a TTY):
    an existing file creates exactly one sibling backup containing its original
    bytes; an unchanged reinstall neither writes nor backs up. Pass `--no-agent`
    to skip integration configuration.
-3. Writes `.github/workflows/keepsail.yml` — the 8-job CI workflow
-   (pr-decorate / pr-validate / verification / attest-verify /
-   candidate-acceptance / decision-check / doc-check / on-merge).
+3. Writes `.github/workflows/keepsail.yml` — the 5-job CI workflow
+   (pr-decorate / pr-validate / attest-verify / decision-check / doc-check).
+   See [Which keepsail CI installs](#which-keepsail-ci-installs) before you
+   push it.
 4. Writes `.github/pull_request_template.md` with the required metadata
    block that links a PR to a change.
 5. Best-effort enables repo `auto-merge` + `squash` settings on GitHub
@@ -618,45 +619,88 @@ placeholder using the unique slug from eligible changed plans. An existing
 valid `Change:` field takes precedence. Missing identity, conflicting plan
 slugs, and invalid metadata fail the job.
 
-When the PR opens, the CI workflow runs eight jobs:
+When the PR opens, the CI workflow runs five jobs:
 
 1. **`pr-decorate`** — on opening, resolves the slug and fills the metadata
    block. With a local Change log, `keepsail pr emit-opened` also records
    `pr_opened`. A fresh checkout uses the metadata-only bootstrap. The next
-   two jobs wait for decoration on opening.
-2. **`pr-validate`** — calls `keepsail pr validate <PR>` to check the
-   metadata block + lifecycle position.
-3. **`verification`** — runs `keepsail verify --pr <PR>` with the slug from
-   the PR metadata. This runs the local-source checks from step 6. Your own
-   CI jobs run CI-sourced checks, and `keepsail checks import` records their
-   conclusions.
-4. **`attest-verify`** — runs `keepsail attest verify --base ... --head ...`;
-   from a verifier installed from the trusted `BASE_SHA`, and blocks unless
-   every changed file is covered by a verified attestation/v4 delivery record
-   and matching new-contract subjects.
-5. **`candidate-acceptance`** — installs the candidate package separately and
-   runs the new-contract acceptance tests; it cannot approve the candidate's
-   own attestation.
-6. **`decision-check`** — runs `keepsail knowledge check` (referential
+   job waits for decoration on opening.
+2. **`pr-validate`** — runs `keepsail pr validate <PR> --base ... --head ...`:
+   the metadata block must be complete and name a Change whose delivery record
+   (`.harness/attestations/v4/<slug>.jsonl`) this PR adds.
+3. **`attest-verify`** — runs `keepsail attest verify --base ... --head ...`
+   and blocks unless every changed file is covered by a compliant delivery
+   record and every required check has a passing conclusion for exactly this
+   content. The policy and the required checks come from the base commit. The
+   job does not run your checks again. To have CI run one, declare it with a
+   `ci` source, run it in your own job, and record its conclusion with
+   `keepsail checks import`.
+4. **`decision-check`** — runs `keepsail knowledge check` (referential
    integrity + text-lock + executable checks; see §10).
-7. **`doc-check`** — runs `keepsail doc check`; blocks if a derivable doc
+5. **`doc-check`** — runs `keepsail doc check`; blocks if a derivable doc
    drifted from its generator.
-8. **`on-merge`** — on a push to `main`, finds the PR merged at the pushed
-   commit and runs `keepsail on-merge` with its metadata slug.
 
-If any non-`on-merge` job fails, the PR cannot be merged (assuming you've
-enabled branch protection). All jobs are visible as required checks on the PR.
+A failed job blocks the merge only if branch protection requires it. Require
+`pr-validate`, `attest-verify`, `decision-check` and `doc-check`.
+
+### Which keepsail CI installs
+
+Every job installs the package named by `KEEPSAIL_PACKAGE` at the top of
+`.github/workflows/keepsail.yml`. The default is the version that wrote the
+file, for example `keepsail==0.1.0`. **That default cannot be installed until
+the version is published on PyPI.** Until then, or to pin a source, use a Git
+address your CI can read with a full commit id:
+
+```yaml
+env:
+  KEEPSAIL_PACKAGE: git+https://github.com/Dawinia/keepsail@<full commit id>
+```
+
+### Updating a workflow installed earlier
+
+Keepsail does not change a workflow that is already in your project. Earlier
+versions had eight jobs; `verification`, `candidate-acceptance` and
+`on-merge` are gone because they could not work in a user's project. To
+update:
+
+1. Replace `.github/workflows/keepsail.yml` with
+   [`keepsail_workflow.yml`](../src/keepsail/templates/keepsail_workflow.yml)
+   from the keepsail version you use, and carry over your own edits.
+2. Set `KEEPSAIL_PACKAGE`.
+3. In branch protection, remove `verification` and `candidate-acceptance`
+   from the required checks and add `attest-verify` if it is missing.
+
+Do not use `keepsail init --force` for this: it also resets other files under
+`.harness/`, such as `verification.yaml`, to their defaults.
 
 ---
 
 ## 8. Merge
 
 After the applicable external code evidence is imported and all required checks
-pass, you (or auto-merge) squash-merge to `main`. The `on-merge` job fires:
+pass, you (or auto-merge) merge the PR into `main`, with a merge commit or a
+squash.
+
+The Change's log exists only in the checkout where you worked, so CI cannot
+archive it. Fetch there and ask for the status:
 
 ```bash
-keepsail on-merge --commit "$COMMIT_SHA" --change "$SLUG"
+git fetch
+keepsail status
 ```
+
+Keepsail finds the Change's delivery record on the target branch, says which
+commit merged it, and prints the complete command that archives it. Run that
+command as printed. It has this form:
+
+```bash
+keepsail --workspace <project> on-merge --commit <merge commit> --change <slug>
+```
+
+The same message appears when an agent session starts and when the edit gate
+blocks because of the merged Change. Nothing is archived until a person runs
+the command. The message is written for a POSIX shell (Git Bash on Windows);
+when no path in it needs quotes, it also runs in PowerShell.
 
 What `on-merge` does:
 
@@ -664,9 +708,9 @@ What `on-merge` does:
 2. State advances directly to `ARCHIVED` — the merge is the terminal beat;
    there is no post-merge follow-up step.
 
-`on-merge` runs after the merge. A push with no matching merged PR is skipped.
-The workflow fails if GitHub lookup fails, more than one merged PR matches the
-commit, or the matching PR has unusable Keepsail metadata.
+Keepsail looks only at what is already fetched. It does not detect a merge
+without a delivery record, or whose record was later removed from the target
+branch; then run `on-merge` yourself with the merge commit.
 
 ---
 

@@ -40,6 +40,7 @@ from keepsail.core.events import (
     parse_event_line,
 )
 from keepsail.core.identity import resolve_identity
+from keepsail.core.merged_change import MergeFinding, find_merge, merge_details, merge_notice
 from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
@@ -317,7 +318,18 @@ def _event_to_dict(ev: Event) -> dict[str, Any]:
     return asdict(ev)
 
 
-def _render_resume_markdown(cs: ChangeState, recent: list[Event]) -> str:
+def _merge_lines(root: Path, own: MergeFinding | None, others: list[MergeFinding]) -> list[str]:
+    """What the session must know about Changes that were merged but not archived here."""
+    lines: list[str] = []
+    for finding in ([own] if own is not None else []) + others:
+        notice = merge_notice(root, finding)
+        lines += ([notice, ""] if notice else
+                  [f"Whether {finding.change_id} was merged cannot be told: {finding.reason}", ""])
+    return ["## Merged but not archived", *lines] if lines else []
+
+
+def _render_resume_markdown(cs: ChangeState, recent: list[Event],
+                            merges: list[str] | None = None) -> str:
     """Render the human-readable Markdown context dump.
 
     Sections (in order — matches adapter-architecture §3.5 inject_context
@@ -326,6 +338,7 @@ def _render_resume_markdown(cs: ChangeState, recent: list[Event]) -> str:
 
       # change <slug>
       **State / Last event / Framework** (one-line each)
+      ## Merged but not archived (only when there is something to say)
       ## Recent events    (bullet list; "(none)" placeholder when empty)
       ## Scope            (bullet per key; "(none)" placeholder when {})
       ## Pending sensors  (v0.1: always "(none)")
@@ -339,6 +352,7 @@ def _render_resume_markdown(cs: ChangeState, recent: list[Event]) -> str:
     lines.append(f"**Last event:** {last_type} @ {last_at}")
     lines.append(f"**Framework:** {cs.framework}")
     lines.append("")
+    lines.extend(merges or [])
     lines.append("## Recent events")
     if recent:
         for ev in recent:
@@ -402,8 +416,10 @@ def _governing_inputs(root: Path) -> tuple[ChangeState, tuple[
 
 
 def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
-                 log: ChangeLog, inputs: Any = None, failure: Exception | None = None) -> None:
+                 log: ChangeLog, inputs: Any = None, failure: Exception | None = None,
+                 *, list_others: bool = False) -> None:
     """Render the resume dump for a resolved (slug, ChangeState) and print it.
+    LIST_OTHERS also names the other Changes that were merged but not archived.
 
     Shared by the explicit-slug path and the no-arg active-change path so the
     two never drift. Honours the `--json` flag (structured envelope vs Markdown).
@@ -423,6 +439,8 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
             click.echo(format_error(subcommand="change resume", message=str(exc)), err=True)
         sys.exit(code)
     recent = _tail_events_for_change(log, slug, limit=_RESUME_RECENT_EVENT_LIMIT)
+    merged = find_merge(root, cs)
+    others = changes.merged_changes(root, besides=slug) if list_others else []
     if ctx.obj.get("json"):
         click.echo(
             json_envelope(
@@ -436,6 +454,8 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
                     "last_event_type": cs.last_event_type,
                     "last_event_at": cs.last_event_at,
                     "scope": cs.scope,
+                    "merged": merge_details(root, merged),
+                    "other_merged": [merge_details(root, other) for other in others],
                     "recent_events": [_event_to_dict(ev) for ev in recent],
                     # v0.1 contract: always []. Phase 8+ wires sensor backlog.
                     # TODO(phase-8): wire SensorBacklog.pending_for(slug)
@@ -445,7 +465,10 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
             )
         )
     else:
-        text = _render_resume_markdown(cs, recent)
+        # An agent's session-start hook reads this as UTF-8 whatever the code page is.
+        if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
+            sys.stdout.reconfigure(encoding="utf-8")
+        text = _render_resume_markdown(cs, recent, _merge_lines(root, merged, others))
         if knowledge["coverage"] != "not_recorded":
             from keepsail.core.knowledge import render_knowledge
 
@@ -586,7 +609,8 @@ def resume(ctx: click.Context, slug: str | None) -> None:
             sys.exit(EXIT_OK)
         governing, (inputs, derived, failure, log) = found
         _emit_resume(ctx, root, governing.change_id,
-                     derived.get(governing.change_id, governing), log, inputs, failure)
+                     derived.get(governing.change_id, governing), log, inputs, failure,
+                     list_others=True)
         sys.exit(EXIT_OK)
 
     inputs, derived, failure, log = _resume_inputs(root, slug)

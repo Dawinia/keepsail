@@ -1,15 +1,17 @@
-"""`on-merge` command — CI-side `merged` emitter.
+"""`on-merge` command — records the merge of a Change and archives it.
+
+Run by a person where the Change was developed, after fetching the merge: the Change's
+log exists only there. `keepsail status` prints the complete command.
 
 Per cli-command-surface §`on-merge` + Phase 13 plan Task 13.6 (reconcile #1/#2).
 
 Flow:
 
 1. `find_harness_root` → exit 3 if no `.harness/`.
-2. Resolve `change_id`: explicit `--change <slug>` (CI passes
-   ``${{ github.head_ref }}`` = branch = slug, VISION convention) → fallback
+2. Resolve `change_id`: explicit `--change <slug>` → fallback
    parse of the merge-commit subject (`Merge pull request #N from owner/branch`)
-   → unresolved → exit 1 (actionable). NOT ``governing_change`` (meaningless
-   in CI; OI-1 branch-inference deferral is scoped to local commands only).
+   → unresolved → exit 1 (actionable). NOT ``governing_change``: the Change that
+   was merged need not be the one being worked on now.
 3. Emit `merged{change_id, merge_commit_sha}` via the strict append +
    `changes.refresh`. ``merged`` transitions the change directly
    to ARCHIVED (the L1 write-back step has been retired — there is no post-merge
@@ -41,6 +43,7 @@ from keepsail.cli.output import json_envelope
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
+from keepsail.core.identity import resolve_identity
 from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
@@ -95,7 +98,7 @@ def _resolve_change_id(root: Path, commit_sha: str, change: str | None) -> str |
 
     Returns the resolved slug or ``None`` if both legs miss. The first success
     wins; the fallback is NOT attempted when ``change`` is given (this is what
-    makes ``--change`` the production path that an unparseable subject cannot
+    makes ``--change`` the path that an unparseable subject cannot
     poison).
     """
     if change:
@@ -104,7 +107,7 @@ def _resolve_change_id(root: Path, commit_sha: str, change: str | None) -> str |
 
 
 def _emit_merged(root: Path, change_id: str, commit_sha: str) -> ChangeLog:
-    """Strict-emit a ``merged`` event from the ``ci`` actor.
+    """Strict-emit a ``merged`` event as whoever runs the command.
 
     Payload key is ``merge_commit_sha`` (reducer SSOT — see
     ``core/reducer.py``: ``elif ev.type == "merged": cs.merge_commit_sha = …``).
@@ -116,7 +119,7 @@ def _emit_merged(root: Path, change_id: str, commit_sha: str) -> ChangeLog:
         type="merged",
         change_id=change_id,
         timestamp=utc_now_iso(),
-        actor=Actor(type="ci", identifier="on-merge"),
+        actor=Actor(type="human", identifier=resolve_identity(root, None)),
         framework="plain",
         payload={"merge_commit_sha": commit_sha},
     )
@@ -127,16 +130,19 @@ def _emit_merged(root: Path, change_id: str, commit_sha: str) -> ChangeLog:
 @click.option(
     "--commit",
     required=True,
-    help="Merge commit SHA (opaque; CI passes ${{ github.sha }}).",
+    help="Merge commit SHA, as shown by `keepsail status` (recorded as given).",
 )
 @click.option(
     "--change",
     default=None,
-    help="Slug override (CI passes ${{ github.head_ref }} = branch = slug).",
+    help="The Change that was merged (default: the branch named in the merge commit subject).",
 )
 @click.pass_context
 def on_merge_cli(ctx: click.Context, commit: str, change: str | None) -> None:
-    """Emit a ``merged`` event (transitions the change to ARCHIVED)."""
+    """Record that a Change was merged and archive it.
+
+    Run it where the Change was developed; `keepsail status` prints the complete command.
+    """
     try:
         root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
     except HarnessNotInitialized as e:
@@ -150,19 +156,17 @@ def on_merge_cli(ctx: click.Context, commit: str, change: str | None) -> None:
     if change_id is None:
         # NO --json envelope on exit 1, matching verify's HarnessNotInitialized
         # path and pr validate's exit-3/4 "couldn't run" pattern. Stderr message
-        # names the SHA and tells the operator how the CI workflow should pass
-        # --change explicitly.
+        # names the SHA and tells the person to pass --change explicitly.
         click.echo(
             format_error(
                 subcommand="on-merge",
                 message=(
                     f"could not resolve change_id from commit {commit}: "
-                    "pass --change <slug> explicitly "
-                    "(CI: `${{ github.head_ref }}`)"
+                    "pass --change <slug> explicitly"
                 ),
                 hint=(
-                    "Add `--change ${{ github.head_ref }}` to the CI workflow "
-                    "step invoking `keepsail on-merge`."
+                    "Run `keepsail status --all` to see the Changes here; for a merged "
+                    "one it prints the complete command."
                 ),
             ),
             err=True,
@@ -171,8 +175,8 @@ def on_merge_cli(ctx: click.Context, commit: str, change: str | None) -> None:
 
     # Validate that the resolved slug obeys core/slug.py's kebab-case contract.
     # Both legs (--change and merge-commit-message fallback) can produce values
-    # the rest of the system rejects — e.g. a CI passing `feature/foo` as
-    # head_ref. Reject early with an actionable message rather than letting an
+    # the rest of the system rejects — e.g. a branch named
+    # `feature/foo`. Reject early with an actionable message rather than letting an
     # invalid slug pollute the `merged` event's `change_id` or downstream state.
     try:
         validate_slug(change_id)
