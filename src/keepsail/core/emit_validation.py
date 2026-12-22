@@ -572,11 +572,14 @@ def _validate_live_conclusions(root: Path, conclusions: dict[str, Any]) -> None:
 
 
 def _require_submitted_revision(current: ChangeState | None) -> None:
-    """In PLAN_APPROVED only a submitted revision can take a plan conclusion."""
-    if (current is not None and current.current_state == "PLAN_APPROVED"
-            and not isinstance(current.pending_revision, dict)):
+    """In PLAN_APPROVED only a submitted, not withdrawn revision can take a plan conclusion."""
+    if current is None or current.current_state != "PLAN_APPROVED":
+        return
+    if not isinstance(current.pending_revision, dict):
         raise ApprovalError("the approved plan has no submitted revision to conclude on; "
                             "submit one first with `plan redeclare --plan`")
+    if plan_review_standing(current).withdrawn:
+        raise ApprovalError("the plan revision was withdrawn and takes no conclusion")
 
 
 def _current_subject(state: object, kind: str) -> dict[str, object] | None:

@@ -12,11 +12,21 @@ from pathlib import Path
 
 import pytest
 
-from keepsail.core.approval import make_code_subject
+from keepsail.core.approval import (
+    REVIEW_REFERENCE_VERSION,
+    approval_record,
+    evidence_digest,
+    make_code_subject,
+)
 from keepsail.core.attestation_v4 import parse_v4_line
+from keepsail.core.clock import utc_now_iso
+from keepsail.core.emit_validation import EmitPreconditionError
+from keepsail.core.events import Actor, Event
 from keepsail.core.knowledge import KnowledgeError, prepare
 from keepsail.core.reducer import derive_state
+from keepsail.core.ulid import new_event_id
 from keepsail.store import changes
+from tests.change_logs import log as change_log
 from tests.integration.lifecycle.test_knowledge_gate import (
     CONFIG,
     on_main,
@@ -375,6 +385,43 @@ def test_import_rules_for_a_revision_in_plan_approved(use_workspace):
     assert conclude(w, current, "second", "approve", supersedes="first") == [
         "review_evidence_imported", "plan_approved"]
     assert standing() == ("PLAN_APPROVED", current, None)
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+def test_a_withdrawn_revision_takes_no_direct_conclusion_in_plan_approved(use_workspace,
+                                                                          decision):
+    """The writer itself refuses the milestone, not only `review import`."""
+    w = use_workspace
+    first = approve_first_plan(w)
+    candidate = revise(w)
+    withdraw(w, candidate)
+    assert conclude(w, candidate, "late", decision) == ["review_evidence_imported"]
+    before = state(w, "change-b")
+    evidence = before.evidence_references[-1]
+    assert (evidence["evidence_id"], evidence["subject_id"]) == ("late", candidate)
+    digest = evidence_digest(evidence)
+    payload = {"review_reference_version": REVIEW_REFERENCE_VERSION,
+               "evidence_id": "late", "evidence_digest": digest}
+    if decision == "approve":
+        payload["approval"] = approval_record(subject=before.pending_revision["subject"],
+                                              evidence_id="late", evidence_digest=digest)
+    else:
+        payload["candidate_id"] = candidate
+    event = Event(
+        event_id=new_event_id(),
+        type="plan_approved" if decision == "approve" else "plan_rejected",
+        change_id="change-b", timestamp=utc_now_iso(),
+        actor=Actor(type="human", identifier="owner"),
+        framework=before.framework, payload=payload)
+    raw = change_log(w.root, "change-b").read_bytes()
+    with pytest.raises(EmitPreconditionError, match="withdrawn"):
+        changes.emit(w.root, event)
+    assert change_log(w.root, "change-b").read_bytes() == raw
+    after = state(w, "change-b")
+    assert after.current_state == "PLAN_APPROVED"
+    assert after.pending_revision["status"] == "withdrawn"
+    assert after.effective_approval == before.effective_approval
+    assert after.effective_approval["subject_id"] == first
 
 
 def test_export_refusal_names_why_no_plan_awaits_review(use_workspace):
