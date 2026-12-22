@@ -34,19 +34,35 @@ class RecordSet:
     errors: tuple[str, ...]
 
 
+def markdown_files_at_commit(root: Path, commit: str, prefix: str) -> list[str]:
+    """The ``.md`` files directly under PREFIX at ``commit``, sorted.
+
+    A name that is not UTF-8 is refused, whatever it starts with: it cannot be read, and
+    leaving it out would hide it.
+    """
+    from keepsail.core.approval import ApprovalError
+    from keepsail.core.git_paths import not_utf8
+    from keepsail.core.scope_match import tracked_files_at_commit
+
+    paths = [p for p in tracked_files_at_commit(root, commit)
+             if p.startswith(prefix) and p.endswith(".md") and "/" not in p[len(prefix):]]
+    if unreadable := not_utf8(paths):
+        raise ApprovalError("file names that are not UTF-8 are not supported: "
+                            + ", ".join(unreadable))
+    return paths
+
+
 def records_at_commit(root: Path, commit: str) -> RecordSet:
     """Every record at ``commit`` (its own records_dir), read from Git objects only."""
     from keepsail.core.git_objects import optional_regular_blob_text, regular_blob_texts
-    from keepsail.core.scope_match import tracked_files_at_commit
 
     config = optional_regular_blob_text(root, commit, CONFIG_PATH)
     records_dir = (parse_records_config(yaml.safe_load(config)) if config is not None
                    else DEFAULT_RECORDS_DIR)
     prefix = records_dir.rstrip("/") + "/"
-    paths = sorted(p for p in tracked_files_at_commit(root, commit)
-                   if p.startswith(prefix) and p.endswith(".md") and "/" not in p[len(prefix):]
-                   and PurePosixPath(p).name not in RESERVED
-                   and not PurePosixPath(p).name.startswith(("_", ".")))
+    paths = [p for p in markdown_files_at_commit(root, commit, prefix)
+             if PurePosixPath(p).name not in RESERVED
+             and not PurePosixPath(p).name.startswith(("_", "."))]
     texts = regular_blob_texts(root, commit, paths) if paths else {}
     return parse_record_texts(records_dir, texts)
 

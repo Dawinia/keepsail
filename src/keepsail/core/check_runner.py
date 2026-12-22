@@ -18,7 +18,7 @@ from pathlib import Path
 
 from keepsail.core.anchor_scanner import _list_files, _matches_any
 from keepsail.core.decisions import Counterexample, Decision
-from keepsail.core.record_lines import record_lines
+from keepsail.core.git_paths import nul_paths
 from keepsail.core.shell_runner import run_command, scrubbed_environ
 from keepsail.core.source_scope import load_source_scope
 
@@ -197,13 +197,13 @@ def changed_files(workspace_root: Path) -> set[str] | None:
     Returns None if not a git repo / git unavailable -> caller falls back to FULL
     (never silently under-run; full is the safe direction)."""
     try:
-        diff = subprocess.run(["git", "diff", "--name-only", "HEAD"], cwd=str(workspace_root),
-                              capture_output=True, text=True, check=True)
-        others = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"],
-                                cwd=str(workspace_root), capture_output=True, text=True, check=True)
+        diff = subprocess.run(["git", "diff", "--name-only", "-z", "HEAD"],
+                              cwd=str(workspace_root), capture_output=True, check=True)
+        others = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "-z"],
+                                cwd=str(workspace_root), capture_output=True, check=True)
     except (subprocess.CalledProcessError, FileNotFoundError):
         return None
-    return {ln for ln in record_lines(diff.stdout + others.stdout) if ln}
+    return set(nul_paths(diff.stdout + others.stdout))
 
 
 @dataclass

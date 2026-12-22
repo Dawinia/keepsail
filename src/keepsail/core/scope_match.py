@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from keepsail.core.record_lines import record_lines
+from keepsail.core.git_paths import nul_paths
 
 
 class GitScopeError(RuntimeError):
@@ -25,6 +25,14 @@ def covered_by_scope(changed_file: str, declared_files: list[str]) -> bool:
         if changed_file.startswith(prefix):
             return True
     return False
+
+
+def _git_bytes(root: Path, *args: str) -> bytes:
+    """Output exactly as Git wrote it, for listings of paths."""
+    try:
+        return subprocess.run(["git", *args], cwd=root, capture_output=True, check=True).stdout
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        raise GitScopeError(f"`git {' '.join(args)}` failed: {type(e).__name__}: {e}") from e
 
 
 def _git(root: Path, *args: str) -> str:
@@ -67,7 +75,7 @@ def merge_base_commit(root: Path, base: str, head: str) -> str:
 
 
 def tracked_files_at_commit(root: Path, ref: str) -> list[str]:
-    """List tracked files at ``ref`` in deterministic order.
+    """List tracked files at ``ref`` in deterministic order, named exactly as Git records them.
 
     For a full commit id the listing is an immutable fact reused within one
     operation; refs are always re-read.  Each call returns a new list.
@@ -75,9 +83,9 @@ def tracked_files_at_commit(root: Path, ref: str) -> list[str]:
     from keepsail.core.git_facts import is_object_id, memoized, root_key
 
     out = memoized(("ls-tree-name-only", root_key(root), ref),
-                   lambda: _git(root, "ls-tree", "-r", "--name-only", ref),
+                   lambda: _git_bytes(root, "ls-tree", "-r", "-z", "--name-only", ref),
                    cacheable=is_object_id(ref), root=root)
-    return sorted(line for line in record_lines(out) if line)
+    return sorted(nul_paths(out))
 
 
 def file_text_at_commit(root: Path, ref: str, path: str) -> str:

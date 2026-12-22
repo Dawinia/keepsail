@@ -1,5 +1,8 @@
+import json
 import os
 import shlex
+import subprocess
+import sys
 import time
 
 import pytest
@@ -16,6 +19,7 @@ from keepsail.core.check_runner import (
     select_changed,
 )
 from keepsail.core.decisions import Counterexample, Decision
+from tests.git_names import SPECIAL_NAMES, commit_names
 
 
 def _ratified(did, check):
@@ -329,3 +333,97 @@ def test_bite_test_detects_pollution(tmp_path):
     wide = '! grep -rIn "md5(.*password" .'   # scans docs/ too
     v = bite_test(tmp_path, wide, CE)
     assert v.ok is False and "current code" in v.reason   # pass side fails on real tree
+
+
+def _anchored_repo(root, name, mode, quotepath):
+    """A ratified record whose check NAME now violates; MODE says how Git knows the change."""
+    from keepsail.core.decisions import compute_body_hash, write_decision
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    if quotepath is not None:
+        git("config", "core.quotepath", quotepath)
+    (root / ".harness").mkdir()
+    (root / "src").mkdir()
+    record = _ratified("d-banned", None)
+    record.body = ("No banned call.\n\n```check\n! grep -rn 'banned(' src\n```\n\n"
+                   "```counterexample path=src/x.py\nbanned(1)\n```")
+    record.authority, record.applies_to, record.source = "constraint", {"global": True}, ["t"]
+    record.ratified_text_hash = compute_body_hash(record.body)
+    record.ratified_by, record.ratified_at = "owner", "2026-12-01T00:00:00Z"
+    record.path = root / "docs/knowledge/d-banned.md"
+    write_decision(record)
+    if mode == "tracked":
+        (root / name).write_text("# @knowledge:d-banned\nx = 1\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (root / name).write_text("# @knowledge:d-banned\nbanned(1)\n", encoding="utf-8")
+    if mode == "staged":
+        git("add", "-A")
+
+
+@pytest.mark.parametrize("mode", ["tracked", "staged"])
+@pytest.mark.parametrize("name", ["src/plain.py", "src/存储.py", "src/a€.py"])
+@pytest.mark.parametrize("quotepath", [None, "false"])
+def test_check_changed_reports_what_the_full_check_reports(tmp_path, name, mode, quotepath):
+    """In a process of its own without UTF-8 mode: on Windows the system code page then
+    decides how text-mode output is read."""
+    _anchored_repo(tmp_path, name, mode, quotepath)
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONIOENCODING"} | {"PYTHONUTF8": "0"}
+    for extra in ([], ["--changed"]):
+        done = subprocess.run(
+            [sys.executable, "-c", "from keepsail.cli import main; main()", "--workspace",
+             str(tmp_path), "--json", "knowledge", "check", *extra],
+            cwd=tmp_path, env=env, capture_output=True)
+        assert done.returncode == 2, done.stderr.decode("utf-8", errors="replace")
+        failures = json.loads(done.stdout)["data"]["check_failures"]
+        assert [f["id"] for f in failures] == ["d-banned"], extra
+
+
+@pytest.mark.parametrize("quotepath", [None, "true", "false"])
+def test_changed_files_are_named_exactly(tmp_path, quotepath):
+    from keepsail.core.check_runner import changed_files
+
+    names = {"存储.py", "é f.py"}
+    if os.name != "nt":
+        names |= set(SPECIAL_NAMES)
+    _anchored_repo(tmp_path, "src/已有.py", "tracked", quotepath)
+    for name in names:
+        (tmp_path / name).write_text("x\n")
+    assert changed_files(tmp_path) == names | {"src/已有.py"}  # untracked and modified
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True, capture_output=True)
+    assert changed_files(tmp_path) == names | {"src/已有.py"}
+
+
+@pytest.mark.parametrize("quotepath", [None, "false"])
+def test_changed_files_names_what_the_file_system_may_not_hold(tmp_path, quotepath):
+    """Tracked files missing from the worktree are changes too, so every name can be tested
+    on every platform."""
+    from keepsail.core.check_runner import changed_files
+
+    _anchored_repo(tmp_path, "src/plain.py", "tracked", quotepath)
+    head = commit_names(tmp_path, [name.encode("utf-8") for name in SPECIAL_NAMES])
+    for args in (["config", "core.protectNTFS", "false"], ["update-ref", "HEAD", head],
+                 ["read-tree", head]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    assert changed_files(tmp_path) == {*SPECIAL_NAMES, "src/plain.py"}
+
+
+def test_knowledge_check_does_not_pass_over_a_tracked_name_that_is_not_utf8(tmp_path):
+    from click.testing import CliRunner
+
+    from keepsail.cli import main
+
+    _anchored_repo(tmp_path, "src/plain.py", "tracked", None)
+    (tmp_path / "src/plain.py").write_text("# @knowledge:d-banned\nx = 1\n")
+    check = ["--workspace", str(tmp_path), "knowledge", "check"]
+    assert CliRunner().invoke(main, check).exit_code == 0
+    head = commit_names(tmp_path, [b"bad\xff.txt"])
+    for args in (["config", "core.protectNTFS", "false"], ["read-tree", head]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    for extra in ([], ["--changed"]):
+        assert CliRunner().invoke(main, [*check, *extra]).exit_code != 0
