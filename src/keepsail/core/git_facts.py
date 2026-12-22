@@ -209,14 +209,18 @@ def git_common_dir(root: Path) -> Path | None:
 
     Only the plain layouts are recognized without running Git: ``root/.git`` as a
     directory, or a ``gitdir:`` file (linked worktree) whose directory may name a
-    ``commondir``.  Environment overrides and anything else return None, and
-    callers then do not cache.
+    ``commondir``, with refs kept as plain files.  Where they are kept in another
+    format (reftable), Git makes ``refs/heads`` a file; which refs exist, replace refs
+    among them, cannot be read from files there.  Environment overrides and anything
+    else return None, and callers then do not cache.
     """
     if any(os.environ.get(name) for name in _GIT_DIR_ENV):
         return None
     try:
         common = named_common_dir(root)
         if common is None or not (common / "objects").is_dir() or not (common / "refs").is_dir():
+            return None
+        if (common / "refs" / "heads").is_file():
             return None
         return common
     except (OSError, UnicodeDecodeError):

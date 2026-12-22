@@ -471,6 +471,12 @@ def test_a_settled_answer_is_reused_until_what_it_depends_on_changes(
         kept.write_text(damaged, encoding="utf-8")
         before = len(looked)
         assert commit() == merged and len(looked) == before + 1, damaged
+    before = len(looked)
+    git(delivered.root, "replace", merged, "origin/main")  # ids no longer have a fixed meaning
+    for _ in range(2):
+        commit()
+    assert len(looked) == before + 2
+    git(delivered.root, "replace", "-d", merged)
     state.completion_event_id = "another-completion"
     assert commit() is None
 

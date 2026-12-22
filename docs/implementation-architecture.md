@@ -106,7 +106,7 @@ Two enforcement paths, sorted by how hard they are:
   it. A file-based kill switch (`.harness/gate-disabled`) disables enforcement;
   `Bash` is never gated, so the switch is always reachable. A bypass is recorded in the
   Change that governs; when it cannot be recorded, the hook says so to its caller.
-- **Cold-path (CI, un-bypassable):** the bundled `keepsail.yml` workflow runs
+- **Cold-path (CI, where branch protection requires it):** the bundled `keepsail.yml` workflow runs
   five jobs — `pr-decorate`, `pr-validate`, `attest-verify`, `decision-check` and
   `doc-check`. The gates that actually guard `main` are the last four. They run a
   pinned keepsail release, set in one place in that file; policy and required checks
@@ -321,7 +321,7 @@ explicitly; no module keeps ledger state.
 - **Fail-closed**: ambiguity blocks. A check that times out, can't run, or emits
   garbage counts as a failure, not a pass.
 - **Layered hardness**: soft local sensors for the cooperative agent, hard
-  un-bypassable CI gates for the guarantee.
+  CI gates, required by branch protection, for the guarantee.
 - **Everything through `gh`**: no privileged automation surface.
 
 ### Module map
