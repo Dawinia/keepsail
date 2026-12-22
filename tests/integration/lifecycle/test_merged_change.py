@@ -294,17 +294,25 @@ def test_a_record_only_on_the_changes_own_branch_is_not_a_merge(delivered: Polic
     assert merged_change.find_merge(delivered.root, delivered.state(SLUG)) is None
 
 
-def test_a_later_completion_is_not_taken_for_the_merged_one(delivered: PolicyRepo) -> None:
-    _merge_on_host(delivered)
+@pytest.mark.parametrize(("how", "content"), [
+    ("merge", "fixed\n"), ("squash", "fixed\n"),
+    # After a merge commit the same content leaves nothing to complete.
+    ("squash", "delivery\n"),
+])
+def test_a_later_completion_is_not_taken_for_the_merged_one(
+    delivered: PolicyRepo, how: str, content: str,
+) -> None:
+    _merge_on_host(delivered, how)
     git(delivered.root, "fetch", "-q", "origin")
     assert "on-merge" in _run(delivered.root, "keepsail", "status").stdout
     delivered.ok("implementation", "reopen", SLUG, "--reason", "one more fix")
-    (delivered.root / "product.txt").write_text("fixed\n", encoding="utf-8")
+    (delivered.root / "product.txt").write_text(content, encoding="utf-8")
     delivered.commit("one more fix")
     delivered.record(SLUG, ["product.txt"])
     delivered.ok("done", SLUG)
     assert delivered.state(SLUG).current_state == "READY_TO_MERGE"
     assert merged_change.find_merge(delivered.root, delivered.state(SLUG)) is None
+    assert "on-merge" not in _run(delivered.root, "keepsail", "status").stdout
 
 
 def test_a_shallow_history_gives_the_reason_instead_of_a_guess(delivered: PolicyRepo) -> None:

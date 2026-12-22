@@ -177,6 +177,7 @@ def derive_state_from_lines(lines: list[str], *, _effective: bool = False
                     }
         elif ev.type == "implementation_complete":
             cs.no_review_decision = None
+            cs.completion_event_id = ev.event_id
             if "pr_url" in p:
                 cs.pr_url = p["pr_url"]
             subject = p.get("code_subject")
@@ -191,6 +192,7 @@ def derive_state_from_lines(lines: list[str], *, _effective: bool = False
             "implementation_invalidated",
         }:
             cs.no_review_decision = None
+            cs.completion_event_id = None
             if cs.effective_approval is not None:
                 # A new implementation epoch cannot inherit code evidence from the
                 # previous candidate.

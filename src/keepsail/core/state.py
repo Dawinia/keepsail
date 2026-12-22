@@ -75,5 +75,8 @@ class ChangeState:
     implementation_assessments: list[dict[str, Any]] = field(default_factory=list)
     coverage_manifest: list[dict[str, Any]] = field(default_factory=list)
     current_code_subject: dict[str, Any] | None = None
+    # The implementation_complete event in force. The subject alone does not tell two
+    # completions of the same content apart.
+    completion_event_id: str | None = None
     no_review_decision: dict[str, Any] | None = None
     evidence_references: list[dict[str, Any]] = field(default_factory=list)

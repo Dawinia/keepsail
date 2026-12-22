@@ -7,11 +7,11 @@ delivery record on the target branch. This module looks for it and says which co
 brought it there and which command archives the Change. It never emits anything.
 
 Merged means: the target branch holds the Change's attestation/v4 and that record is
-about the code subject this checkout completed. A record of an earlier completion of
-the same Change is not this delivery. The commit is the newest one on the target
-branch's own first-parent history that changed the record: the merge commit, or the
-squash commit. Branch names, commit messages and the network play no part; a partial
-clone is told not to fetch what it lacks.
+about the completion in force here, named by its ``implementation_complete`` event. A
+record of an earlier completion is not this delivery, even of the same content. The
+commit is the newest one on the target branch's own first-parent history that changed
+the record: the merge commit, or the squash commit. Branch names, commit messages and
+the network play no part; a partial clone is told not to fetch what it lacks.
 
 When the question cannot be answered the finding carries the reason and no commit.
 """
@@ -76,8 +76,7 @@ def find_merge(root: Path, state: ChangeState) -> MergeFinding | None:
     Only a READY_TO_MERGE Change is looked at. Never raises."""
     if state.current_state != "READY_TO_MERGE":
         return None
-    subject = (state.current_code_subject or {}).get("subject_id")
-    if not isinstance(subject, str):
+    if state.completion_event_id is None or state.current_code_subject is None:
         return None  # completed without a frozen subject: it cannot have a delivery record
     target: str | None = None
     try:
@@ -93,8 +92,9 @@ def find_merge(root: Path, state: ChangeState) -> MergeFinding | None:
             return None
         blob = listed.split(b"\t", 1)[0].split()[2].decode("ascii")
         record = parse_v4_line(git("cat-file", "blob", blob))
-        code = record["lifecycle"].get("code_subject")
-        if not isinstance(code, dict) or code.get("subject_id") != subject:
+        delivered = [event["source_event_id"] for event in record["lifecycle"]["lifecycle"]
+                     if event["type"] == "implementation_complete"]
+        if delivered != [state.completion_event_id]:
             return None
         commit = git("rev-list", "--first-parent", "-1", tip, "--", path).decode("ascii").strip()
         if not commit:

@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 import yaml
 
+from keepsail.core.approval import canonical_json, digest_record
 from keepsail.version import __version__
 from tests.integration.cli.test_pr_validate import _complete_metadata_body
 from tests.integration.lifecycle.policy_repo import (
@@ -111,17 +112,21 @@ def test_a_compliant_delivery_passes_attest_verify(pull_request: PolicyRepo) -> 
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+OTHER_PROCESS = {"id": "anyone", "version": "v1", "issuer": "anyone"}
+OTHER_CHECKS = {**VERIFICATION, "checks": [
+    {"id": "nothing", "command": [sys.executable, "-c", "pass"]}]}
+
+
 def _tamper(repo: PolicyRepo) -> None:
     (repo.root / "product.txt").write_text("changed after the record\n", encoding="utf-8")
 
 
 def _relax_policy(repo: PolicyRepo) -> None:
-    repo.write_policy(v2_policy(plan={"id": "anyone", "version": "v1", "issuer": "anyone"}))
+    repo.write_policy(v2_policy(plan=OTHER_PROCESS))
 
 
 def _relax_checks(repo: PolicyRepo) -> None:
-    repo.write_verification({**VERIFICATION, "checks": [
-        {"id": "nothing", "command": [sys.executable, "-c", "pass"]}]})
+    repo.write_verification(OTHER_CHECKS)
 
 
 @pytest.mark.parametrize("change", [_tamper, _relax_policy, _relax_checks])
@@ -132,21 +137,41 @@ def test_what_the_record_does_not_cover_is_refused(pull_request: PolicyRepo, cha
     assert result.returncode == 2, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("relax", [_relax_policy, _relax_checks])
-def test_a_policy_change_in_the_delivery_needs_the_owner(tmp_path: Path, relax: Any) -> None:
-    """The Change delivers its own relaxation, but no owner decision is recorded for it."""
+@pytest.mark.parametrize("what", ["policy", "checks"])
+def test_a_delivered_policy_change_needs_the_owners_acceptance(tmp_path: Path, what: str) -> None:
+    """A complete delivery that changes what guards it passes with the owner's recorded
+    decision; the same delivery without that decision is refused for exactly that reason."""
     repo = PolicyRepo(tmp_path / "dev", POLICY)
-    repo.approve(SLUG, OWNER_PROCESS, POLICY)
-    relax(repo)
-    repo.commit("relax what guards this very delivery")
-    repo.record(SLUG, [".harness/review-recognition.yaml", ".harness/verification.yaml"])
-    done = repo.cli("done", SLUG)
-    written = repo.cli("verify", SLUG), repo.cli("attest", "write", SLUG)
-    record = repo.harness / f"attestations/v4/{SLUG}.jsonl"
-    if record.exists():
-        repo.commit("deliver it anyway")
+    repo.approve(SLUG, OWNER_PROCESS, POLICY, risk_boundary="Change what guards deliveries")
+    if what == "policy":
+        repo.write_policy(v2_policy(plan=OTHER_PROCESS))
+    else:
+        repo.write_verification(OTHER_CHECKS)
+        repo.write_policy(v2_policy(plan=OWNER_PROCESS, verification=OTHER_CHECKS))
+    repo.commit("change what guards deliveries")
+    repo.record(SLUG, [".harness/review-recognition.yaml"])
+    refused = repo.cli("done", SLUG)  # keepsail itself does not let it complete either
+    assert refused.exit_code == 2 and "policy accept" in refused.output
+    repo.ok("policy", "accept", SLUG)
+    repo.ok("done", SLUG)
+    record = repo.attest(SLUG)
+    accepted = _run_step("attest-verify", repo, SUDO)
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+
+    shutil.rmtree(repo.root.parent / "checkout", onerror=_make_writable)
+    record["authorization"] = None
+    record["digest"] = digest_record({k: v for k, v in record.items() if k != "digest"})
+    path = repo.harness / f"attestations/v4/{SLUG}.jsonl"
+    path.write_bytes((canonical_json(record) + "\n").encode("utf-8"))
+    repo.commit("deliver it without the owner's decision")
     result = _run_step("attest-verify", repo, SUDO)
-    assert result.returncode == 2, (done.output, written[1].output, result.stdout, result.stderr)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "accept" in result.stdout + result.stderr, result.stdout + result.stderr
+
+
+def _make_writable(function: Any, path: str, _error: Any) -> None:
+    os.chmod(path, 0o700)
+    function(path)
 
 
 def test_validate_accepts_metadata_naming_a_delivered_change(pull_request: PolicyRepo) -> None:

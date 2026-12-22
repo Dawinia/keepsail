@@ -97,6 +97,7 @@ STATE_FIELDS: dict[str, Callable[[object], bool]] = {
     "implementation_assessments": _mappings,
     "coverage_manifest": _mappings,
     "current_code_subject": _optional_mapping,
+    "completion_event_id": _optional_text,
     "no_review_decision": _optional_mapping,
     "evidence_references": _mappings,
 }
