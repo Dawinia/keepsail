@@ -317,6 +317,15 @@ def validate_authority_context(
                 )
             )
         )
+        if not new_contract and (
+            new_event.type == "plan_rejected"
+            or (new_event.type == "plan_approved" and payload.get("approval") is None)
+        ):
+            # Old-contract milestones carry no plan object and have no revisions, so an
+            # approved plan has nothing left to conclude.
+            if current is not None and current.current_state == "PLAN_APPROVED":
+                raise ApprovalError(_NO_SUBMITTED_REVISION)
+            return
         if new_event.type == "plan_ready":
             subject = payload.get("plan_subject")
             if subject is None:
@@ -371,20 +380,11 @@ def validate_authority_context(
         elif new_event.type == "plan_approved":
             # Only the new evidence-backed record is writable.  Historical
             # ``skipped`` milestones remain readable in old logs.
-            if not new_contract and payload.get("approval") is None:
-                return
             approval = validate_approval(payload.get("approval"), change_id=new_event.change_id)
             if payload.get("evidence_id") != approval.get("evidence_id"):
                 raise ApprovalError("plan approval evidence_id does not match approval")
             if current is None:
                 raise ApprovalError("plan approval requires an existing Change")
-            pending = current.pending_revision
-            if not isinstance(pending, dict):
-                raise ApprovalError("plan approval requires a current plan subject")
-            if plan_review_standing(current).withdrawn:
-                raise ApprovalError("a withdrawn plan candidate cannot become approved")
-            if pending.get("candidate_id") != approval.get("subject_id"):
-                raise ApprovalError("plan approval does not match the current plan candidate")
             approved_evidence = _find_evidence(current, str(approval["evidence_id"]))
             if payload.get("review_reference_version") is not None:
                 approved_evidence = resolve_review_reference(
@@ -395,9 +395,9 @@ def validate_authority_context(
                 raise ApprovalError("plan approval requires its imported approving evidence")
             if evidence_digest(approved_evidence) != approval.get("evidence_digest"):
                 raise ApprovalError("plan approval evidence digest does not match the import")
+            _require_current_conclusion(current, subject_id=approval["subject_id"],
+                                        evidence_id=approval["evidence_id"])
         elif new_event.type == "plan_rejected":
-            if not new_contract:
-                return
             if payload.get("review_reference_version") is not None:
                 evidence = resolve_review_reference(
                     payload, current.evidence_references if current else [],
@@ -408,13 +408,11 @@ def validate_authority_context(
                 evidence = validate_evidence(payload.get("evidence"), change_id=new_event.change_id)
             if evidence.get("decision") != "reject":
                 raise ApprovalError("plan rejection requires rejecting evidence")
-            if current is None or not isinstance(current.pending_revision, dict):
-                raise ApprovalError("plan rejection requires a current plan candidate")
-            if current.pending_revision.get("candidate_id") != evidence.get("subject_id"):
-                raise ApprovalError("plan rejection does not match the current plan candidate")
             imported = _find_evidence(current, str(evidence["evidence_id"]))
             if imported is None or evidence_digest(imported) != evidence_digest(evidence):
                 raise ApprovalError("plan rejection requires its imported evidence")
+            _require_current_conclusion(current, subject_id=evidence["subject_id"],
+                                        evidence_id=evidence["evidence_id"])
         elif new_event.type == "implementation_recorded":
             if current is None or current.effective_approval is None:
                 raise ApprovalError(
@@ -567,6 +565,29 @@ def _validate_live_conclusions(root: Path, conclusions: dict[str, Any]) -> None:
     if product_tree(root, str(conclusions.get("checked_commit"))) != conclusions.get(
             "product_tree"):
         raise ApprovalError("check conclusions misstate the product tree of their commit")
+
+
+_NO_SUBMITTED_REVISION = (
+    "there is no submitted revision to conclude on; submit one first with "
+    "`plan redeclare --plan` (a first plan with `plan ready --plan`)")
+
+
+def _require_current_conclusion(current: ChangeState | None, *, subject_id: object,
+                                evidence_id: object) -> None:
+    """The one rule for which plan conclusion may take effect, approving or rejecting.
+
+    It must be the latest conclusion on the submitted, not withdrawn candidate. Like
+    PlanReviewStanding, this does not depend on the lifecycle state.
+    """
+    if current is None or not isinstance(current.pending_revision, dict):
+        raise ApprovalError(_NO_SUBMITTED_REVISION)
+    standing = plan_review_standing(current)
+    if standing.withdrawn:
+        raise ApprovalError("the plan candidate was withdrawn and takes no conclusion")
+    if current.pending_revision.get("candidate_id") != subject_id:
+        raise ApprovalError("the plan conclusion does not match the current plan candidate")
+    if evidence_id != standing.conclusion_id:
+        raise ApprovalError("the plan review evidence was superseded by a later conclusion")
 
 
 def _current_subject(state: object, kind: str) -> dict[str, object] | None:

@@ -57,7 +57,9 @@ Generated from `keepsail.core.transitions`. Each row is a legal `(from, event) -
 | `PLAN_APPROVED` | `implementation_started` | `IMPLEMENTATION_IN_PROGRESS` |
 | `PLAN_APPROVED` | `intent_abandoned` | `ABANDONED` |
 | `PLAN_APPROVED` | `intent_redeclared` | `INTENT_DECLARED` |
+| `PLAN_APPROVED` | `plan_approved` | `PLAN_APPROVED` |
 | `PLAN_APPROVED` | `plan_redeclared` | `INTENT_DECLARED` |
+| `PLAN_APPROVED` | `plan_rejected` | `PLAN_APPROVED` |
 | `PLAN_REJECTED` | `implementation_invalidated` | `IMPLEMENTATION_IN_PROGRESS` |
 | `PLAN_REJECTED` | `implementation_restarted` | `PLAN_APPROVED` |
 | `PLAN_REJECTED` | `intent_abandoned` | `ABANDONED` |
