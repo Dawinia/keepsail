@@ -369,6 +369,7 @@ def validate_authority_context(
                     raise ApprovalError("review evidence was already imported")
             validate_evidence_supersession(evidence, current.evidence_references)
         elif new_event.type == "plan_approved":
+            _require_submitted_revision(current)
             # Only the new evidence-backed record is writable.  Historical
             # ``skipped`` milestones remain readable in old logs.
             if not new_contract and payload.get("approval") is None:
@@ -396,6 +397,7 @@ def validate_authority_context(
             if evidence_digest(approved_evidence) != approval.get("evidence_digest"):
                 raise ApprovalError("plan approval evidence digest does not match the import")
         elif new_event.type == "plan_rejected":
+            _require_submitted_revision(current)
             if not new_contract:
                 return
             if payload.get("review_reference_version") is not None:
@@ -567,6 +569,14 @@ def _validate_live_conclusions(root: Path, conclusions: dict[str, Any]) -> None:
     if product_tree(root, str(conclusions.get("checked_commit"))) != conclusions.get(
             "product_tree"):
         raise ApprovalError("check conclusions misstate the product tree of their commit")
+
+
+def _require_submitted_revision(current: ChangeState | None) -> None:
+    """In PLAN_APPROVED only a submitted revision can take a plan conclusion."""
+    if (current is not None and current.current_state == "PLAN_APPROVED"
+            and not isinstance(current.pending_revision, dict)):
+        raise ApprovalError("the approved plan has no submitted revision to conclude on; "
+                            "submit one first with `plan redeclare --plan`")
 
 
 def _current_subject(state: object, kind: str) -> dict[str, object] | None:

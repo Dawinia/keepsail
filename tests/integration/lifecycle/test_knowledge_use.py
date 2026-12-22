@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from keepsail.core.approval import make_code_subject
+from keepsail.core.attestation_v4 import parse_v4_line
 from keepsail.core.knowledge import KnowledgeError, prepare
 from keepsail.core.reducer import derive_state
 from keepsail.store import changes
@@ -273,15 +274,107 @@ def test_a_revision_awaiting_review_is_exported_in_every_state(use_workspace, li
     assert exported["basis_digest"] == (
         state(w, "change-b").pending_revision["subject"]["knowledge_basis"]["digest"])
     assert {c["knowledge_id"] for c in exported["constraints"]} == {"database-choice", "db-layer"}
-    if lifecycle == "PLAN_APPROVED":
-        # The transition table takes no plan conclusion here until implementation starts.
-        assert conclude(w, candidate, "plan-b-2", "approve", code=2) == []
-        w.cli("implementation", "start", "change-b")
-        assert export(w, "change-b", "plan")["data"]["subject_id"] == candidate
     assert conclude(w, candidate, "plan-b-2", "approve") == [
         "review_evidence_imported", "plan_approved"]
+    after = state(w, "change-b")
+    assert after.effective_approval["subject_id"] == candidate
+    assert after.pending_revision is None
+    if lifecycle == "PLAN_APPROVED":
+        assert after.current_state == "PLAN_APPROVED"
     message = export_refusal(w)
     assert candidate in message and "already has a review conclusion" in message
+
+
+@pytest.mark.parametrize("lifecycle", ["PLAN_APPROVED", "IMPLEMENTATION_IN_PROGRESS"])
+def test_a_rejected_revision_leaves_the_approval_in_effect(use_workspace, lifecycle):
+    w = use_workspace
+    approve_first_plan(w)
+    advance(w, lifecycle)
+    approval = state(w, "change-b").effective_approval
+    candidate = revise(w)
+    assert conclude(w, candidate, "plan-b-2", "reject") == [
+        "review_evidence_imported", "plan_rejected"]
+    rejected = state(w, "change-b")
+    assert rejected.effective_approval == approval
+    assert rejected.pending_revision["candidate_id"] == candidate
+    assert rejected.pending_revision["status"] == "rejected"
+    assert rejected.current_state == lifecycle
+    withdraw(w, candidate)
+    following = revise(w, "Use PostgreSQL 17")
+    assert conclude(w, following, "plan-b-3", "approve") == [
+        "review_evidence_imported", "plan_approved"]
+    approved = state(w, "change-b")
+    assert approved.effective_approval["subject_id"] == following != candidate
+    assert approved.pending_revision is None
+    assert approved.current_state == lifecycle
+
+
+def test_a_revision_approved_before_implementation_is_delivered(use_workspace):
+    w = use_workspace
+    first = approve_first_plan(w)
+    candidate = revise(w)
+    conclude(w, candidate, "plan-b-2", "approve")
+    assert state(w, "change-b").current_state == "PLAN_APPROVED"
+    deliver(w, "change-b")                                # the basis now holds the revision
+    advance(w, "READY_TO_MERGE")
+    w.cli("verify", "change-b")
+    w.cli("attest", "write", "change-b")
+    git(w.root, "add", ".harness/attestations")
+    git(w.root, "commit", "-qm", "attest b")
+    w.cli("attest", "verify", "--base", "main", "--head", "HEAD")
+    path = w.root / ".harness/attestations/v4/change-b.jsonl"
+    approval = parse_v4_line(path.read_bytes())["lifecycle"]["approval"]
+    assert approval["subject_id"] == candidate != first
+    assert approval["evidence_id"] == "plan-b-2"
+
+
+def test_plan_approved_without_a_revision_takes_no_new_conclusion(use_workspace):
+    w = use_workspace
+
+    def assert_refused(subject: str, concluded_by: str) -> None:
+        before = state(w, "change-b")
+        assert before.current_state == "PLAN_APPROVED" and before.pending_revision is None
+        for decision in ("approve", "reject"):
+            for supersedes in (None, concluded_by):
+                assert conclude(w, subject, "new", decision, supersedes=supersedes, code=2) == []
+        assert conclude(w, subject, concluded_by, "approve") == []    # an exact retry
+        assert state(w, "change-b") == before
+
+    first = approve_first_plan(w)
+    assert_refused(first, "plan-b")
+    candidate = revise(w)
+    conclude(w, candidate, "plan-b-2", "approve")
+    assert_refused(candidate, "plan-b-2")
+
+
+def test_import_rules_for_a_revision_in_plan_approved(use_workspace):
+    w = use_workspace
+    first = approve_first_plan(w)
+
+    def standing() -> tuple[str, str, str | None]:
+        now = state(w, "change-b")
+        return (now.current_state, now.effective_approval["subject_id"],
+                (now.pending_revision or {}).get("status"))
+
+    old = revise(w)
+    withdraw(w, old)
+    # A withdrawn candidate's conclusion is only filed.
+    assert conclude(w, old, "late-1", "approve") == ["review_evidence_imported"]
+    assert standing() == ("PLAN_APPROVED", first, "withdrawn")
+    other = revise(w, "Use PostgreSQL 17")
+    withdraw(w, other)
+    current = revise(w, "Use PostgreSQL 18")
+    # So is a late conclusion about another subject; the candidate still awaits review.
+    assert conclude(w, other, "late-2", "reject") == ["review_evidence_imported"]
+    assert standing() == ("PLAN_APPROVED", first, "pending")
+    assert export(w, "change-b", "plan")["data"]["subject_id"] == current
+    assert conclude(w, current, "first", "reject") == [
+        "review_evidence_imported", "plan_rejected"]
+    assert conclude(w, current, "second", "approve", code=2) == []
+    assert standing() == ("PLAN_APPROVED", first, "rejected")
+    assert conclude(w, current, "second", "approve", supersedes="first") == [
+        "review_evidence_imported", "plan_approved"]
+    assert standing() == ("PLAN_APPROVED", current, None)
 
 
 def test_export_refusal_names_why_no_plan_awaits_review(use_workspace):
