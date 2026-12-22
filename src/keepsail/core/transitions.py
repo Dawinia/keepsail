@@ -55,8 +55,8 @@ _TRANSITIONS: dict[tuple[str, str], str] = {
     ("AWAITING_PLAN_REVIEW", "review_verdict_recorded"): "AWAITING_PLAN_REVIEW",
     # Conclusions on a revision of an approved plan, submitted before or after
     # implementation starts.  An approval replaces the effective approval.  The
-    # table only describes the state effect; in PLAN_APPROVED the shared emit
-    # validator requires a submitted revision.
+    # table only describes the state effect; which conclusion may take effect is
+    # decided by the shared emit validator, by one rule for every state.
     ("PLAN_APPROVED", "plan_approved"): "PLAN_APPROVED",
     ("PLAN_APPROVED", "plan_rejected"): "PLAN_APPROVED",
     ("IMPLEMENTATION_IN_PROGRESS", "plan_approved"): "IMPLEMENTATION_IN_PROGRESS",

@@ -269,10 +269,13 @@ def export_refusal(w: Workspace) -> str:
     return export(w, "change-b", "plan", code=2)["errors"][0]["message"]
 
 
-@pytest.mark.parametrize("lifecycle", [
+REVISION_STATES = [
     "PLAN_APPROVED", "IMPLEMENTATION_IN_PROGRESS", "AWAITING_CODE_REVIEW",
     "CODE_REVIEW_REJECTED", "READY_TO_MERGE",
-])
+]
+
+
+@pytest.mark.parametrize("lifecycle", REVISION_STATES)
 def test_a_revision_awaiting_review_is_exported_in_every_state(use_workspace, lifecycle):
     """#180: whether a plan awaits review does not depend on the lifecycle state."""
     w = use_workspace
@@ -429,12 +432,9 @@ def file_evidence(w: Workspace, subject: str, eid: str, decision: str,
         "historical_only": False}))
 
 
-@pytest.mark.parametrize("superseded,latest", [("approve", "reject"), ("reject", "approve")])
-def test_a_superseded_conclusion_takes_no_effect_in_plan_approved(use_workspace, superseded,
-                                                                  latest):
-    w = use_workspace
-    first = approve_first_plan(w)
-    candidate = revise(w)
+def assert_only_the_latest_takes_effect(w: Workspace, candidate: str, superseded: str,
+                                        latest: str) -> None:
+    """File two conclusions on CANDIDATE; the writer takes only the latest one's milestone."""
     file_evidence(w, candidate, "old", superseded)
     file_evidence(w, candidate, "new", latest, supersedes="old")
     before = state(w, "change-b")
@@ -445,23 +445,53 @@ def test_a_superseded_conclusion_takes_no_effect_in_plan_approved(use_workspace,
     assert state(w, "change-b") == before
     changes.emit(w.root, direct_milestone(w, "new"))
     after = state(w, "change-b")
-    assert after.current_state == "PLAN_APPROVED"
     if latest == "approve":
         assert after.effective_approval["subject_id"] == candidate
         assert after.effective_approval["evidence_id"] == "new"
         assert after.pending_revision is None
     else:
         assert after.effective_approval == before.effective_approval
-        assert after.effective_approval["subject_id"] == first
         assert after.pending_revision["status"] == "rejected"
 
 
+@pytest.mark.parametrize("lifecycle", REVISION_STATES)
+@pytest.mark.parametrize("superseded,latest", [("approve", "reject"), ("reject", "approve")])
+def test_a_superseded_conclusion_on_a_revision_takes_no_effect(use_workspace, lifecycle,
+                                                               superseded, latest):
+    w = use_workspace
+    first = approve_first_plan(w)
+    advance(w, lifecycle)
+    assert_only_the_latest_takes_effect(w, revise(w), superseded, latest)
+    after = state(w, "change-b")
+    if latest == "approve":
+        assert after.current_state == ("PLAN_APPROVED" if lifecycle == "PLAN_APPROVED"
+                                       else "IMPLEMENTATION_IN_PROGRESS")
+    else:
+        assert after.current_state == lifecycle
+        assert after.effective_approval["subject_id"] == first
+
+
+@pytest.mark.parametrize("superseded,latest,expected", [
+    ("approve", "reject", "PLAN_REJECTED"), ("reject", "approve", "PLAN_APPROVED")])
+def test_a_superseded_conclusion_on_a_first_plan_takes_no_effect(use_workspace, superseded,
+                                                                 latest, expected):
+    w = use_workspace
+    deliver(w, "change-b", "[src/db/a.py]")
+    plan_ready(w, "change-b", "[src/db/a.py]")
+    submitted = state(w, "change-b")
+    assert submitted.current_state == "AWAITING_PLAN_REVIEW"
+    assert_only_the_latest_takes_effect(
+        w, submitted.pending_revision["subject"]["subject_id"], superseded, latest)
+    assert state(w, "change-b").current_state == expected
+
+
+@pytest.mark.parametrize("lifecycle", REVISION_STATES)
 @pytest.mark.parametrize("decision", ["approve", "reject"])
-def test_a_withdrawn_revision_takes_no_direct_conclusion_in_plan_approved(use_workspace,
-                                                                          decision):
+def test_a_withdrawn_revision_takes_no_direct_conclusion(use_workspace, lifecycle, decision):
     """The writer itself refuses the milestone, not only `review import`."""
     w = use_workspace
     first = approve_first_plan(w)
+    advance(w, lifecycle)
     candidate = revise(w)
     withdraw(w, candidate)
     assert conclude(w, candidate, "late", decision) == ["review_evidence_imported"]
@@ -474,7 +504,8 @@ def test_a_withdrawn_revision_takes_no_direct_conclusion_in_plan_approved(use_wo
         changes.emit(w.root, event)
     assert change_log(w.root, "change-b").read_bytes() == raw
     after = state(w, "change-b")
-    assert after.current_state == "PLAN_APPROVED"
+    assert after == before
+    assert after.current_state == lifecycle
     assert after.pending_revision["status"] == "withdrawn"
     assert after.effective_approval == before.effective_approval
     assert after.effective_approval["subject_id"] == first
