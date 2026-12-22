@@ -6,7 +6,7 @@ depends on whether Git already holds the merge (``core.merged_change``). ``next_
 puts the two together. ``status``, ``change resume``, the session starts and the edit
 gate ask here and only differ in how they show it.
 
-Nothing here decides an edit, writes anything or raises.
+Nothing here decides an edit, writes an event or raises.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from pathlib import Path
 from keepsail.core.merged_change import archive_command, find_merge
 from keepsail.core.state import ChangeState
 from keepsail.gates.decisions import SUGGESTIONS
-from keepsail.store import governing
+from keepsail.store import governing, merge_results
 
 __all__ = ["NextStep", "merged_changes", "next_step"]
 
@@ -38,7 +38,7 @@ class NextStep:
 
 def next_step(root: Path, state: ChangeState) -> NextStep:
     usual = SUGGESTIONS.get(state.current_state)
-    finding = find_merge(root, state)
+    finding = find_merge(root, state, merge_results)
     if finding is None:
         return NextStep(usual)
     command = archive_command(root, state.change_id, finding.commit) if finding.commit else None

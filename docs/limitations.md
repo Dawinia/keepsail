@@ -41,6 +41,12 @@ conclusions follow that host semantics. Whether branch protection requires
 those jobs is the host's responsibility. A candidate cannot upgrade an old
 trusted verifier.
 
+**The bundled CI workflow:** GitHub runs a `pull_request` workflow as the PR has
+it. A PR that edits `.github/workflows/keepsail.yml` can therefore change which
+keepsail is installed (`KEEPSAIL_PACKAGE`) or what a job runs. Keepsail does not
+prevent this: have a person review every PR that changes files under `.github/`,
+for example with a `CODEOWNERS` entry and required code-owner review.
+
 **What the edit gate's answer covers:** The gate asks which unfinished Change
 governs, from the Changes' own logs. Its answer stays right after an interruption
 at any single point, with keepsail processes running at the same time, and with

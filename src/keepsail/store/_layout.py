@@ -55,6 +55,11 @@ def change_summary(root: Path, change_id: str) -> Path:
     return change_dir(root, change_id) / SUMMARY_FILE
 
 
+def merge_result(root: Path, change_id: str) -> Path:
+    """Whether its delivery is on the target branch (a cache: `merge_results`)."""
+    return change_dir(root, change_id) / "merge.json"
+
+
 def completion_journal(root: Path, change_id: str) -> Path:
     return change_dir(root, change_id) / "operation-logs" / "completion-transaction-pending.json"
 

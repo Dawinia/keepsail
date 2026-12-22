@@ -631,7 +631,8 @@ When the PR opens, the CI workflow runs five jobs:
 3. **`attest-verify`** — runs `keepsail attest verify --base ... --head ...`
    and blocks unless every changed file is covered by a compliant delivery
    record and every required check has a passing conclusion for exactly this
-   content. The policy and the required checks come from the base commit. The
+   content. The policy and the required checks come from the base commit; the
+   workflow file itself comes from the PR (see [limitations](limitations.md)). The
    job does not run your checks again. To have CI run one, declare it with a
    `ci` source, run it in your own job, and record its conclusion with
    `keepsail checks import`.

@@ -50,7 +50,8 @@ produced by a **pure fold** over the Change's log (`compute_target_state`), and 
 finished Changes (`changes/.finished.json`) records a fact that cannot expire, since no event
 leaves a terminal state. Neither can make a Change look absent: a summary that is damaged
 anywhere (its checksum tells), stale or of another form is re-folded, and a Change missing
-from the list is only read once more. Any state can be reproduced by replaying the log
+from the list is only read once more. A third cache, `merge.json`, keeps whether the Change's
+delivery was found on the target branch, for exactly one target commit and completion. Any state can be reproduced by replaying the log
 (`keepsail state rebuild`), which is also how correctness is checked (`state verify`).
 This is the backbone that makes the gates trustworthy — there is no hidden mutable state
 for an agent to corrupt; the trail is the truth.
@@ -109,7 +110,8 @@ Two enforcement paths, sorted by how hard they are:
   five jobs — `pr-decorate`, `pr-validate`, `attest-verify`, `decision-check` and
   `doc-check`. The gates that actually guard `main` are the last four. They run a
   pinned keepsail release, set in one place in that file; policy and required checks
-  are read from the base commit. CI does not run the project's checks again:
+  are read from the base commit, while the workflow file is the PR's own
+  (see `docs/limitations.md`). CI does not run the project's checks again:
   `attest-verify` requires their recorded conclusions.
   When branch protection makes these required, the hard guarantees live here. The
   hot-path is the cooperative-agent early-warning; CI is the floor.

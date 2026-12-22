@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from keepsail.core import merged_change
+from keepsail.gates.next_step import next_step
 from keepsail.store.context import bind_startup
 from tests.integration.lifecycle.policy_repo import OWNER_PROCESS, PolicyRepo, git, v2_policy
 
@@ -253,8 +254,14 @@ def test_every_place_names_the_commit_and_a_command_that_archives(
 
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    _run_as_printed(command, elsewhere, [_bash(), "-c"])
-    _assert_archived(delivered, merged)
+    records, kept = delivered.harness / "changes", tmp_path / "kept"
+    shutil.copytree(records, kept)
+    for name, [printed] in commands.items():
+        shutil.rmtree(records)
+        shutil.copytree(kept, records)
+        assert _log(delivered) == before, name
+        _run_as_printed(printed, elsewhere, [_bash(), "-c"])
+        _assert_archived(delivered, merged)
     assert "on-merge" not in _run(delivered.root, "keepsail", "status", "--all").stdout
 
 
@@ -353,7 +360,7 @@ def test_a_later_completion_is_not_taken_for_the_merged_one(
 
 
 def test_a_shallow_history_gives_the_reason_instead_of_a_guess(delivered: PolicyRepo) -> None:
-    _merge_on_host(delivered)
+    merged = _merge_on_host(delivered)
     _later_commit(delivered)
     origin = (delivered.root.parent / "origin.git").as_uri()
     git(delivered.root, "remote", "set-url", "origin", origin)
@@ -366,6 +373,8 @@ def test_a_shallow_history_gives_the_reason_instead_of_a_guess(delivered: Policy
     [entry] = json.loads(_run(delivered.root, "keepsail", "--json", "status").stdout)[
         "data"]["changes"]
     assert entry["merged"]["commit"] is None and entry["merged"]["reason"]
+    git(delivered.root, "fetch", "-q", "--unshallow", "origin")
+    assert merged in _run(delivered.root, "keepsail", "status").stdout
 
 
 def test_git_trouble_changes_neither_the_gate_nor_the_reads(delivered: PolicyRepo) -> None:
@@ -428,6 +437,42 @@ def test_only_local_git_reads_are_used(
     assert used <= {"cat-file", "for-each-ref", "ls-tree", "rev-list", "rev-parse",
                     "symbolic-ref"}, used
     assert "GIT_NO_LAZY_FETCH" not in os.environ
+
+
+def test_a_settled_answer_is_reused_until_what_it_depends_on_changes(
+    delivered: PolicyRepo, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looked: list[str] = []
+    look = merged_change._look
+
+    def counted(root: Path, change_id: str, completion: str, tip: str) -> str | None:
+        looked.append(tip)
+        return look(root, change_id, completion, tip)
+
+    monkeypatch.setattr(merged_change, "_look", counted)
+    state = delivered.state(SLUG)
+
+    def commit() -> str | None:
+        step = next_step(delivered.root, state)
+        return step.merged["commit"] if step.merged else None
+
+    assert [commit(), commit()] == [None, None] and len(looked) == 1  # not merged yet
+    merged = _merge_on_host(delivered)
+    git(delivered.root, "fetch", "-q", "origin")
+    assert [commit(), commit()] == [merged, merged] and len(looked) == 2
+    _later_commit(delivered)
+    git(delivered.root, "fetch", "-q", "origin")
+    assert [commit(), commit()] == [merged, merged] and len(looked) == 3
+
+    kept = delivered.harness / "changes" / SLUG / "merge.json"
+    whole = kept.read_text(encoding="utf-8")
+    for damaged in ("", "{", "[]", whole.replace(merged, "0" * len(merged)),
+                    whole.replace("merge-result/v1", "merge-result/v0")):
+        kept.write_text(damaged, encoding="utf-8")
+        before = len(looked)
+        assert commit() == merged and len(looked) == before + 1, damaged
+    state.completion_event_id = "another-completion"
+    assert commit() is None
 
 
 def test_only_the_next_step_query_looks_for_a_merge() -> None:

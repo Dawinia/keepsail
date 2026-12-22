@@ -81,7 +81,9 @@ jobs:
   # (catches edits that bypassed any agent's edit-time hook). fetch-depth: 0 is
   # required so the base...head merge-base is reachable. The policy and the
   # required checks are read from the base commit, and the working tree is the
-  # base's too, so nothing the PR changes configures its own verifier. BASE/HEAD
+  # base's too, so a PR cannot loosen the policy or checks it is judged by. It
+  # can still edit this workflow file, because GitHub runs the PR's own copy:
+  # have a person review every PR that changes files under .github/. BASE/HEAD
   # SHAs are mapped through env: (never raw ${{ }} in run) per the
   # script-injection guard. The verifier runs without a network.
   attest-verify:
