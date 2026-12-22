@@ -11,6 +11,7 @@ Gate contract; this gate may change in v0.2 without backwards compatibility.
 from __future__ import annotations
 
 import glob
+from collections.abc import Callable
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -71,7 +72,8 @@ class PreToolUseGate(Gate):
 
     def __init__(self, plan_path_patterns: list[str] | None = None,
                  entry_context: EntryReadiness | None = None,
-                 bound_change: str | None = None) -> None:
+                 bound_change: str | None = None,
+                 next_step: Callable[[ChangeState], str | None] | None = None) -> None:
         """`plan_path_patterns` come from `core.plan_paths.load_plan_paths` (already
         validated: each contains `{slug}` and ends in `.md`). Injected rather than
         read here so the gate stays pure and testable. Default `None` keeps every
@@ -85,12 +87,16 @@ class PreToolUseGate(Gate):
         anyway as belt-and-braces, since the attribute remains reachable.
 
         `bound_change` is the Change the decision is about when that is known although
-        its state is not (its records cannot be read): its scratch area stays writable."""
+        its state is not (its records cannot be read): its scratch area stays writable.
+
+        `next_step` answers what to do next about the Change (`gates.next_step`), which
+        may take more than its state. It only words the answer, after the decision."""
         self._plan_path_patterns = (
             list(plan_path_patterns) if isinstance(plan_path_patterns, list) else []
         )
         self._entry_context = entry_context
         self._bound_change = bound_change
+        self._next_step = next_step or (lambda state: SUGGESTIONS.get(state.current_state))
 
     # Allowances are hard-coded path whitelists compared AFTER canonicalization —
     # never derived from gitignore status.
@@ -224,5 +230,5 @@ class PreToolUseGate(Gate):
             decision=decision,
             reason=reason,
             blocked_action=blocked,
-            suggested_action=SUGGESTIONS.get(state.current_state),
+            suggested_action=self._next_step(state),
         )

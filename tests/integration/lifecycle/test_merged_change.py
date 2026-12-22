@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -400,18 +401,24 @@ def test_the_next_change_does_not_hide_the_merged_one(delivered: PolicyRepo) -> 
         assert "next-work" in named and "on-merge" not in named, named
 
 
+@pytest.mark.parametrize("through_a_tag", [False, True])
 def test_only_local_git_reads_are_used(
-    delivered: PolicyRepo, monkeypatch: pytest.MonkeyPatch,
+    delivered: PolicyRepo, monkeypatch: pytest.MonkeyPatch, through_a_tag: bool,
 ) -> None:
     merged = _merge_on_host(delivered)
     git(delivered.root, "fetch", "-q", "origin")
+    if through_a_tag:
+        git(delivered.root, "tag", "-a", "-m", "tagged", "tagged", "origin/main")
+        git(delivered.root, "update-ref", "refs/remotes/origin/main",
+            git(delivered.root, "rev-parse", "refs/tags/tagged"))
+    monkeypatch.delenv("GIT_NO_LAZY_FETCH", raising=False)
     state = delivered.state(SLUG)
     used: set[str] = set()
     original = subprocess.Popen.__init__
 
     def spy(self: Any, args: Any, *rest: Any, **options: Any) -> None:
         assert args[0] == "git", args
-        assert options["env"]["GIT_NO_LAZY_FETCH"] == "1", args
+        assert (options.get("env") or os.environ)["GIT_NO_LAZY_FETCH"] == "1", args
         used.add(args[1])
         original(self, args, *rest, **options)
 
@@ -420,3 +427,12 @@ def test_only_local_git_reads_are_used(
     assert finding is not None and finding.commit == merged
     assert used <= {"cat-file", "for-each-ref", "ls-tree", "rev-list", "rev-parse",
                     "symbolic-ref"}, used
+    assert "GIT_NO_LAZY_FETCH" not in os.environ
+
+
+def test_only_the_next_step_query_looks_for_a_merge() -> None:
+    """Every surface asks ``gates.next_step``, so none can miss or reword the answer."""
+    source = Path(merged_change.__file__).parents[1]
+    users = {path.relative_to(source).as_posix() for path in source.rglob("*.py")
+             if re.search(r"\b(find_merge|merged_change)\b", path.read_text(encoding="utf-8"))}
+    assert users == {"core/merged_change.py", "gates/next_step.py"}

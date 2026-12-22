@@ -40,7 +40,6 @@ from keepsail.core.events import (
     parse_event_line,
 )
 from keepsail.core.identity import resolve_identity
-from keepsail.core.merged_change import MergeFinding, find_merge, merge_details, merge_notice
 from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
@@ -50,6 +49,7 @@ from keepsail.core.slug import SlugError, validate_slug
 from keepsail.core.state import STATES, ChangeState
 from keepsail.core.ulid import new_event_id
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
+from keepsail.gates.next_step import NextStep, merged_changes, next_step
 from keepsail.store import changes
 from keepsail.store.changes import ChangeLog, LogSwitchError, LogUnreadable, NotEstablished
 
@@ -318,13 +318,15 @@ def _event_to_dict(ev: Event) -> dict[str, Any]:
     return asdict(ev)
 
 
-def _merge_lines(root: Path, own: MergeFinding | None, others: list[MergeFinding]) -> list[str]:
+def _merge_lines(steps: list[NextStep]) -> list[str]:
     """What the session must know about Changes that were merged but not archived here."""
     lines: list[str] = []
-    for finding in ([own] if own is not None else []) + others:
-        notice = merge_notice(root, finding)
-        lines += ([notice, ""] if notice else
-                  [f"Whether {finding.change_id} was merged cannot be told: {finding.reason}", ""])
+    for step in steps:
+        if step.is_merged:
+            lines += [str(step.text), ""]
+        elif step.merged is not None:
+            lines += [f"Whether {step.merged['change_id']} was merged cannot be told: "
+                      f"{step.merged['reason']}", ""]
     return ["## Merged but not archived", *lines] if lines else []
 
 
@@ -439,8 +441,8 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
             click.echo(format_error(subcommand="change resume", message=str(exc)), err=True)
         sys.exit(code)
     recent = _tail_events_for_change(log, slug, limit=_RESUME_RECENT_EVENT_LIMIT)
-    merged = find_merge(root, cs)
-    others = changes.merged_changes(root, besides=slug) if list_others else []
+    own = next_step(root, cs)
+    others = merged_changes(root, besides=slug) if list_others else []
     if ctx.obj.get("json"):
         click.echo(
             json_envelope(
@@ -454,8 +456,8 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
                     "last_event_type": cs.last_event_type,
                     "last_event_at": cs.last_event_at,
                     "scope": cs.scope,
-                    "merged": merge_details(root, merged),
-                    "other_merged": [merge_details(root, other) for other in others],
+                    "merged": own.merged,
+                    "other_merged": [other.merged for other in others],
                     "recent_events": [_event_to_dict(ev) for ev in recent],
                     # v0.1 contract: always []. Phase 8+ wires sensor backlog.
                     # TODO(phase-8): wire SensorBacklog.pending_for(slug)
@@ -468,7 +470,7 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
         # An agent's session-start hook reads this as UTF-8 whatever the code page is.
         if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
             sys.stdout.reconfigure(encoding="utf-8")
-        text = _render_resume_markdown(cs, recent, _merge_lines(root, merged, others))
+        text = _render_resume_markdown(cs, recent, _merge_lines([own, *others]))
         if knowledge["coverage"] != "not_recorded":
             from keepsail.core.knowledge import render_knowledge
 

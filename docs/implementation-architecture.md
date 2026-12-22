@@ -79,8 +79,9 @@ state × event transition table is generated into
 The lifecycle is **plain-mode complete via the CLI** (`change start`, `plan ready`,
 `review import`, `implementation start|record`, `done`, `attest write`, and
 `on-merge`). `on-merge` is run by a person in the checkout that holds the Change's
-log. `core.merged_change` only detects the merge, from fetched Git objects, and
-`status`, `change resume`, session starts and the edit gate show the command. Review execution is outside the core: an owner-recognized external
+log. `core.merged_change` only detects the merge, from fetched Git objects;
+`gates.next_step` puts that together with the Change's state into the one answer to
+what is next, which `status`, `change resume`, session starts and the edit gate show. Review execution is outside the core: an owner-recognized external
 process produces a structured conclusion, and keepsail imports the exact
 subject, conclusion, and provenance; no retained original is required. There is no active
 producer, model profile, round, retry, or TTY reviewer executor. A skipped

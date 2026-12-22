@@ -114,18 +114,10 @@ def _format_block(reason: str, suggested: str | None) -> str:
     return f"keepsail: BLOCK ({reason}).{next_step}{separator}{_HALT_HINT}"
 
 
-def _tell_merge(root: Path, result: GateResult, state: ChangeState | None) -> GateResult:
-    """The same block; when the Change was already merged, its next step is to archive it."""
-    from keepsail.gates.decisions import SUGGESTIONS
+def _what_next(root: Path, state: ChangeState) -> str | None:
+    from keepsail.gates.next_step import next_step
 
-    if (state is None or state.current_state != "READY_TO_MERGE"
-            or result.suggested_action != SUGGESTIONS["READY_TO_MERGE"]):
-        return result
-    from keepsail.core.merged_change import find_merge, merge_notice
-
-    finding = find_merge(root, state)
-    notice = merge_notice(root, finding) if finding is not None else None
-    return replace(result, suggested_action=notice) if notice else result
+    return next_step(root, state).text
 
 
 def main() -> None:  # console_script entry
@@ -343,12 +335,13 @@ def decide_codex_edit(root: Path, session: str, turn: str, tool: str,
             return blocked, state
         patterns = patterns_for_state(root, state, PLAN_PATH_ALLOW_STATES)
         gate = PreToolUseGate(plan_path_patterns=patterns, entry_context=readiness,
-                              bound_change=entry["change_id"])
+                              bound_change=entry["change_id"],
+                              next_step=lambda state: _what_next(root, state))
         for path in paths:
             result = gate.decide(ProposedAction(kind="edit", file=path, resolved_path=path),
                                  state, [])
             if result.decision is GateDecision.BLOCK:
-                return _tell_merge(root, result, state), state
+                return result, state
         return (replace(result, notice=outside.notice) if outside else result), state
     except Exception as exc:  # no failure on the way to a decision may allow the edit
         return GateResult(
@@ -456,8 +449,10 @@ def decide_edit(
         # docstring in `core/plan_paths.py`.
         patterns = patterns_for_state(root, state, PLAN_PATH_ALLOW_STATES)
         result = PreToolUseGate(plan_path_patterns=patterns, entry_context=entry_context,
-                                bound_change=change_id).decide(action, state, [])
-        return _tell_merge(root, result, state), change_id, state
+                                bound_change=change_id,
+                                next_step=lambda state: _what_next(root, state),
+                                ).decide(action, state, [])
+        return result, change_id, state
     except Exception as exc:
         # The state is not known then; where the file is may be.
         return located or GateResult(

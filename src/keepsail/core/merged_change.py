@@ -19,18 +19,16 @@ from __future__ import annotations
 
 import os
 import shlex
-import subprocess
 import sys
-import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from keepsail.core.scope_match import _git_bytes
 from keepsail.core.state import ChangeState
 
-__all__ = ["MergeFinding", "archive_command", "find_merge", "merge_details", "merge_notice"]
-
-# The edit gate asks too, and its host stops a hook after a few seconds.
-_SECONDS = 4.0
+__all__ = ["MergeFinding", "archive_command", "find_merge"]
 
 
 @dataclass(frozen=True)
@@ -44,28 +42,20 @@ class MergeFinding:
     reason: str | None = None
 
 
-class _Unknown(RuntimeError):
-    pass
-
-
-class _LocalGit:
-    """Git commands that only read what this repository already has, within one deadline."""
-
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        self.deadline = time.monotonic() + _SECONDS
-        self.env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
-
-    def __call__(self, *args: str) -> bytes:
-        try:
-            return subprocess.run(
-                ["git", *args], cwd=self.root, env=self.env, stdin=subprocess.DEVNULL,
-                capture_output=True, check=True,
-                timeout=max(0.1, self.deadline - time.monotonic())).stdout
-        except subprocess.TimeoutExpired as exc:
-            raise _Unknown(f"`git {args[0]}` took too long") from exc
-        except (OSError, subprocess.CalledProcessError) as exc:
-            raise _Unknown(f"`git {args[0]}` failed") from exc
+@contextmanager
+def _only_local_objects() -> Iterator[None]:
+    """Every Git command started meanwhile, by whichever module, reads only what this
+    repository already has: a partial clone does not fetch what it lacks."""
+    name = "GIT_NO_LAZY_FETCH"
+    before = os.environ.get(name)
+    os.environ[name] = "1"
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ[name]
+        else:
+            os.environ[name] = before
 
 
 def find_merge(root: Path, state: ChangeState) -> MergeFinding | None:
@@ -76,41 +66,44 @@ def find_merge(root: Path, state: ChangeState) -> MergeFinding | None:
         return None
     if state.completion_event_id is None or state.current_code_subject is None:
         return None  # completed without a frozen subject: it cannot have a delivery record
-    target: str | None = None
     try:
-        from keepsail.core.approval import resolve_contract_base_ref
-        from keepsail.core.attestation_v4 import attestation_path, parse_v4_line
-
-        git = _LocalGit(root)  # its deadline covers finding the target branch too
-        ref, tip = resolve_contract_base_ref(root, seconds=_SECONDS)
-        target = _shown(ref)
-        path = attestation_path(state.change_id)
-        listed = git("ls-tree", "-z", tip, "--", path)
-        if not listed:
-            return None
-        blob = listed.split(b"\t", 1)[0].split()[2].decode("ascii")
-        record = parse_v4_line(git("cat-file", "blob", blob))
-        delivered = [event["source_event_id"] for event in record["lifecycle"]["lifecycle"]
-                     if event["type"] == "implementation_complete"]
-        if delivered != [state.completion_event_id]:
-            return None
-        commit = git("rev-list", "--first-parent", "-1", tip, "--", path).decode("ascii").strip()
-        if not commit:
-            raise _Unknown("no commit on the target branch accounts for the delivery record")
-        _require_known_parents(git, commit)
-        return MergeFinding(state.change_id, target, commit)
+        with _only_local_objects():
+            return _find(root, state)
     except Exception as exc:  # a hint must not fail the command or the gate that shows it
-        return MergeFinding(state.change_id, target, reason=str(exc) or type(exc).__name__)
+        return MergeFinding(state.change_id, reason=str(exc) or type(exc).__name__)
 
 
-def _require_known_parents(git: _LocalGit, commit: str) -> None:
+def _find(root: Path, state: ChangeState) -> MergeFinding | None:
+    from keepsail.core.approval import resolve_contract_base_ref
+    from keepsail.core.attestation_v4 import attestation_path, parse_v4_line
+    from keepsail.core.git_objects import optional_blob_id
+
+    ref, tip = resolve_contract_base_ref(root)
+    path = attestation_path(state.change_id)
+    blob = optional_blob_id(root, tip, path)
+    if blob is None:
+        return None
+    # A process of its own: the shared batch reader may have been started before, without
+    # the restriction to local objects, or would keep it for what is read afterwards.
+    record = parse_v4_line(_git_bytes(root, "cat-file", "blob", blob))
+    delivered = [event["source_event_id"] for event in record["lifecycle"]["lifecycle"]
+                 if event["type"] == "implementation_complete"]
+    if delivered != [state.completion_event_id]:
+        return None
+    commit = _git_bytes(root, "rev-list", "--first-parent", "-1", tip, "--", path)
+    merged = commit.decode("ascii").strip()
+    if _history_is_cut_at(root, merged):
+        return MergeFinding(state.change_id, _shown(ref), reason=(
+            "the delivery record is on the target branch, but this shallow clone lacks the "
+            "history that tells which commit merged it; run `git fetch --unshallow`"))
+    return MergeFinding(state.change_id, _shown(ref), merged)
+
+
+def _history_is_cut_at(root: Path, commit: str) -> bool:
     """At the edge of a shallow clone a commit seems to add every file it contains."""
-    header = git("cat-file", "commit", commit).split(b"\n\n", 1)[0]
+    header = _git_bytes(root, "cat-file", "commit", commit).split(b"\n\n", 1)[0]
     has_parent = any(line.startswith(b"parent ") for line in header.split(b"\n"))
-    if has_parent and not git("rev-list", "--parents", "-1", commit).split()[1:]:
-        raise _Unknown("the delivery record is on the target branch, but this shallow clone "
-                       "lacks the history that tells which commit merged it; run "
-                       "`git fetch --unshallow`")
+    return has_parent and not _git_bytes(root, "rev-list", "--parents", "-1", commit).split()[1:]
 
 
 def _shown(ref: str) -> str:
@@ -142,23 +135,3 @@ def archive_command(root: Path, change_id: str, commit: str) -> str:
     Windows). It is valid in PowerShell too while no part of it needs quoting."""
     return shlex.join([*_program(), "--workspace", root.resolve().as_posix(), "on-merge",
                        "--commit", commit, "--change", change_id])
-
-
-def merge_notice(root: Path, finding: MergeFinding) -> str | None:
-    """What a person must be told about a merged Change; None when no merge was found.
-    The command stands alone on the last line."""
-    if finding.commit is None:
-        return None
-    return (f"Change {finding.change_id} was merged into {finding.target} in commit "
-            f"{finding.commit}, but is not archived here. To archive it, a human runs:\n"
-            f"{archive_command(root, finding.change_id, finding.commit)}")
-
-
-def merge_details(root: Path, finding: MergeFinding | None) -> dict[str, str | None] | None:
-    """The same for structured output."""
-    if finding is None:
-        return None
-    return {"change_id": finding.change_id, "target": finding.target, "commit": finding.commit,
-            "archive_command": (archive_command(root, finding.change_id, finding.commit)
-                                if finding.commit else None),
-            "reason": finding.reason}

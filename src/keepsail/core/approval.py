@@ -674,7 +674,7 @@ def _git_metadata_present(root: Path) -> bool:
     return False
 
 
-def _contract_base_candidates(root: Path, *, fresh: bool = False, seconds: float | None = None
+def _contract_base_candidates(root: Path, *, fresh: bool = False
                                ) -> tuple[tuple[str, str, str], ...]:
     """The trusted refs and their object identities, resolved once per operation.
 
@@ -690,13 +690,12 @@ def _contract_base_candidates(root: Path, *, fresh: bool = False, seconds: float
 
     cache = active_cache()
     if cache is None or fresh:
-        return _read_contract_base_candidates(root, seconds)
+        return _read_contract_base_candidates(root)
     return cache.pinned(("contract-base-candidates", root_key(root)),
-                        lambda: _read_contract_base_candidates(root, seconds))
+                        lambda: _read_contract_base_candidates(root))
 
 
-def _read_contract_base_candidates(root: Path, seconds: float | None = None
-                                    ) -> tuple[tuple[str, str, str], ...]:
+def _read_contract_base_candidates(root: Path) -> tuple[tuple[str, str, str], ...]:
     """Read current trusted refs and their object identities in one Git query."""
     try:
         if not _git_metadata_present(root):
@@ -708,8 +707,7 @@ def _read_contract_base_candidates(root: Path, seconds: float | None = None
     refs = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/heads/main")
     try:
         output = _git(root, "for-each-ref",
-                      "--format=%(refname)%09%(objectname)%09%(objecttype)%09%(symref)", *refs,
-                      local_only=True, seconds=seconds)
+                      "--format=%(refname)%09%(objectname)%09%(objecttype)%09%(symref)", *refs)
     except GitScopeError as exc:
         try:
             configured = _git_metadata_present(root)
@@ -935,15 +933,12 @@ def validate_implementation_assessment(
     return dict(value)
 
 
-def _git(root: Path, *args: str, local_only: bool = False, seconds: float | None = None) -> str:
-    """Output as Git wrote it. No text mode: it would turn a CR in a path into LF.
-    LOCAL_ONLY: a partial clone does not fetch what it lacks. SECONDS: give up then."""
+def _git(root: Path, *args: str) -> str:
+    """Output as Git wrote it. No text mode: it would turn a CR in a path into LF."""
     command = f"`git {' '.join(args)}`"
-    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"} if local_only else None
     try:
-        proc = subprocess.run(["git", *args], cwd=root, capture_output=True, check=True,
-                              env=env, timeout=seconds)
-    except (OSError, subprocess.SubprocessError) as exc:
+        proc = subprocess.run(["git", *args], cwd=root, capture_output=True, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
         raise GitScopeError(f"{command} failed: {exc}") from exc
     try:
         return proc.stdout.decode("utf-8")
@@ -961,10 +956,9 @@ def resolve_contract_base(root: Path, *, fresh: bool = False) -> str:
     return resolve_contract_base_ref(root, fresh=fresh)[1]
 
 
-def resolve_contract_base_ref(root: Path, *, fresh: bool = False,
-                              seconds: float | None = None) -> tuple[str, str]:
+def resolve_contract_base_ref(root: Path, *, fresh: bool = False) -> tuple[str, str]:
     """The base ``resolve_contract_base`` returns, with the full name of the ref it came from."""
-    for ref, oid, kind in _contract_base_candidates(root, fresh=fresh, seconds=seconds):
+    for ref, oid, kind in _contract_base_candidates(root, fresh=fresh):
         if kind == "commit":
             return ref, oid
         if kind == "tag":

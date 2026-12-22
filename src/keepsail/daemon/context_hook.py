@@ -63,21 +63,18 @@ def _supplied(knowledge: dict[str, Any]) -> list[dict[str, Any]]:
 def merge_hint(root: Path, state: ChangeState | None = None) -> dict[str, Any]:
     """What a session start must say about Changes merged but not archived here: the
     session's own Change STATE, and without one every such Change."""
-    from keepsail.core.merged_change import find_merge, merge_details
+    from keepsail.gates.next_step import merged_changes, next_step
 
-    if state is not None:
-        found = find_merge(root, state)
-        findings = [] if found is None else [found]
-    else:
-        findings = changes.merged_changes(root)
-    if not findings:
+    steps = merged_changes(root) if state is None else [next_step(root, state)]
+    found = [step.merged for step in steps if step.merged is not None]
+    if not found:
         return {}
     hint: dict[str, Any] = {
-        "merged_not_archived": [merge_details(root, finding) for finding in findings[:5]],
+        "merged_not_archived": found[:5],
         "merged_instructions": "Tell the human; the human runs archive_command.",
     }
-    if len(findings) > 5:
-        hint["merged_not_shown"] = f"{len(findings) - 5} more; run `keepsail status --all`"
+    if len(found) > 5:
+        hint["merged_not_shown"] = f"{len(found) - 5} more; run `keepsail status --all`"
     return hint
 
 
