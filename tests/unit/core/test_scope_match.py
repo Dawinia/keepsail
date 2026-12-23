@@ -23,7 +23,8 @@ from tests.git_names import SPECIAL_NAMES, commit_names
 
 
 def _git(ws: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=ws, check=True, capture_output=True, text=True)
+    subprocess.run(["git", *args], cwd=ws, check=True, capture_output=True, text=True,
+                   encoding="utf-8")
 
 
 def _repo(ws: Path) -> None:
@@ -43,7 +44,7 @@ def test_covered_by_scope_segment_aware() -> None:
 
 def test_resolve_commit_returns_full_sha(tmp_path: Path) -> None:
     _repo(tmp_path)
-    (tmp_path / "f.py").write_text("v1\n")
+    (tmp_path / "f.py").write_text("v1\n", encoding="utf-8")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
 
@@ -56,21 +57,22 @@ def test_resolve_commit_returns_full_sha(tmp_path: Path) -> None:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     ).stdout.strip()
 
 
 def test_merge_base_excludes_changes_added_only_to_base_branch(tmp_path: Path) -> None:
     _repo(tmp_path)
-    (tmp_path / "f.py").write_text("base\n")
+    (tmp_path / "f.py").write_text("base\n", encoding="utf-8")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
     shared = resolve_commit(tmp_path)
     _git(tmp_path, "checkout", "-qb", "feature")
-    (tmp_path / "f.py").write_text("feature\n")
+    (tmp_path / "f.py").write_text("feature\n", encoding="utf-8")
     _git(tmp_path, "commit", "-aqm", "feature")
     feature = resolve_commit(tmp_path)
     _git(tmp_path, "checkout", "main")
-    (tmp_path / "main-only.py").write_text("main\n")
+    (tmp_path / "main-only.py").write_text("main\n", encoding="utf-8")
     _git(tmp_path, "add", "main-only.py")
     _git(tmp_path, "commit", "-qm", "main moves")
 
@@ -103,11 +105,11 @@ def test_git_show_decoding_is_explicit_utf8(tmp_path: Path, monkeypatch) -> None
 
 def test_working_tree_dirty(tmp_path: Path) -> None:
     _repo(tmp_path)
-    (tmp_path / "f.py").write_text("v1\n")
+    (tmp_path / "f.py").write_text("v1\n", encoding="utf-8")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
     assert working_tree_dirty(tmp_path, ["f.py"]) is False
-    (tmp_path / "f.py").write_text("dirty\n")
+    (tmp_path / "f.py").write_text("dirty\n", encoding="utf-8")
     assert working_tree_dirty(tmp_path, ["f.py"]) is True
 
 
@@ -123,7 +125,7 @@ def _seeded(ws: Path, quotepath: str | None) -> str:
     _repo(ws)
     if quotepath is not None:
         _git(ws, "config", "core.quotepath", quotepath)
-    (ws / "seed.txt").write_text("seed\n")
+    (ws / "seed.txt").write_text("seed\n", encoding="utf-8")
     _git(ws, "add", "-A")
     _git(ws, "commit", "-qm", "base")
     return resolve_commit(ws, "HEAD")
@@ -149,14 +151,14 @@ def test_coverage_names_staged_and_modified_paths_exactly(
     if os.name != "nt":
         names |= set(SPECIAL_NAMES) - {"back\\slash"}
     _seeded(tmp_path, quotepath)
-    (tmp_path / "已有.txt").write_text("1\n")
+    (tmp_path / "已有.txt").write_text("1\n", encoding="utf-8")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "tracked")
     _git(tmp_path, "switch", "-qc", "feature")
     for name in names:
-        (tmp_path / name).write_text("x\n")
+        (tmp_path / name).write_text("x\n", encoding="utf-8")
     _git(tmp_path, "add", "-A")
-    (tmp_path / "已有.txt").write_text("2\n")
+    (tmp_path / "已有.txt").write_text("2\n", encoding="utf-8")
 
     coverage, _basis = implementation_coverage(tmp_path)
 

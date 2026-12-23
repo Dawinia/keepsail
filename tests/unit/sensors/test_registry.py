@@ -53,7 +53,7 @@ def test_load_returns_empty_when_yaml_missing(tmp_path: Path) -> None:
 
 def test_load_builtin_by_name(tmp_path: Path) -> None:
     yml = tmp_path / "sensors.yaml"
-    yml.write_text(yaml.safe_dump({"sensors": ["stub-runner"]}))
+    yml.write_text(yaml.safe_dump({"sensors": ["stub-runner"]}), encoding="utf-8")
     sensors = load_sensors(yml)
     names = {s.name for s in sensors}
     assert "stub-runner" in names
@@ -71,7 +71,7 @@ def test_register_builtin_then_load(tmp_path: Path) -> None:
 
     register_builtin("other-builtin", _Other)
     yml = tmp_path / "sensors.yaml"
-    yml.write_text(yaml.safe_dump({"sensors": ["other-builtin"]}))
+    yml.write_text(yaml.safe_dump({"sensors": ["other-builtin"]}), encoding="utf-8")
     sensors = load_sensors(yml)
     assert len(sensors) == 1
     assert isinstance(sensors[0], _Other)
@@ -81,7 +81,7 @@ def test_load_skips_unknown_builtin_with_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     yml = tmp_path / "sensors.yaml"
-    yml.write_text(yaml.safe_dump({"sensors": ["typo-name-not-builtin"]}))
+    yml.write_text(yaml.safe_dump({"sensors": ["typo-name-not-builtin"]}), encoding="utf-8")
     with caplog.at_level(logging.WARNING):
         sensors = load_sensors(yml)
     assert sensors == []
@@ -119,7 +119,7 @@ def test_plugin_entry_is_rejected_without_executing(tmp_path: Path) -> None:
 
 def test_load_rejects_non_list_entries(tmp_path: Path) -> None:
     yml = tmp_path / "sensors.yaml"
-    yml.write_text(yaml.safe_dump({"sensors": "single-string"}))
+    yml.write_text(yaml.safe_dump({"sensors": "single-string"}), encoding="utf-8")
     with pytest.raises(ValueError, match="must be a list"):
         load_sensors(yml)
 
@@ -128,21 +128,21 @@ def test_load_rejects_non_mapping_top_level(tmp_path: Path) -> None:
     """A valid-but-non-mapping top level (bare list/scalar) → ValueError, not a
     leaked AttributeError from `cfg.get(...)`."""
     yml = tmp_path / "sensors.yaml"
-    yml.write_text("- a\n- b\n")
+    yml.write_text("- a\n- b\n", encoding="utf-8")
     with pytest.raises(ValueError, match="top level must be a mapping"):
         load_sensors(yml)
 
 
 def test_load_handles_null_top_key(tmp_path: Path) -> None:
     yml = tmp_path / "sensors.yaml"
-    yml.write_text("sensors:\n")  # null
+    yml.write_text("sensors:\n", encoding="utf-8")  # null
     # null becomes [] (default), no error
     assert load_sensors(yml) == []
 
 
 def test_load_handles_empty_yaml_file(tmp_path: Path) -> None:
     yml = tmp_path / "sensors.yaml"
-    yml.write_text("")
+    yml.write_text("", encoding="utf-8")
     assert load_sensors(yml) == []
 
 

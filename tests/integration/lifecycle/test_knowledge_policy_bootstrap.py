@@ -133,7 +133,7 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
     w.cli("done", "change-a")
     assert not w.marker.exists()  # done freezes only; the project's checks run in verify
     w.cli("verify", "change-a")
-    assert w.marker.read_text() == "validated candidate"
+    assert w.marker.read_text(encoding="utf-8") == "validated candidate"
     state = derive_state(as_log(log, "change-a", root=tmp_path))["change-a"]
     w.approve("change-a", "code", state.current_code_subject["subject_id"])
     w.cli("attest", "write", "change-a")
@@ -146,7 +146,7 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
     assert checkpoint == inactive_knowledge_checkpoint()
     att = replay(record_path)
     assert not any(json.loads(line)["type"].startswith("knowledge_")
-                   for line in att.read_text().splitlines())
+                   for line in att.read_text(encoding="utf-8").splitlines())
     git(tmp_path, "add", ".harness/attestations/v4/change-a.jsonl")
     git(tmp_path, "commit", "-qm", "retain ordinary delivery evidence")
     diff = parse_name_status(git(tmp_path, "diff", "--name-status", "main...HEAD"))

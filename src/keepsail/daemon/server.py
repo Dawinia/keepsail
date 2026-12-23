@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from keepsail.core.streams import prepare_output
 from keepsail.daemon.framework_observer import build_manager_failsafe
 from keepsail.store import daemon_files
 
@@ -158,6 +159,7 @@ def main() -> int:
 
     Exit codes: 0 clean SIGTERM · 1 crash / flock loser · 3 no .harness/.
     """
+    prepare_output()
     parser = argparse.ArgumentParser(prog="keepsail-daemon")
     parser.add_argument("--workspace", default=".", type=Path)
     args = parser.parse_args()

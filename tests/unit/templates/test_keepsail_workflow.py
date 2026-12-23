@@ -115,6 +115,7 @@ def _run_slug_step(
     return subprocess.run(
         [bash, "-eo", "pipefail", "-c", stubs + "\n" + script],
         env={**os.environ, **env}, capture_output=True, text=True, check=False,
+        encoding="utf-8",
     )
 
 
@@ -372,7 +373,7 @@ def test_trusted_baseline_command_is_executed_from_its_own_metadata(
            "HEAD_SHA": "head-subject", "PYTHONPATH": candidate.as_posix(),
            "GITHUB_REPOSITORY": "owner/project", "TARGET_REF": "refs/heads/main"}
     result = subprocess.run([bash, "-e", "-c", command], env=env,
-                            capture_output=True, text=True, check=False)
+                            capture_output=True, text=True, check=False, encoding="utf-8")
     assert result.returncode == 0, result.stderr
     assert not sentinel.exists()
     expected = [
@@ -418,6 +419,7 @@ def test_bootstrap_uses_installed_baseline_with_hostile_candidate_imports(
     site = Path(subprocess.check_output(
         [str(python), "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
         text=True,
+        encoding="utf-8",
     ).strip())
     trusted = tmp_path / ".harness-trusted-base"
     events = "BASELINE = True\n"
@@ -437,7 +439,8 @@ def test_bootstrap_uses_installed_baseline_with_hostile_candidate_imports(
                       ["-c", "user.name=Test", "-c", "user.email=test@example.com",
                        "commit", "-qm", "trusted baseline"]):
         subprocess.run(["git", *arguments], cwd=trusted, check=True)
-    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=trusted, text=True).strip()
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=trusted, text=True,
+                                  encoding="utf-8").strip()
     commands = tmp_path / "commands"
     commands.mkdir()
     wrapper = commands / "python"
@@ -461,7 +464,7 @@ def test_bootstrap_uses_installed_baseline_with_hostile_candidate_imports(
            "BASE_SHA": sha, "PYTHONPATH": candidate.as_posix()}
     command = "verifier=" + shlex.quote(commands.as_posix()) + "\n" + bootstrap
     result = subprocess.run([bash, "-e", "-c", command], cwd=tmp_path, env=env,
-                            capture_output=True, text=True, check=False)
+                            capture_output=True, text=True, check=False, encoding="utf-8")
     assert result.returncode == 0, result.stderr
     assert not sentinel.exists()
     assert "site-packages" in result.stdout

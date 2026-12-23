@@ -76,7 +76,7 @@ def test_load_missing_file_returns_empty(tmp_path: Path) -> None:
 
 def test_load_rejects_non_list_adapters_value(tmp_path: Path) -> None:
     yml = tmp_path / "adapters.yaml"
-    yml.write_text(yaml.safe_dump({"adapters": "oops"}))
+    yml.write_text(yaml.safe_dump({"adapters": "oops"}), encoding="utf-8")
     with pytest.raises(ValueError, match="must be a list"):
         load_adapters(yml)
 
@@ -87,14 +87,14 @@ def test_load_rejects_non_mapping_top_level(tmp_path: Path, body: str) -> None:
     a leaked AttributeError from `cfg.get(...)`. (Falsy shapes — empty / null /
     false / 0 — normalize to `{}` and are accepted as 'no adapters'.)"""
     yml = tmp_path / "adapters.yaml"
-    yml.write_text(body)
+    yml.write_text(body, encoding="utf-8")
     with pytest.raises(ValueError, match="top level must be a mapping"):
         load_adapters(yml)
 
 
 def test_load_rejects_non_dict_entry(tmp_path: Path) -> None:
     yml = tmp_path / "adapters.yaml"
-    yml.write_text(yaml.safe_dump({"adapters": ["bare-string"]}))
+    yml.write_text(yaml.safe_dump({"adapters": ["bare-string"]}), encoding="utf-8")
     with pytest.raises(ValueError, match="must be a dict"):
         load_adapters(yml)
 
@@ -111,7 +111,8 @@ def test_load_builtins_split_into_framework_and_agent(tmp_path: Path) -> None:
                      "version": "0.1.0", "enabled": True},
                 ]
             }
-        )
+        ),
+        encoding="utf-8",
     )
     frameworks, agents = load_adapters(yml)
     assert [type(f) for f in frameworks] == [PlainAdapter]
@@ -130,7 +131,8 @@ def test_builtin_kind_derived_from_abc_not_yaml_type(tmp_path: Path) -> None:
                      "version": "0.1.0", "enabled": True},
                 ]
             }
-        )
+        ),
+        encoding="utf-8",
     )
     frameworks, agents = load_adapters(yml)
     assert frameworks == []
@@ -142,7 +144,8 @@ def test_unknown_builtin_raises(tmp_path: Path) -> None:
     yml.write_text(
         yaml.safe_dump(
             {"adapters": [{"name": "nope", "type": "framework", "builtin": True}]}
-        )
+        ),
+        encoding="utf-8",
     )
     with pytest.raises(ValueError, match="unknown built-in adapter"):
         load_adapters(yml)
@@ -205,7 +208,8 @@ def test_disabled_entry_skipped(tmp_path: Path) -> None:
                      "enabled": True},
                 ]
             }
-        )
+        ),
+        encoding="utf-8",
     )
     frameworks, agents = load_adapters(yml)
     assert frameworks == []  # plain was disabled, skipped
@@ -227,7 +231,8 @@ def test_duplicate_yaml_name_raises(tmp_path: Path) -> None:
                     {"name": "claude-code", "type": "agent", "builtin": True},
                 ]
             }
-        )
+        ),
+        encoding="utf-8",
     )
     with pytest.raises(ValueError, match="duplicate adapter name"):
         load_adapters(yml)

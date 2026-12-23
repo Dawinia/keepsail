@@ -116,7 +116,9 @@ def main() -> None:  # console_script entry
     # One hook invocation is one operation: reuse immutable Git facts within it,
     # exactly as every CLI subcommand does (``cli.__init__``).
     from keepsail.core.git_facts import git_fact_scope
+    from keepsail.core.streams import prepare_output
 
+    prepare_output()
     with git_fact_scope():
         _main()
 

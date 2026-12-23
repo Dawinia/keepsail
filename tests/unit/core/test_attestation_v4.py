@@ -112,7 +112,8 @@ def test_v1_risk_boundary_delivery_needs_the_matching_owner_acceptance(
     from keepsail.core import risk_boundary
 
     def git(*args):
-        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True,
+                                       encoding="utf-8").strip()
 
     recognition = {"version": "review-recognition/v1", "enabled": True, "process": {
         "id": "old", "version": "v1", "kinds": ["plan", "code"],

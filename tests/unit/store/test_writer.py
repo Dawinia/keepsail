@@ -38,7 +38,7 @@ def test_writer_appends_one_event(tmp_path: Path):
     w = ChangeWriter(tmp_path, "c1")
     events_file = w.path
     after = w.emit(_make_event("c1"))
-    lines = events_file.read_text().splitlines()
+    lines = events_file.read_text(encoding="utf-8").splitlines()
     assert after.content == events_file.read_bytes()  # returned value == the log after append
     assert len(lines) == 1
     parsed = json.loads(lines[0])
@@ -155,7 +155,7 @@ def test_writer_appends_multiple_events(tmp_path: Path):
     emitted = [_make_event("c1") for _ in range(5)]
     for event in emitted:
         w.emit(event)
-    lines = events_file.read_text().splitlines()
+    lines = events_file.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 5
     ids = [json.loads(line)["event_id"] for line in lines]
     assert ids == [e.event_id for e in emitted]  # append order preserved
@@ -173,7 +173,7 @@ def test_writer_threaded_concurrent_append_no_loss(tmp_path: Path):
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(as_completed([pool.submit(emit_one, i) for i in range(n)]))
 
-    lines = events_file.read_text().splitlines()
+    lines = events_file.read_text(encoding="utf-8").splitlines()
     assert len(lines) == n
     parsed = [json.loads(line) for line in lines]  # all parse as valid JSON
     assert len({p["event_id"] for p in parsed}) == n  # no dupes
@@ -207,7 +207,7 @@ def test_writer_multi_process_append_no_loss(tmp_path: Path):
                 framework="plain",
                 payload={{"description": "x"}},
             ))
-    """))
+    """), encoding="utf-8")
 
     procs = [
         subprocess.Popen(
@@ -223,7 +223,7 @@ def test_writer_multi_process_append_no_loss(tmp_path: Path):
             err = p.stderr.read().decode() if p.stderr else ""
             raise AssertionError(f"worker exited with {rc}: {err}")
 
-    lines = events_file.read_text().splitlines()
+    lines = events_file.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 100, f"expected 100 lines, got {len(lines)}"
     # Each line must parse cleanly (no torn writes mid-line)
     parsed = [json.loads(line) for line in lines]
@@ -257,7 +257,7 @@ def test_writer_skip_validation_bypasses_illegal(tmp_path: Path):
     # plan_ready as first event is illegal (must follow intent_declared);
     # default emit would raise EmitPreconditionError. skip_validation=True bypasses.
     w.emit(_make_event("c1", "plan_ready"), skip_validation=True)
-    assert events_file.read_text().count("\n") == 1
+    assert events_file.read_text(encoding="utf-8").count("\n") == 1
 
 
 def test_writer_skip_validation_cannot_create_authorizing_event(tmp_path: Path):
@@ -266,7 +266,7 @@ def test_writer_skip_validation_cannot_create_authorizing_event(tmp_path: Path):
     events_file = w.path
     with pytest.raises(EmitPreconditionError, match="authorizing"):
         w.emit(_make_event("c1", "plan_approved"), skip_validation=True)
-    assert not events_file.exists() or events_file.read_text() == ""
+    assert not events_file.exists() or events_file.read_text(encoding="utf-8") == ""
 
 
 def test_writer_historical_replay_is_explicit(tmp_path: Path):
@@ -277,7 +277,7 @@ def test_writer_historical_replay_is_explicit(tmp_path: Path):
         skip_validation=True,
         historical_replay=True,
     )
-    assert events_file.read_text().count("\n") == 1
+    assert events_file.read_text(encoding="utf-8").count("\n") == 1
 
 
 # F3 (review 2026-07-02): the writer is the single choke point to disk and does
@@ -297,7 +297,7 @@ def test_writer_rejects_non_string_timestamp(tmp_path: Path):
         ev = dataclasses.replace(_make_event("c1"), timestamp=bad_ts)  # type: ignore[arg-type]
         with pytest.raises(EmitPreconditionError, match="timestamp"):
             w.emit(ev, skip_validation=True)
-    assert not events_file.exists() or events_file.read_text() == ""
+    assert not events_file.exists() or events_file.read_text(encoding="utf-8") == ""
 
 
 # F4 (review 2026-07-02): emit takes a process lock on a `.events.lock` sentinel
@@ -328,7 +328,7 @@ def test_writer_accepts_empty_string_timestamp(tmp_path: Path):
     w = ChangeWriter(tmp_path, "c1")
     events_file = w.path
     w.emit(dataclasses.replace(_make_event("c1"), timestamp=""), skip_validation=True)
-    assert events_file.read_text().count("\n") == 1
+    assert events_file.read_text(encoding="utf-8").count("\n") == 1
 
 
 @pytest.mark.parametrize("listed, hint", [(["Foo"], "'Foo'"), (["something"], "another id")])

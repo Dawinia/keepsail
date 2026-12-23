@@ -23,7 +23,8 @@ def test_sync_adapter_corrupt_adapters_yaml_exits_no_config(tmp_path: Path) -> N
     """`sync --adapter X` with a syntactically-broken adapters.yaml → EXIT_NO_CONFIG
     (3) with a clear message (mirrors adapter.py's corrupt-yaml handling)."""
     (tmp_path / ".harness").mkdir()
-    (tmp_path / ".harness" / "adapters.yaml").write_text("{ this is: not: valid: yaml\n")
+    (tmp_path / ".harness" / "adapters.yaml").write_text("{ this is: not: valid: yaml\n",
+                                                         encoding="utf-8")
 
     r = CliRunner().invoke(
         main,
@@ -38,7 +39,7 @@ def test_sync_adapter_wrongshape_adapters_yaml_exits_no_config(tmp_path: Path) -
     """A wrong-shape (valid YAML but `adapters` not a list) adapters.yaml raises
     ValueError inside load_adapters → still EXIT_NO_CONFIG (3), no traceback."""
     (tmp_path / ".harness").mkdir()
-    (tmp_path / ".harness" / "adapters.yaml").write_text("adapters: not-a-list\n")
+    (tmp_path / ".harness" / "adapters.yaml").write_text("adapters: not-a-list\n", encoding="utf-8")
 
     r = CliRunner().invoke(
         main,
@@ -72,7 +73,8 @@ def test_sync_adapter_write_failure_exits_generic(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir()
     (tmp_path / ".harness" / "adapters.yaml").write_text(
         "adapters:\n"
-        "  - {name: claude-code, type: agent, builtin: true, version: 0.1.0, enabled: true}\n"
+        "  - {name: claude-code, type: agent, builtin: true, version: 0.1.0, enabled: true}\n",
+        encoding="utf-8",
     )
     (tmp_path / "AGENTS.md").mkdir()
 
@@ -142,13 +144,13 @@ def test_sync_check_drifted_agents_md_exits_validation(tmp_path: Path) -> None:
     _init_harness(tmp_path)
     agents = tmp_path / "AGENTS.md"
     render_keepsail_section(tmp_path, agents, __version__)
-    mutated = agents.read_text().replace("### File scope", "### File scope EDITED")
-    agents.write_text(mutated)
+    mutated = agents.read_text(encoding="utf-8").replace("### File scope", "### File scope EDITED")
+    agents.write_text(mutated, encoding="utf-8")
 
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "sync", "--check"])
     assert r.exit_code == 2, r.output
     assert "AGENTS.md" in r.stderr
-    assert agents.read_text() == mutated  # never written
+    assert agents.read_text(encoding="utf-8") == mutated  # never written
 
 
 def test_sync_check_with_adapter_is_rejected(tmp_path: Path) -> None:

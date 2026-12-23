@@ -1,6 +1,5 @@
 """Codex-specific actual startup and tool-return boundary; no agent runtime."""
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -134,9 +133,6 @@ def run_context_hook(event: str, cli: str | None) -> None:
              "post-tool-use": "PostToolUse", "pre-tool-use": "PreToolUse"}
     if event not in names:
         return
-    for stream in (sys.stdin, sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
     try:
         try:
             root = find_harness_root(Path.cwd())

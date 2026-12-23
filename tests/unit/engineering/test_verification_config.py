@@ -41,7 +41,7 @@ _SHIPPED_TEMPLATE = (
 
 def _write(tmp_path: Path, text: str) -> Path:
     p = tmp_path / "verification.yaml"
-    p.write_text(text)
+    p.write_text(text, encoding="utf-8")
     return p
 
 
@@ -687,7 +687,7 @@ def test_merge_file_absent_creates_with_checks(tmp_path: Path) -> None:
     p = tmp_path / ".harness" / "verification.yaml"
     assert not p.exists()
     merge_adapter_provided(p, [_check("openspec-validate", "openspec-adapter")])
-    data = yaml.safe_load(p.read_text())
+    data = yaml.safe_load(p.read_text(encoding="utf-8"))
     assert [c["id"] for c in data["adapter_provided"]] == ["openspec-validate"]
 
 
@@ -711,7 +711,7 @@ def test_merge_file_preserves_other_top_level_keys(tmp_path: Path) -> None:
         ),
     )
     merge_adapter_provided(p, [_check("openspec-validate", "openspec-adapter")])
-    data = yaml.safe_load(p.read_text())
+    data = yaml.safe_load(p.read_text(encoding="utf-8"))
     assert data["schema_version"] == 1
     assert data["checks"][0]["id"] == "tests"
     assert [c["id"] for c in data["adapter_provided"]] == ["openspec-validate"]
@@ -722,7 +722,7 @@ def test_merge_file_reinstall_idempotent_single_row(tmp_path: Path) -> None:
     p = tmp_path / ".harness" / "verification.yaml"
     merge_adapter_provided(p, [_check("openspec-validate", "openspec-adapter")])
     merge_adapter_provided(p, [_check("openspec-validate", "openspec-adapter")])
-    data = yaml.safe_load(p.read_text())
+    data = yaml.safe_load(p.read_text(encoding="utf-8"))
     assert len(data["adapter_provided"]) == 1
 
 

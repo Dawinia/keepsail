@@ -159,7 +159,7 @@ def test_install_hooks_writes_settings_entry(
 
     settings_path = tmp_path / ".claude" / "settings.local.json"
     assert settings_path.exists()
-    settings = json.loads(settings_path.read_text())
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
     cmds = _commands(settings)
     assert cmds == [_EXPECTED_COMMAND]
     # SessionStart IS wired (Task 8): `<abs keepsail> change resume`.
@@ -208,7 +208,8 @@ def test_install_hooks_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     adapter.install_hooks(tmp_path)
     adapter.install_hooks(tmp_path)
 
-    settings = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
+    settings = json.loads(
+        (tmp_path / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
     assert _commands(settings).count(_EXPECTED_COMMAND) == 1
     assert _session_commands(settings).count(_EXPECTED_SESSION_COMMAND) == 1
 
@@ -226,7 +227,7 @@ def test_install_hooks_preserves_existing_file_when_atomic_apply_fails(
     settings_path = tmp_path / ".claude" / "settings.local.json"
     settings_path.parent.mkdir(parents=True)
     pristine = json.dumps({"model": "claude-opus", "hooks": {}}, indent=2) + "\n"
-    settings_path.write_text(pristine)
+    settings_path.write_text(pristine, encoding="utf-8")
 
     monkeypatch.setattr(
         "keepsail.adapters.agent.claude_code.shutil.which",
@@ -245,7 +246,7 @@ def test_install_hooks_preserves_existing_file_when_atomic_apply_fails(
         ClaudeCodeAdapter().install_hooks(tmp_path)
 
     # Snapshot restored: byte-identical to the pre-install file.
-    assert settings_path.read_text() == pristine
+    assert settings_path.read_text(encoding="utf-8") == pristine
 
 
 def test_install_hooks_preserves_absence_when_atomic_apply_fails(
@@ -335,12 +336,13 @@ def test_on_uninstall_restores_earliest_pristine_backup(tmp_path: Path) -> None:
     """
     settings_path = tmp_path / ".claude" / "settings.local.json"
     settings_path.parent.mkdir(parents=True)
-    settings_path.write_text(json.dumps({"hooks": {"PreToolUse": ["mutated"]}}))
+    settings_path.write_text(json.dumps({"hooks": {"PreToolUse": ["mutated"]}}), encoding="utf-8")
     pristine = {"model": "claude-opus", "hooks": {}}
     # ts=100: pristine (1st merge's backup). ts=200: pristine + our PreToolUse
     # (2nd merge's backup). The earliest (100) must win.
     settings_path.with_name("settings.local.json.keepsail-backup.100").write_text(
-        json.dumps(pristine)
+        json.dumps(pristine),
+        encoding="utf-8",
     )
     settings_path.with_name("settings.local.json.keepsail-backup.200").write_text(
         json.dumps(
@@ -348,12 +350,13 @@ def test_on_uninstall_restores_earliest_pristine_backup(tmp_path: Path) -> None:
                 "model": "claude-opus",
                 "hooks": {"PreToolUse": ["ours"]},
             }
-        )
+        ),
+        encoding="utf-8",
     )
 
     ClaudeCodeAdapter().on_uninstall(tmp_path)
 
-    assert json.loads(settings_path.read_text()) == pristine
+    assert json.loads(settings_path.read_text(encoding="utf-8")) == pristine
 
 
 def test_install_then_uninstall_round_trip_restores_pristine(
@@ -373,7 +376,7 @@ def test_install_then_uninstall_round_trip_restores_pristine(
     adapter = ClaudeCodeAdapter()
     adapter.install_hooks(tmp_path)
     # Sanity: both hooks present after install.
-    settings = json.loads(settings_path.read_text())
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
     assert _commands(settings) == [_EXPECTED_COMMAND]
     assert _session_commands(settings) == [_EXPECTED_SESSION_COMMAND]
 
@@ -385,12 +388,12 @@ def test_install_then_uninstall_round_trip_restores_pristine(
 def test_on_uninstall_no_backup_is_noop(tmp_path: Path) -> None:
     settings_path = tmp_path / ".claude" / "settings.local.json"
     settings_path.parent.mkdir(parents=True)
-    settings_path.write_text(json.dumps({"model": "keep"}))
+    settings_path.write_text(json.dumps({"model": "keep"}), encoding="utf-8")
 
     # No backup files present — best-effort uninstall must leave the file as-is.
     ClaudeCodeAdapter().on_uninstall(tmp_path)
 
-    assert json.loads(settings_path.read_text()) == {"model": "keep"}
+    assert json.loads(settings_path.read_text(encoding="utf-8")) == {"model": "keep"}
 
 
 def test_claude_adapter_install_detail_strings():
@@ -470,7 +473,7 @@ def _install_into(tmp_path, monkeypatch, pre_existing):
     (tmp_path / ".claude").mkdir()
     f = tmp_path / ".claude" / "settings.local.json"
     if pre_existing is not None:
-        f.write_text(json.dumps(pre_existing))
+        f.write_text(json.dumps(pre_existing), encoding="utf-8")
     ClaudeCodeAdapter().install_hooks(tmp_path)
     return f
 
@@ -479,7 +482,7 @@ def test_install_registers_stop(tmp_path, monkeypatch):
     import json
 
     f = _install_into(tmp_path, monkeypatch, pre_existing=None)
-    events = json.loads(f.read_text())["hooks"]
+    events = json.loads(f.read_text(encoding="utf-8"))["hooks"]
     assert "Stop" in events and "PreToolUse" in events
     assert any("--event stop" in hook_argv(h) for e in events["Stop"] for h in e["hooks"])
 
@@ -491,9 +494,9 @@ def test_uninstall_round_trip_removes_stop(tmp_path, monkeypatch):
 
     pristine = {"model": "x", "permissions": {}}
     f = _install_into(tmp_path, monkeypatch, pre_existing=pristine)
-    assert "Stop" in json.loads(f.read_text())["hooks"]
+    assert "Stop" in json.loads(f.read_text(encoding="utf-8"))["hooks"]
     ClaudeCodeAdapter().on_uninstall(tmp_path)
-    assert json.loads(f.read_text()) == pristine
+    assert json.loads(f.read_text(encoding="utf-8")) == pristine
 
 
 def test_stop_advisory_has_no_self_authorized_bypass():
@@ -619,7 +622,7 @@ def test_install_hooks_with_old_claude_writes_nothing(
     settings = tmp_path / ".claude" / "settings.local.json"
     if pre_existing is not None:
         settings.parent.mkdir()
-        settings.write_text(json.dumps(pre_existing))
+        settings.write_text(json.dumps(pre_existing), encoding="utf-8")
     original = settings.read_bytes() if settings.exists() else None
     monkeypatch.setattr(_cc, "probe_claude_code_version", _REAL_PROBE)
     monkeypatch.setattr("keepsail.adapters.agent.claude_code.shutil.which", _lookup)

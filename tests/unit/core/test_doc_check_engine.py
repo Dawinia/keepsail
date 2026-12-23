@@ -108,7 +108,7 @@ def test_fix_writes_drift_resolves_to_zero(tmp_path):
     _w(tmp_path / "docs/a.md", "stale\n")
     _reg(tmp_path, [("docs/a.md", _emit("fresh\n"))])
     r = run_doc_check(tmp_path, fix=True)
-    assert (tmp_path / "docs/a.md").read_text() == "fresh\n"
+    assert (tmp_path / "docs/a.md").read_text(encoding="utf-8") == "fresh\n"
     assert r.exit_code == 0
 
 
@@ -116,7 +116,7 @@ def test_fix_does_not_write_failed(tmp_path):
     _w(tmp_path / "docs/a.md", "keep\n")
     _reg(tmp_path, [("docs/a.md", _run("import sys;sys.exit(2)"))])
     r = run_doc_check(tmp_path, fix=True)
-    assert (tmp_path / "docs/a.md").read_text() == "keep\n"   # untouched
+    assert (tmp_path / "docs/a.md").read_text(encoding="utf-8") == "keep\n"   # untouched
     assert r.exit_code == 4
 
 

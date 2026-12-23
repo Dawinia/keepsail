@@ -45,7 +45,8 @@ def test_doc_scope_defaults_when_no_config(tmp_path: Path) -> None:
 def test_doc_scope_override(tmp_path: Path) -> None:
     root = _harness(tmp_path)
     (root / ".harness" / "doc-paths.yaml").write_text(
-        "doc_paths:\n  include:\n    - 'docs/**/*.md'\n  exclude:\n    - 'docs/legacy/**'\n"
+        "doc_paths:\n  include:\n    - 'docs/**/*.md'\n  exclude:\n    - 'docs/legacy/**'\n",
+        encoding="utf-8",
     )
     include, exclude = load_doc_scope(root)
     assert include == ["docs/**/*.md"]
@@ -54,7 +55,7 @@ def test_doc_scope_override(tmp_path: Path) -> None:
 
 def test_doc_scope_corrupt_yaml_falls_back(tmp_path: Path) -> None:
     root = _harness(tmp_path)
-    (root / ".harness" / "doc-paths.yaml").write_text("doc_paths: [unbalanced\n")
+    (root / ".harness" / "doc-paths.yaml").write_text("doc_paths: [unbalanced\n", encoding="utf-8")
     include, exclude = load_doc_scope(root)
     assert include == DEFAULT_DOC_INCLUDE
     assert exclude == DEFAULT_DOC_EXCLUDE
@@ -93,10 +94,11 @@ def test_extract_strips_trailing_parens_and_records_line() -> None:
 def test_collect_source_identifiers_reads_source_excludes_docs(tmp_path: Path) -> None:
     root = _harness(tmp_path)
     (root / "src").mkdir()
-    (root / "src" / "mod.py").write_text("def derive_state():\n    return _format_rows\n")
+    (root / "src" / "mod.py").write_text("def derive_state():\n    return _format_rows\n",
+                                         encoding="utf-8")
     (root / "docs").mkdir()
     # an identifier that exists ONLY in docs must NOT count as present-in-source
-    (root / "docs" / "x.md").write_text("`only_in_docs`\n")
+    (root / "docs" / "x.md").write_text("`only_in_docs`\n", encoding="utf-8")
     _git_init(root)
 
     idents = collect_source_identifiers(root, include=["**/*"], exclude=["docs/**"])
@@ -111,14 +113,15 @@ def test_collect_source_identifiers_reads_source_excludes_docs(tmp_path: Path) -
 def test_scan_doc_refs_flags_dead_backtick_ref(tmp_path: Path) -> None:
     root = _harness(tmp_path)
     (root / "src").mkdir()
-    (root / "src" / "mod.py").write_text("def _render():\n    return 1\n")
+    (root / "src" / "mod.py").write_text("def _render():\n    return 1\n", encoding="utf-8")
     (root / "docs").mkdir()
     # _render exists; _format_rows was renamed away -> dead
     (root / "docs" / "guide.md").write_text(
-        "use `_render` now; old `_format_rows` is gone\n"
+        "use `_render` now; old `_format_rows` is gone\n",
+        encoding="utf-8",
     )
     (root / "docs" / "plans").mkdir()
-    (root / "docs" / "plans" / "old.md").write_text("`_format_rows` archived\n")
+    (root / "docs" / "plans" / "old.md").write_text("`_format_rows` archived\n", encoding="utf-8")
     _git_init(root)
 
     result = scan_doc_refs(root)
@@ -133,9 +136,9 @@ def test_scan_doc_refs_flags_dead_backtick_ref(tmp_path: Path) -> None:
 def test_scan_doc_refs_clean_when_all_resolve(tmp_path: Path) -> None:
     root = _harness(tmp_path)
     (root / "src").mkdir()
-    (root / "src" / "mod.py").write_text("def _render():\n    return 1\n")
+    (root / "src" / "mod.py").write_text("def _render():\n    return 1\n", encoding="utf-8")
     (root / "docs").mkdir()
-    (root / "docs" / "guide.md").write_text("call `_render` to draw\n")
+    (root / "docs" / "guide.md").write_text("call `_render` to draw\n", encoding="utf-8")
     _git_init(root)
 
     assert scan_doc_refs(root).findings == []
@@ -145,8 +148,8 @@ def test_scan_doc_refs_catches_top_level_md(tmp_path: Path) -> None:
     """Top-level README.md/AGENTS.md must be scanned (the `*.md` include glob)."""
     root = _harness(tmp_path)
     (root / "src").mkdir()
-    (root / "src" / "mod.py").write_text("def _render():\n    return 1\n")
-    (root / "README.md").write_text("legacy `_format_rows` is gone\n")
+    (root / "src" / "mod.py").write_text("def _render():\n    return 1\n", encoding="utf-8")
+    (root / "README.md").write_text("legacy `_format_rows` is gone\n", encoding="utf-8")
     _git_init(root)
 
     dead = [(f.symbol, f.doc_file) for f in scan_doc_refs(root).findings]

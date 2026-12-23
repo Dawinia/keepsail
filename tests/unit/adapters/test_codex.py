@@ -19,10 +19,11 @@ def test_context_optin_is_explicit_preserved_and_reversible(tmp_path, monkeypatc
     settings.parent.mkdir()
     settings.write_text(json.dumps({"theme": "keep", "permissions": {
         "allow": ["keepsail-hook --agent codex --event session-start --context"]},
-        "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "user-hook"}]}]}}))
+        "hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "user-hook"}]}]}}),
+                        encoding="utf-8")
     CodexAdapter().install_hooks(tmp_path)
-    assert "--context" not in json.loads(settings.read_text())["hooks"]["PreToolUse"][0][
-        "hooks"][0]["command"]
+    assert "--context" not in json.loads(
+        settings.read_text(encoding="utf-8"))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     CodexAdapter(knowledge_context=True).install_hooks(tmp_path)
     installed = settings.read_bytes()
     data = json.loads(installed)
@@ -33,9 +34,9 @@ def test_context_optin_is_explicit_preserved_and_reversible(tmp_path, monkeypatc
     CodexAdapter().install_hooks(tmp_path)
     assert settings.read_bytes() == installed
     data["user-added"] = True
-    settings.write_text(json.dumps(data))
+    settings.write_text(json.dumps(data), encoding="utf-8")
     CodexAdapter(knowledge_context=False).install_hooks(tmp_path)
-    data = json.loads(settings.read_text())
+    data = json.loads(settings.read_text(encoding="utf-8"))
     assert data["theme"] == "keep" and data["user-added"] is True
     assert "UserPromptSubmit" not in data["hooks"]
     assert data["hooks"]["PostToolUse"] == [
@@ -53,7 +54,7 @@ def test_install_writes_pre_tool_use_and_session_start(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda _n: f"/abs/{_n}")
     (tmp_path / ".codex").mkdir()
     CodexAdapter().install_hooks(tmp_path)
-    data = json.loads((tmp_path / ".codex" / "hooks.json").read_text())
+    data = json.loads((tmp_path / ".codex" / "hooks.json").read_text(encoding="utf-8"))
     pre = data["hooks"]["PreToolUse"][0]
     assert pre["matcher"] == "^(apply_patch|Edit|Write)$"
     assert pre["hooks"][0]["command"] == "/abs/keepsail-hook --agent codex"
@@ -93,10 +94,11 @@ def test_on_uninstall_restores_earliest_backup(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda _n: f"/abs/{_n}")
     (tmp_path / ".codex").mkdir()
     hooks = tmp_path / ".codex" / "hooks.json"
-    hooks.write_text(json.dumps({"hooks": {"PreToolUse": []}}))  # pristine user file
+    hooks.write_text(json.dumps({"hooks": {"PreToolUse": []}}),
+                     encoding="utf-8")  # pristine user file
     CodexAdapter().install_hooks(tmp_path)  # writes a backup of pristine
     CodexAdapter().on_uninstall(tmp_path)
-    assert json.loads(hooks.read_text()) == {"hooks": {"PreToolUse": []}}
+    assert json.loads(hooks.read_text(encoding="utf-8")) == {"hooks": {"PreToolUse": []}}
 
 
 def test_agents_md_subsection_does_not_teach_kill_switch():
@@ -131,7 +133,7 @@ def test_codex_install_writes_stop_hook(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda _n: f"/abs/{_n}")
     (tmp_path / ".codex").mkdir()
     CodexAdapter().install_hooks(tmp_path)
-    data = json.loads((tmp_path / ".codex" / "hooks.json").read_text())
+    data = json.loads((tmp_path / ".codex" / "hooks.json").read_text(encoding="utf-8"))
     stop = data["hooks"]["Stop"][0]
     assert stop["hooks"][0]["command"] == "/abs/keepsail-hook --agent codex --event stop"
 
@@ -143,7 +145,7 @@ def test_codex_install_stop_is_idempotent_on_reinstall(tmp_path, monkeypatch):
     (tmp_path / ".codex").mkdir()
     CodexAdapter().install_hooks(tmp_path)
     CodexAdapter().install_hooks(tmp_path)  # reinstall
-    data = json.loads((tmp_path / ".codex" / "hooks.json").read_text())
+    data = json.loads((tmp_path / ".codex" / "hooks.json").read_text(encoding="utf-8"))
     assert len(data["hooks"]["Stop"]) == 1  # replaced, not duplicated
 
 
@@ -153,11 +155,11 @@ def test_codex_uninstall_round_trips_stop_hook(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda _n: f"/abs/{_n}")
     (tmp_path / ".codex").mkdir()
     hooks = tmp_path / ".codex" / "hooks.json"
-    hooks.write_text('{"hooks": {}}\n')  # pristine pre-existing file
+    hooks.write_text('{"hooks": {}}\n', encoding="utf-8")  # pristine pre-existing file
     CodexAdapter().install_hooks(tmp_path)
-    assert "Stop" in json.loads(hooks.read_text())["hooks"]
+    assert "Stop" in json.loads(hooks.read_text(encoding="utf-8"))["hooks"]
     CodexAdapter().on_uninstall(tmp_path)
-    assert json.loads(hooks.read_text()) == {"hooks": {}}  # restored, Stop gone
+    assert json.loads(hooks.read_text(encoding="utf-8")) == {"hooks": {}}  # restored, Stop gone
 
 
 def test_codex_agents_md_teaches_compiled_review_contract():
@@ -200,10 +202,11 @@ def test_codex_uninstall_without_backup_strips_only_managed_markers(tmp_path):
                     ]
                 },
             }
-        )
+        ),
+        encoding="utf-8",
     )
     CodexAdapter().on_uninstall(tmp_path)
-    assert json.loads(path.read_text()) == {
+    assert json.loads(path.read_text(encoding="utf-8")) == {
         "theme": "dark",
         "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "keep-me"}]}]},
     }

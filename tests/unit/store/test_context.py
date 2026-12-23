@@ -92,7 +92,7 @@ def test_authority_identity_ignores_presentation_and_head_but_tracks_real_change
     from tests.unit.core.test_knowledge import git
 
     before = project_context(tmp_path, "change-a")
-    (tmp_path / "implementation.txt").write_text("Approved implementation edit\n")
+    (tmp_path / "implementation.txt").write_text("Approved implementation edit\n", encoding="utf-8")
     git(tmp_path, "add", "implementation.txt")
     git(tmp_path, "commit", "-qm", "implementation fixture")
     after = project_context(tmp_path, "change-a")
@@ -231,7 +231,8 @@ def test_revision_restores_referenced_frozen_approval_and_unreplaced_restriction
     from keepsail.core.reducer import derive_state
 
     workspace = context_workspace
-    (tmp_path / "revision.md").write_text("Change entry; preserve prior restrictions.\n")
+    (tmp_path / "revision.md").write_text("Change entry; preserve prior restrictions.\n",
+                                          encoding="utf-8")
     workspace.cli("plan", "redeclare", "change-a", "--plan", "revision.md",
                    "--commitment", "db=Use PostgreSQL")
     pending = derive_state(change_log(tmp_path, "change-a"))["change-a"].pending_revision
@@ -242,7 +243,7 @@ def test_revision_restores_referenced_frozen_approval_and_unreplaced_restriction
                 "original_evidence": {"decision": "approve"},
                 "provenance": {"policy_digest": workspace.review["process"]["policy_digest"]}}
     workspace.cli("review", "import", "change-a", "--evidence", str(workspace.write(evidence)))
-    (tmp_path / "plan.md").write_text("Unapproved disk text\n")
+    (tmp_path / "plan.md").write_text("Unapproved disk text\n", encoding="utf-8")
     preview = workspace.cli("change", "context", "change-a", "--preview")["data"]
     prior = preview["authorization_lineage"][0]
     assert prior["approval_id"] == "approval:plan-change-a"

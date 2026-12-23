@@ -77,7 +77,7 @@ def test_absent_file_creates_settings_with_entry_and_no_backup(tmp_path: Path) -
     merge_pre_tool_use_hook(settings_path, command=_COMMAND)
 
     assert settings_path.exists()
-    settings = json.loads(settings_path.read_text())
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
     entries = _pre_tool_use(settings)
     assert len(entries) == 1
     assert entries[0]["matcher"] == _MATCHER
@@ -106,11 +106,11 @@ def test_pre_existing_file_merges_and_backs_up(tmp_path: Path) -> None:
             "PostToolUse": [{"matcher": "Write", "hooks": [{"type": "command", "command": "x"}]}],
         },
     }
-    settings_path.write_text(json.dumps(original, indent=2))
+    settings_path.write_text(json.dumps(original, indent=2), encoding="utf-8")
 
     merge_pre_tool_use_hook(settings_path, command=_COMMAND)
 
-    settings = json.loads(settings_path.read_text())
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
     # User top-level keys preserved.
     assert settings["model"] == "claude-opus"
     assert settings["permissions"] == {"allow": ["Bash(ls:*)"]}
@@ -123,7 +123,7 @@ def test_pre_existing_file_merges_and_backs_up(tmp_path: Path) -> None:
 
     backups = glob.glob(str(settings_path) + ".keepsail-backup.*")
     assert len(backups) == 1
-    backed = json.loads(Path(backups[0]).read_text())
+    backed = json.loads(Path(backups[0]).read_text(encoding="utf-8"))
     assert backed == original
 
 
@@ -133,7 +133,7 @@ def test_idempotent_no_duplicate_entry(tmp_path: Path) -> None:
     merge_pre_tool_use_hook(settings_path, command=_COMMAND)
     merge_pre_tool_use_hook(settings_path, command=_COMMAND)
 
-    settings = json.loads(settings_path.read_text())
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
     cmds = _commands(_pre_tool_use(settings))
     assert cmds.count(_COMMAND) == 1
 
@@ -141,7 +141,7 @@ def test_idempotent_no_duplicate_entry(tmp_path: Path) -> None:
 def test_corrupt_hooks_not_a_dict_raises_value_error(tmp_path: Path) -> None:
     settings_path = tmp_path / ".claude" / "settings.json"
     settings_path.parent.mkdir(parents=True)
-    settings_path.write_text(json.dumps({"hooks": "not-a-dict"}))
+    settings_path.write_text(json.dumps({"hooks": "not-a-dict"}), encoding="utf-8")
 
     with pytest.raises(ValueError, match="hooks"):
         merge_pre_tool_use_hook(settings_path, command=_COMMAND)
@@ -150,7 +150,7 @@ def test_corrupt_hooks_not_a_dict_raises_value_error(tmp_path: Path) -> None:
 def test_corrupt_pre_tool_use_not_a_list_raises_value_error(tmp_path: Path) -> None:
     settings_path = tmp_path / ".claude" / "settings.json"
     settings_path.parent.mkdir(parents=True)
-    settings_path.write_text(json.dumps({"hooks": {"PreToolUse": {"oops": 1}}}))
+    settings_path.write_text(json.dumps({"hooks": {"PreToolUse": {"oops": 1}}}), encoding="utf-8")
 
     with pytest.raises(ValueError, match="PreToolUse"):
         merge_pre_tool_use_hook(settings_path, command=_COMMAND)
@@ -176,12 +176,12 @@ def test_binary_path_change_replaces_stale_entry(tmp_path: Path) -> None:
             ]
         }
     }
-    settings_path.write_text(json.dumps(original, indent=2))
+    settings_path.write_text(json.dumps(original, indent=2), encoding="utf-8")
 
     merge_pre_tool_use_hook(settings_path, command=_OLD_COMMAND)
     merge_pre_tool_use_hook(settings_path, command=_NEW_COMMAND)
 
-    settings = json.loads(settings_path.read_text())
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
     entries = _pre_tool_use(settings)
     # Exactly one keepsail entry, pointing at the NEW command.
     sh_cmds = [c for c in _commands(entries) if "--agent claude-code" in c]
@@ -204,7 +204,7 @@ def test_idempotent_reinstall_writes_no_new_backup(
     settings_path.parent.mkdir(parents=True)
     # Seed the file already containing our entry (first install on an existing
     # file would create one backup; we want to isolate the SECOND call).
-    settings_path.write_text(json.dumps({"other": "key"}, indent=2))
+    settings_path.write_text(json.dumps({"other": "key"}, indent=2), encoding="utf-8")
 
     clock = iter([1000, 2000, 3000, 4000])
     monkeypatch.setattr(
@@ -245,13 +245,13 @@ def test_pristine_backup_preserved_across_changes(tmp_path: Path) -> None:
             ]
         },
     }
-    settings_path.write_text(json.dumps(pristine, indent=2))
+    settings_path.write_text(json.dumps(pristine, indent=2), encoding="utf-8")
 
     merge_pre_tool_use_hook(settings_path, command=_COMMAND)
 
     backups = glob.glob(str(settings_path) + ".keepsail-backup.*")
     assert len(backups) == 1
-    backed = json.loads(Path(backups[0]).read_text())
+    backed = json.loads(Path(backups[0]).read_text(encoding="utf-8"))
     # The backup is the pristine file — no keepsail entry leaked into it.
     assert backed == pristine
     backed_cmds = _commands(_pre_tool_use(backed))
@@ -282,7 +282,7 @@ def test_session_start_absent_file_creates_entry_no_matcher(tmp_path: Path) -> N
 
     merge_session_start_hook(settings_path, command=_SS_COMMAND)
 
-    settings = json.loads(settings_path.read_text())
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
     entries = _session_start(settings)
     assert len(entries) == 1
     # No tool matcher on SessionStart (fires on all session sources).
@@ -313,11 +313,11 @@ def test_session_start_preserves_unrelated_hooks(tmp_path: Path) -> None:
             "SessionStart": [user_session_start],
         },
     }
-    settings_path.write_text(json.dumps(original, indent=2))
+    settings_path.write_text(json.dumps(original, indent=2), encoding="utf-8")
 
     merge_session_start_hook(settings_path, command=_SS_COMMAND)
 
-    settings = json.loads(settings_path.read_text())
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
     # Top-level + other hook types untouched.
     assert settings["model"] == "claude-opus"
     assert settings["hooks"]["PreToolUse"] == original["hooks"]["PreToolUse"]
@@ -328,7 +328,7 @@ def test_session_start_preserves_unrelated_hooks(tmp_path: Path) -> None:
 
     backups = glob.glob(str(settings_path) + ".keepsail-backup.*")
     assert len(backups) == 1
-    assert json.loads(Path(backups[0]).read_text()) == original
+    assert json.loads(Path(backups[0]).read_text(encoding="utf-8")) == original
 
 
 def test_session_start_idempotent_no_duplicate(tmp_path: Path) -> None:
@@ -337,7 +337,7 @@ def test_session_start_idempotent_no_duplicate(tmp_path: Path) -> None:
     merge_session_start_hook(settings_path, command=_SS_COMMAND)
     merge_session_start_hook(settings_path, command=_SS_COMMAND)
 
-    settings = json.loads(settings_path.read_text())
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
     cmds = _commands(_session_start(settings))
     assert cmds.count(_SS_COMMAND) == 1
 
@@ -359,12 +359,12 @@ def test_session_start_binary_relocation_replaces_stale_entry(tmp_path: Path) ->
             ]
         }
     }
-    settings_path.write_text(json.dumps(original, indent=2))
+    settings_path.write_text(json.dumps(original, indent=2), encoding="utf-8")
 
     merge_session_start_hook(settings_path, command=old)
     merge_session_start_hook(settings_path, command=new)
 
-    settings = json.loads(settings_path.read_text())
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
     cmds = _commands(_session_start(settings))
     sh_cmds = [c for c in cmds if "change resume" in c]
     assert sh_cmds == [new]
@@ -374,7 +374,7 @@ def test_session_start_binary_relocation_replaces_stale_entry(tmp_path: Path) ->
 def test_session_start_corrupt_not_a_list_raises(tmp_path: Path) -> None:
     settings_path = tmp_path / ".claude" / "settings.json"
     settings_path.parent.mkdir(parents=True)
-    settings_path.write_text(json.dumps({"hooks": {"SessionStart": {"oops": 1}}}))
+    settings_path.write_text(json.dumps({"hooks": {"SessionStart": {"oops": 1}}}), encoding="utf-8")
 
     with pytest.raises(ValueError, match="SessionStart"):
         merge_session_start_hook(settings_path, command=_SS_COMMAND)
@@ -386,7 +386,7 @@ def test_session_start_idempotent_reinstall_writes_no_new_backup(
     """Repeat install with the same command changes nothing — no new backup."""
     settings_path = tmp_path / ".claude" / "settings.json"
     settings_path.parent.mkdir(parents=True)
-    settings_path.write_text(json.dumps({"other": "key"}, indent=2))
+    settings_path.write_text(json.dumps({"other": "key"}, indent=2), encoding="utf-8")
 
     clock = iter([1000, 2000, 3000, 4000])
     monkeypatch.setattr(
@@ -418,7 +418,7 @@ def test_merge_pre_tool_use_respects_custom_matcher_and_marker(tmp_path):
         matcher="^(apply_patch|Edit|Write)$",
         marker="--agent codex",
     )
-    data = json.loads(p.read_text())
+    data = json.loads(p.read_text(encoding="utf-8"))
     entry = data["hooks"]["PreToolUse"][0]
     assert entry["matcher"] == "^(apply_patch|Edit|Write)$"
     assert entry["hooks"][0]["command"] == "/abs/keepsail-hook --agent codex"
@@ -449,7 +449,8 @@ def test_codex_marker_does_not_strip_claude_pre_tool_use(tmp_path):
                     ]
                 }
             }
-        )
+        ),
+        encoding="utf-8",
     )
     merge_pre_tool_use_hook(
         p,
@@ -458,7 +459,8 @@ def test_codex_marker_does_not_strip_claude_pre_tool_use(tmp_path):
         marker="--agent codex",
     )
     cmds = [
-        h["command"] for e in json.loads(p.read_text())["hooks"]["PreToolUse"] for h in e["hooks"]
+        h["command"] for e in json.loads(p.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        for h in e["hooks"]
     ]
     assert any("--agent claude-code" in c for c in cmds)  # foreign preserved
     assert any("--agent codex" in c for c in cmds)  # ours added
@@ -467,7 +469,7 @@ def test_codex_marker_does_not_strip_claude_pre_tool_use(tmp_path):
 def test_merge_stop_adds_entry(tmp_path):
     hooks = tmp_path / "settings.json"
     merge_stop_hook(hooks, command="/abs/keepsail-hook --agent claude-code --event stop")
-    data = json.loads(hooks.read_text())
+    data = json.loads(hooks.read_text(encoding="utf-8"))
     entries = data["hooks"]["Stop"]
     assert any("--event stop" in h["command"] for e in entries for h in e["hooks"])
     assert all("matcher" not in e for e in entries)
@@ -484,10 +486,11 @@ def test_merge_stop_preserves_existing_hooks(tmp_path):
                     ]
                 }
             }
-        )
+        ),
+        encoding="utf-8",
     )
     merge_stop_hook(hooks, command="/abs/keepsail-hook --agent claude-code --event stop")
-    data = json.loads(hooks.read_text())
+    data = json.loads(hooks.read_text(encoding="utf-8"))
     assert data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "keepme"
     assert "Stop" in data["hooks"]
 
@@ -496,9 +499,9 @@ def test_merge_stop_idempotent(tmp_path):
     hooks = tmp_path / "settings.json"
     cmd = "/abs/keepsail-hook --agent claude-code --event stop"
     merge_stop_hook(hooks, command=cmd)
-    first = hooks.read_text()
+    first = hooks.read_text(encoding="utf-8")
     merge_stop_hook(hooks, command=cmd)
-    assert hooks.read_text() == first
+    assert hooks.read_text(encoding="utf-8") == first
 
 
 def test_merge_stop_preserves_unrelated_stop_hook(tmp_path):
@@ -513,10 +516,11 @@ def test_merge_stop_preserves_unrelated_stop_hook(tmp_path):
                     "Stop": [{"hooks": [{"type": "command", "command": "othertool --event stop"}]}]
                 }
             }
-        )
+        ),
+        encoding="utf-8",
     )
     merge_stop_hook(hooks, command="/abs/keepsail-hook --agent claude-code --event stop")
-    entries = json.loads(hooks.read_text())["hooks"]["Stop"]
+    entries = json.loads(hooks.read_text(encoding="utf-8"))["hooks"]["Stop"]
     cmds = [h["command"] for e in entries for h in e["hooks"]]
     assert "othertool --event stop" in cmds  # user's unrelated hook survives
     assert any("--agent claude-code --event stop" in c for c in cmds)  # ours added
@@ -675,7 +679,7 @@ def test_dead_owner_lock_is_reclaimed(tmp_path: Path, monkeypatch: pytest.Monkey
         **_THREE_HOOKS,
     )
     lock = path.with_name(f"{path.name}.keepsail.lock")
-    lock.write_text('{"pid":424242}\n')
+    lock.write_text('{"pid":424242}\n', encoding="utf-8")
     monkeypatch.setattr(
         settings_merge_module, "_process_is_alive", lambda _pid: False, raising=False
     )
@@ -720,7 +724,7 @@ def test_corrupt_lock_is_refused_conservatively(tmp_path: Path) -> None:
         **_THREE_HOOKS,
     )
     lock = path.with_name(f"{path.name}.keepsail.lock")
-    lock.write_text("not-owner-json")
+    lock.write_text("not-owner-json", encoding="utf-8")
 
     with pytest.raises(RuntimeError, match="cannot verify its owner"):
         apply_settings_merge_plan(plan)

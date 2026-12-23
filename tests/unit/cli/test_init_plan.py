@@ -60,7 +60,7 @@ def _write_review_config(
 ) -> tuple[bytes, bytes]:
     harness = workspace / ".harness"
     harness.mkdir(exist_ok=True)
-    (harness / "events.jsonl").write_text("")
+    (harness / "events.jsonl").write_text("", encoding="utf-8")
     governance = (
         "version: 1\n"
         "review:\n"
@@ -155,7 +155,7 @@ def test_noninteractive_force_without_review_flags_preserves_opaque_review_bytes
 ) -> None:
     harness = tmp_path / ".harness"
     harness.mkdir()
-    (harness / "events.jsonl").write_text("")
+    (harness / "events.jsonl").write_text("", encoding="utf-8")
     (harness / "review-governance.yaml").write_bytes(governance)
     (harness / "review-profiles.local.yaml").write_bytes(profile)
     request = _request(tmp_path, force=True)
@@ -260,8 +260,8 @@ def test_reviewer_producer_is_never_defaulted_or_selected(tmp_path: Path) -> Non
 
 
 def test_file_actions_are_ordered_before_any_apply_boundary(tmp_path: Path) -> None:
-    (tmp_path / "AGENTS.md").write_text("user agents\n")
-    (tmp_path / ".gitignore").write_text("user ignore\n")
+    (tmp_path / "AGENTS.md").write_text("user agents\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("user ignore\n", encoding="utf-8")
     request = _request(
         tmp_path,
         mode=InteractionMode.GUIDED,
@@ -321,8 +321,9 @@ def test_file_actions_are_ordered_before_any_apply_boundary(tmp_path: Path) -> N
 def test_plan_marks_derived_and_optional_runtime_files_truthfully(tmp_path: Path) -> None:
     events = tmp_path / ".harness" / "events.jsonl"
     events.parent.mkdir()
-    events.write_text("existing\n")
-    (tmp_path / ".harness" / "state.yaml").write_text("left by an older release\n")
+    events.write_text("existing\n", encoding="utf-8")
+    (tmp_path / ".harness" / "state.yaml").write_text("left by an older release\n",
+                                                      encoding="utf-8")
     request = _request(tmp_path, force=True)
     preflight = inspect_workspace(request, executable_lookup=_lookup())
 
@@ -337,7 +338,7 @@ def test_plan_marks_derived_and_optional_runtime_files_truthfully(tmp_path: Path
 def test_plan_marks_an_existing_selected_integration_hook_for_update(tmp_path: Path) -> None:
     hook = tmp_path / ".codex" / "hooks.json"
     hook.parent.mkdir()
-    hook.write_text('{"hooks": {}}\n')
+    hook.write_text('{"hooks": {}}\n', encoding="utf-8")
     request = _request(tmp_path, integrations=("codex",))
     preflight = inspect_workspace(request, executable_lookup=_lookup())
 
@@ -352,10 +353,10 @@ def test_plan_freezes_selected_integration_transactions_and_truthful_backups(
 ) -> None:
     existing = tmp_path / ".codex" / "hooks.json"
     existing.parent.mkdir()
-    existing.write_text('{"user":true}\n')
+    existing.write_text('{"user":true}\n', encoding="utf-8")
     current = tmp_path / ".claude" / "settings.local.json"
     current.parent.mkdir()
-    current.write_text("{}\n")
+    current.write_text("{}\n", encoding="utf-8")
     lookup = _lookup("keepsail-hook", "keepsail")
     current.write_bytes(
         inspect_workspace(
@@ -392,7 +393,7 @@ def test_integration_preflight_needs_management_binaries_not_agent_binaries(
 def test_unselected_malformed_integration_config_does_not_block_plan(tmp_path: Path) -> None:
     bad = tmp_path / ".claude" / "settings.local.json"
     bad.parent.mkdir()
-    bad.write_text("{not-json")
+    bad.write_text("{not-json", encoding="utf-8")
     request = _request(tmp_path, integrations=("codex",))
 
     preflight = inspect_workspace(request, executable_lookup=_lookup())
@@ -447,7 +448,7 @@ def test_unselected_symlink_integration_config_does_not_block_other_plan(
     tmp_path: Path,
 ) -> None:
     target = tmp_path / "shared-settings.json"
-    target.write_text("{}\n")
+    target.write_text("{}\n", encoding="utf-8")
     link = tmp_path / ".claude" / "settings.local.json"
     link.parent.mkdir()
     try:
@@ -462,7 +463,7 @@ def test_unselected_symlink_integration_config_does_not_block_other_plan(
     assert "symlink" in preflight.integration_plan_errors["claude-code"]
     assert plan.integrations == ("codex",)
     assert link.is_symlink()
-    assert target.read_text() == "{}\n"
+    assert target.read_text(encoding="utf-8") == "{}\n"
 
 
 @pytest.mark.parametrize(

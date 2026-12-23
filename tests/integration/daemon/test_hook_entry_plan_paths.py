@@ -20,6 +20,7 @@ def _hook(root: Path, tool: str, file: str) -> int:
     proc = subprocess.run(
         ["keepsail-hook", "--agent", "claude-code"],
         cwd=str(root), input=payload, capture_output=True, text=True,
+        encoding="utf-8",
     )
     return proc.returncode
 

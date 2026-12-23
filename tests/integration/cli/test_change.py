@@ -28,7 +28,7 @@ def test_change_start_emits_intent_declared(tmp_path: Path):
     assert r.exit_code == 0
     events_file = log(tmp_path, "2026-05-27-add-foo")
     assert events_file.exists()
-    line = events_file.read_text().splitlines()[0]
+    line = events_file.read_text(encoding="utf-8").splitlines()[0]
     assert json.loads(line)["type"] == "intent_declared"
     assert json.loads(line)["change_id"] == "2026-05-27-add-foo"
 

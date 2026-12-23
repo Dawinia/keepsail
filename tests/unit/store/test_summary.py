@@ -16,7 +16,7 @@ from tests.change_logs import EVENTS_TO, seed, value
 
 def _store(path: Path, data: dict) -> None:
     """DATA as keepsail would store it: only its form can give it away."""
-    path.write_text(json.dumps(_summary.sealed(data)))
+    path.write_text(json.dumps(_summary.sealed(data)), encoding="utf-8")
 
 
 def _positions(value: object, path: tuple = ()) -> list[tuple]:
@@ -32,7 +32,7 @@ def test_damage_at_any_depth_makes_a_summary_unusable(tmp_path: Path) -> None:
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
     changes.refresh(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
-    good = json.loads(path.read_text())
+    good = json.loads(path.read_text(encoding="utf-8"))
     row = {"status": "M", "path": "src/a.py", "old": {"mode": "100644", "blob": "b"}, "new": {}}
     good["state"].update(
         scope={"files": ["src"], "components": {"a": [1]}},
@@ -59,7 +59,7 @@ def test_damage_at_any_depth_makes_a_summary_unusable(tmp_path: Path) -> None:
             if target[position[-1]] == wrong:
                 continue
             target[position[-1]] = wrong
-            path.write_text(json.dumps(bad))
+            path.write_text(json.dumps(bad), encoding="utf-8")
             if _summary.read_summary(tmp_path, "c1") is not None:
                 accepted.append(position)
     assert accepted == []
@@ -73,13 +73,13 @@ def test_a_summary_of_another_version_is_folded_again(
     seed(tmp_path, "c1", state)
     changes.refresh(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     other = {k: v for k, v in data.items() if k != "checksum"} | {"version": version}
     for stored in (other, _summary.sealed(other)):
-        path.write_text(json.dumps(stored))
+        path.write_text(json.dumps(stored), encoding="utf-8")
         assert _summary.read_summary(tmp_path, "c1") is None
         assert changes.refresh(tmp_path, "c1") == 1
-        assert json.loads(path.read_text()) == data
+        assert json.loads(path.read_text(encoding="utf-8")) == data
 
 
 @pytest.mark.parametrize("depth", [100, 300, 500, 900, 5000, 100_000])
@@ -87,9 +87,9 @@ def test_a_deeply_nested_summary_is_only_unusable(tmp_path: Path, depth: int) ->
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
     changes.refresh(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     data["state"]["scope"] = {"files": "here"}
-    path.write_text(json.dumps(data).replace('"here"', "[" * depth + "]" * depth))
+    path.write_text(json.dumps(data).replace('"here"', "[" * depth + "]" * depth), encoding="utf-8")
     assert _summary.read_summary(tmp_path, "c1") is None
 
 
@@ -130,7 +130,7 @@ def test_a_written_summary_is_read_back_as_the_fold(tmp_path: Path, state: str) 
 def test_a_value_of_the_wrong_type_is_refused(tmp_path: Path, name: str) -> None:
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
     changes.refresh(tmp_path)
-    record = json.loads(_layout.change_summary(tmp_path, "c1").read_text())["state"]
+    record = json.loads(_layout.change_summary(tmp_path, "c1").read_text(encoding="utf-8"))["state"]
     assert _summary.decode_state("c1", record) is not None
     assert _summary.decode_state("c1", {**record, name: 1.5}) is None
     assert _summary.decode_state("c1", {k: v for k, v in record.items() if k != name}) is None
@@ -144,11 +144,11 @@ def test_a_summary_with_another_malformed_part_is_refused(
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
     changes.refresh(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     _store(path, {**data, field: bad})
     assert _summary.read_summary(tmp_path, "c1") is None
     changes.refresh(tmp_path, "c1")  # and replaced by the next refresh
-    assert json.loads(path.read_text()) == data
+    assert json.loads(path.read_text(encoding="utf-8")) == data
 
 
 _EVENT = {"id": "e", "type": "gate_bypassed", "ts": "t", "actor": ["human", "x"], "payload": {}}
@@ -164,7 +164,7 @@ def test_malformed_report_facts_are_refused(tmp_path: Path, part: str, bad: obje
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
     changes.refresh(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     _store(path, {**data, "report": {**data["report"], "events": [_EVENT]}})
     assert _summary.read_summary(tmp_path, "c1") is not None
     _store(path, {**data, "report": {**data["report"], part: bad}})
@@ -177,8 +177,8 @@ def test_conclusions_status_could_not_show_are_folded_again(
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
     changes.refresh(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     _store(path, {**data, "checks": {
         "tree": {"event_id": "e", "check_conclusions": conclusions}}})
     assert changes.load_summaries(tmp_path)["c1"] == data
-    assert json.loads(path.read_text()) == data
+    assert json.loads(path.read_text(encoding="utf-8")) == data

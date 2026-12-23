@@ -45,6 +45,7 @@ def _run_init(workspace: Path, *args: str) -> subprocess.CompletedProcess[str]:
         text=True,
         capture_output=True,
         check=False,
+        encoding="utf-8",
     )
 
 
@@ -127,6 +128,7 @@ def test_root_lazy_init_rejects_posix_and_unrelated_eager_imports(tmp_path: Path
         text=True,
         capture_output=True,
         check=False,
+        encoding="utf-8",
     )
 
     assert result.returncode == 0, result.stderr or result.stdout

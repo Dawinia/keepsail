@@ -37,7 +37,7 @@ def test_select_changed_keeps_only_touched_anchors():
 
 def test_run_executable_checks_flags_violation(tmp_path):
     (tmp_path / "src").mkdir()
-    (tmp_path / "src/bad.py").write_text("pw = md5(user.password)\n")
+    (tmp_path / "src/bad.py").write_text("pw = md5(user.password)\n", encoding="utf-8")
     decisions = [_ratified("d-pw", '! grep -rIn "md5(.*password" src/')]
     failures = run_executable_checks(tmp_path, decisions)
     assert [f.id for f in failures] == ["d-pw"]
@@ -46,7 +46,7 @@ def test_run_executable_checks_flags_violation(tmp_path):
 
 def test_run_executable_checks_clean_is_empty(tmp_path):
     (tmp_path / "src").mkdir()
-    (tmp_path / "src/ok.py").write_text("clean = True\n")
+    (tmp_path / "src/ok.py").write_text("clean = True\n", encoding="utf-8")
     decisions = [_ratified("d-pw", '! grep -rIn "md5(.*password" src/')]
     assert run_executable_checks(tmp_path, decisions) == []
 
@@ -82,7 +82,7 @@ def test_nonzero_exit_is_not_satisfied(tmp_path):
 
 
 def test_grep_runs_in_given_cwd(tmp_path):
-    (tmp_path / "f.py").write_text("pw = md5(user.password)\n")
+    (tmp_path / "f.py").write_text("pw = md5(user.password)\n", encoding="utf-8")
     r = run_one_check('! grep -rIn "md5(.*password" .', cwd=tmp_path)
     assert r.satisfied is False
 
@@ -232,11 +232,12 @@ def test_has_runnable_check_false_when_no_check():
 
 def test_sandbox_copies_inscope_and_injects(tmp_path):
     (tmp_path / "src").mkdir()
-    (tmp_path / "src/app.py").write_text("clean = True\n")
+    (tmp_path / "src/app.py").write_text("clean = True\n", encoding="utf-8")
     ce = Counterexample(path="src/auth/legacy.py", content="pw = md5(user.password)")
     with build_sandbox(tmp_path, ce) as sb:
-        assert (sb / "src/app.py").read_text() == "clean = True\n"   # copied
-        assert (sb / "src/auth/legacy.py").read_text() == "pw = md5(user.password)\n"
+        assert (sb / "src/app.py").read_text(encoding="utf-8") == "clean = True\n"   # copied
+        assert (sb / "src/auth/legacy.py").read_text(encoding="utf-8") == (
+            "pw = md5(user.password)\n")
     assert not sb.exists()        # cleaned up on context exit
 
 
@@ -245,9 +246,9 @@ def test_sandbox_skips_symlinks(tmp_path):
     import os
     import subprocess
     (tmp_path / "src").mkdir()
-    (tmp_path / "src/app.py").write_text("ok\n")
+    (tmp_path / "src/app.py").write_text("ok\n", encoding="utf-8")
     (tmp_path / "realdir").mkdir()
-    (tmp_path / "realdir/x.py").write_text("y\n")
+    (tmp_path / "realdir/x.py").write_text("y\n", encoding="utf-8")
     os.symlink(tmp_path / "realdir", tmp_path / "src/linkdir")   # symlink-to-dir
 
     def sh(*a):
@@ -265,9 +266,9 @@ def test_sandbox_skips_symlinks(tmp_path):
 
 def test_sandbox_excludes_dot_dirs(tmp_path):
     (tmp_path / ".venv").mkdir()
-    (tmp_path / ".venv/x.py").write_text("junk\n")
+    (tmp_path / ".venv/x.py").write_text("junk\n", encoding="utf-8")
     (tmp_path / "src").mkdir()
-    (tmp_path / "src/app.py").write_text("ok\n")
+    (tmp_path / "src/app.py").write_text("ok\n", encoding="utf-8")
     ce = Counterexample(path="src/bad.py", content="bad")
     with build_sandbox(tmp_path, ce) as sb:
         assert not (sb / ".venv").exists()
@@ -280,9 +281,9 @@ def test_sandbox_excludes_docs_via_exclude_glob(tmp_path):
         return subprocess.run(["git", *a], cwd=tmp_path, capture_output=True, check=True)
 
     (tmp_path / "src").mkdir()
-    (tmp_path / "src/app.py").write_text("ok\n")
+    (tmp_path / "src/app.py").write_text("ok\n", encoding="utf-8")
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs/foo.md").write_text("```counterexample\nbad\n```\n")
+    (tmp_path / "docs/foo.md").write_text("```counterexample\nbad\n```\n", encoding="utf-8")
     sh("init")
     sh("config", "user.email", "t@t")
     sh("config", "user.name", "t")
@@ -300,7 +301,7 @@ CE = Counterexample(path="src/auth/legacy.py", content="pw = md5(user.password)"
 
 def _clean_repo(root):
     (root / "src").mkdir()
-    (root / "src/app.py").write_text("clean = True\n")
+    (root / "src/app.py").write_text("clean = True\n", encoding="utf-8")
 
 
 def test_bite_test_accepts_a_real_check(tmp_path):
@@ -319,7 +320,7 @@ def test_bite_test_rejects_hollow_check(tmp_path):
 
 def test_bite_test_rejects_check_failing_on_clean_code(tmp_path):
     (tmp_path / "src").mkdir()
-    (tmp_path / "src/app.py").write_text("ok\n")
+    (tmp_path / "src/app.py").write_text("ok\n", encoding="utf-8")
     v = bite_test(tmp_path, "false", CE)
     assert v.ok is False and "current code" in v.reason
 
@@ -328,7 +329,8 @@ def test_bite_test_detects_pollution(tmp_path):
     _clean_repo(tmp_path)
     (tmp_path / "docs/knowledge").mkdir(parents=True)
     (tmp_path / "docs/knowledge/d-pw.md").write_text(
-        "```counterexample\npw = md5(user.password)\n```\n"
+        "```counterexample\npw = md5(user.password)\n```\n",
+        encoding="utf-8",
     )
     wide = '! grep -rIn "md5(.*password" .'   # scans docs/ too
     v = bite_test(tmp_path, wide, CE)
@@ -393,7 +395,7 @@ def test_changed_files_are_named_exactly(tmp_path, quotepath):
         names |= set(SPECIAL_NAMES)
     _anchored_repo(tmp_path, "src/已有.py", "tracked", quotepath)
     for name in names:
-        (tmp_path / name).write_text("x\n")
+        (tmp_path / name).write_text("x\n", encoding="utf-8")
     assert changed_files(tmp_path) == names | {"src/已有.py"}  # untracked and modified
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True, capture_output=True)
     assert changed_files(tmp_path) == names | {"src/已有.py"}
@@ -419,11 +421,14 @@ def test_knowledge_check_does_not_pass_over_a_tracked_name_that_is_not_utf8(tmp_
     from keepsail.cli import main
 
     _anchored_repo(tmp_path, "src/plain.py", "tracked", None)
-    (tmp_path / "src/plain.py").write_text("# @knowledge:d-banned\nx = 1\n")
+    (tmp_path / "src/plain.py").write_text("# @knowledge:d-banned\nx = 1\n", encoding="utf-8")
     check = ["--workspace", str(tmp_path), "knowledge", "check"]
     assert CliRunner().invoke(main, check).exit_code == 0
     head = commit_names(tmp_path, [b"bad\xff.txt"])
     for args in (["config", "core.protectNTFS", "false"], ["read-tree", head]):
         subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
-    for extra in ([], ["--changed"]):
-        assert CliRunner().invoke(main, [*check, *extra]).exit_code != 0
+    for command in (check, [*check, "--changed"], [*check[:2], "doc", "refs"]):
+        refused = CliRunner().invoke(main, command)
+        assert refused.exit_code != 0
+        assert isinstance(refused.exception, SystemExit), refused.exception
+        assert "bad\\xff.txt" in refused.stderr

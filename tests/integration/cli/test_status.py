@@ -266,7 +266,8 @@ def _set_independent_policy(tmp_path: Path) -> None:
         "      max_automatic_rounds: 2\n"
         "    code-reviewer:\n"
         "      participants: [subagent, external]\n"
-        "      min_independent: 2\n"
+        "      min_independent: 2\n",
+        encoding="utf-8",
     )
     (tmp_path / ".harness" / "review-profiles.local.yaml").write_text(
         "version: 1\n"
@@ -281,7 +282,8 @@ def _set_independent_policy(tmp_path: Path) -> None:
         "    model: gpt-review\n"
         "    agent_options:\n"
         "      reasoning_effort: medium\n"
-        "      sandbox: read-only\n"
+        "      sandbox: read-only\n",
+        encoding="utf-8",
     )
 
 
@@ -352,7 +354,8 @@ def _record_partial_review(tmp_path: Path, slug: str, source: str) -> None:
             "contract_digest": "current-contract",
             "target_head": "current-head",
             "profile_digest": "current-profiles",
-        }) + "\n"
+        }) + "\n",
+        encoding="utf-8",
     )
     changes.refresh(tmp_path)
 
@@ -426,7 +429,8 @@ def _write_code_review_bundle(tmp_path: Path, slug: str, digest: str) -> None:
             "contract_digest": digest,
             "target_head": "new-head",
             "profile_digest": "new-profiles",
-        }) + "\n"
+        }) + "\n",
+        encoding="utf-8",
     )
 
 
@@ -549,7 +553,8 @@ def test_status_shows_profile_even_without_source_instructions(tmp_path: Path) -
         "      min_independent: 2\n"
         "    code-reviewer:\n"
         "      participants: [subagent, aux]\n"
-        "      min_independent: 2\n"
+        "      min_independent: 2\n",
+        encoding="utf-8",
     )
     (tmp_path / ".harness" / "review-profiles.local.yaml").write_text(
         "version: 1\n"
@@ -561,7 +566,8 @@ def test_status_shows_profile_even_without_source_instructions(tmp_path: Path) -
         "  aux:\n"
         "    protocol: codex-cli\n"
         "    model: gpt-review\n"
-        "    agent_options: {reasoning_effort: medium, sandbox: read-only}\n"
+        "    agent_options: {reasoning_effort: medium, sandbox: read-only}\n",
+        encoding="utf-8",
     )
     _record_partial_review(tmp_path, "demo", "subagent")
 

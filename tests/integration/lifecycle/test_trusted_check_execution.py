@@ -16,7 +16,7 @@ from tests.change_logs import derive_all, value
 
 
 def git(root, *args):
-    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+    return subprocess.check_output(["git", *args], cwd=root, text=True, encoding="utf-8").strip()
 
 
 def test_candidate_check_removal_runs_old_check_and_blocks_done(tmp_path):
@@ -84,7 +84,7 @@ def test_candidate_check_removal_runs_old_check_and_blocks_done(tmp_path):
     assert "no such trusted check" in ghost.output
     selected = cli("--json", "verify", "feature", "--check", "trusted-test")
     assert selected.exit_code == 0, selected.output
-    assert marker.read_text() == "ran"
+    assert marker.read_text(encoding="utf-8") == "ran"
     selected_json = json.loads(selected.output)
     assert selected_json["status"] == "warning"
     assert selected_json["errors"][0]["code"] == "partial_verification"
@@ -105,7 +105,8 @@ def test_candidate_check_removal_runs_old_check_and_blocks_done(tmp_path):
     marker.unlink()
     verified = cli("verify", "feature")
     assert verified.exit_code == 0, verified.output
-    assert marker.read_text() == "ran"  # the trusted base's check, not the candidate's (none)
+    # the trusted base's check, not the candidate's (none)
+    assert marker.read_text(encoding="utf-8") == "ran"
     conclusions = read_change_events(value(root, "feature"), "feature")[
         -1].payload["check_conclusions"]
     assert conclusions["required_checks_digest"] == required_check_contract(

@@ -15,7 +15,7 @@ from keepsail.engineering.verification_config import (
 
 
 def git(root, *args):
-    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+    return subprocess.check_output(["git", *args], cwd=root, text=True, encoding="utf-8").strip()
 
 
 def test_snapshot_binds_policy_and_config_to_committed_blobs(tmp_path):

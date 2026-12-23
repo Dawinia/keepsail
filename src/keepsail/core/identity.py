@@ -12,8 +12,9 @@ repo, unset email, no git binary) falls through to ``"cli"`` and never raises.
 from __future__ import annotations
 
 import os
-import subprocess
 from pathlib import Path
+
+from keepsail.core.program_output import run_text
 
 _ENV_VAR = "KEEPSAIL_ACTOR"
 FALLBACK_IDENTITY = "cli"
@@ -23,17 +24,12 @@ def _git_config_email(workspace: Path) -> str | None:
     """Return ``git config user.email`` for ``workspace`` stripped, or None.
 
     Swallows every failure mode — non-zero exit (not-a-repo / unset email),
-    ``FileNotFoundError`` (no git binary), whitespace-only output — returning
-    None so the caller falls through. Never raises.
+    ``FileNotFoundError`` (no git binary), output that is not UTF-8, whitespace-only
+    output — returning None so the caller falls through. Never raises.
     """
     try:
-        proc = subprocess.run(
-            ["git", "config", "user.email"],
-            cwd=str(workspace),
-            capture_output=True,
-            text=True,
-        )
-    except FileNotFoundError:
+        proc = run_text(["git", "config", "user.email"], cwd=workspace)
+    except (FileNotFoundError, UnicodeDecodeError):
         return None
     if proc.returncode != 0:
         return None

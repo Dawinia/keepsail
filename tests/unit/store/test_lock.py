@@ -55,6 +55,7 @@ with exclusive_file_lock(sentinel):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
         )
         deadline = time.monotonic() + 10
         while not ready.exists() and time.monotonic() < deadline:

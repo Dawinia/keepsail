@@ -34,6 +34,7 @@ from keepsail.core.paths import (
     find_harness_root,
 )
 from keepsail.core.reducer import derive_state
+from keepsail.core.streams import is_terminal
 from keepsail.core.transitions import INVALID, compute_target_state
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 from keepsail.store import changes
@@ -218,7 +219,7 @@ def state_switch(ctx: click.Context, abandon_open: bool) -> None:
                                 hint=exc.hint), err=True)
         sys.exit(EXIT_VALIDATION)
     if open_changes:
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        if not (is_terminal(sys.stdin) and is_terminal(sys.stdout)):
             click.echo(format_error(subcommand="state switch",
                                     message="abandoning Changes needs the owner at a terminal"),
                        err=True)

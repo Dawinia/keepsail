@@ -18,15 +18,16 @@ from tests.change_logs import seed
 def _seed(root: Path) -> None:
     seed(root, "c1", "PLAN_REJECTED", plan_artifacts=["docs/plans/c.md"])
     (root / "docs/plans").mkdir(parents=True)
-    (root / "docs/plans/c.md").write_text("---\nchange: c1\n---\n# plan\n")
+    (root / "docs/plans/c.md").write_text("---\nchange: c1\n---\n# plan\n", encoding="utf-8")
     (root / "src").mkdir()
-    (root / "src/x.py").write_text("x = 1\n")
+    (root / "src/x.py").write_text("x = 1\n", encoding="utf-8")
 
 
 def _hook(root: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["keepsail-hook", *args], cwd=str(root), input=stdin,
         capture_output=True, text=True,
+        encoding="utf-8",
     )
 
 

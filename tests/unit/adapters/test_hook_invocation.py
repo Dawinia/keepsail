@@ -136,7 +136,7 @@ def test_codex_windows_context_entries_are_identical_to_the_owner_install(
 ) -> None:
     path_ = tmp_path / ".codex" / "hooks.json"
     path_.parent.mkdir()
-    path_.write_text(json.dumps({"hooks": _OWNER_CODEX_HOOKS}, indent=2) + "\n")
+    path_.write_text(json.dumps({"hooks": _OWNER_CODEX_HOOKS}, indent=2) + "\n", encoding="utf-8")
     for knowledge_context in (True, None):
         plan = CodexAdapter(knowledge_context=knowledge_context, target_os="nt").plan_hook_install(
             tmp_path,
@@ -191,11 +191,11 @@ def test_claude_code_windows_refuses_a_non_exe_executable_after_settings(
                                   cli_executable=r"C:\k\keepsail.exe")
     settings = tmp_path / ".claude" / "settings.local.json"
     settings.parent.mkdir()
-    settings.write_text("{broken")
+    settings.write_text("{broken", encoding="utf-8")
     with pytest.raises(ValueError, match="not valid JSON"):
         adapter.plan_hook_install(tmp_path, hook_executable=r"C:\k\keepsail-hook.cmd",
                                   cli_executable=r"C:\k\keepsail.exe")
-    assert settings.read_text() == "{broken"
+    assert settings.read_text(encoding="utf-8") == "{broken"
 
 
 def test_codex_transport_follows_the_target_os(tmp_path: Path) -> None:
@@ -220,14 +220,14 @@ def test_codex_context_is_refused_off_windows_explicit_or_carried_over(tmp_path:
     settings = tmp_path / ".codex" / "hooks.json"
     settings.parent.mkdir()
     original = json.dumps({"hooks": _OWNER_CODEX_HOOKS})
-    settings.write_text(original)
+    settings.write_text(original, encoding="utf-8")
     with pytest.raises(CodexContextUnsupportedError, match="powershell-exit/v1"):
         CodexAdapter(target_os="posix").plan_hook_install(
             tmp_path, hook_executable="/opt/keepsail-hook", cli_executable="/opt/keepsail")
     plan = CodexAdapter(knowledge_context=False, target_os="posix").plan_hook_install(
         tmp_path, hook_executable="/opt/keepsail-hook", cli_executable="/opt/keepsail")
     assert set(_hooks(plan)) == {"PreToolUse", "SessionStart", "Stop"}
-    assert settings.read_text() == original
+    assert settings.read_text(encoding="utf-8") == original
 
 
 # --------------------------------------------------------------------------- ownership
@@ -256,7 +256,7 @@ _BROKEN_CLAUDE_SETTINGS = {
 def test_reinstall_repairs_the_broken_2026_11_25_install(tmp_path: Path) -> None:
     settings = tmp_path / ".claude" / "settings.local.json"
     settings.parent.mkdir()
-    settings.write_text(json.dumps(_BROKEN_CLAUDE_SETTINGS, indent=2))
+    settings.write_text(json.dumps(_BROKEN_CLAUDE_SETTINGS, indent=2), encoding="utf-8")
     adapter = ClaudeCodeAdapter()
     adapter.target_os = "nt"
     plan = adapter.plan_hook_install(
@@ -305,9 +305,11 @@ def test_exec_form_ownership_and_uninstall(tmp_path: Path) -> None:
     settings = tmp_path / ".claude" / "settings.local.json"
     settings.parent.mkdir()
     user = {"type": "command", "command": "user-stop"}
-    settings.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [user, owned]}]}}))
+    settings.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [user, owned]}]}}),
+                        encoding="utf-8")
     ClaudeCodeAdapter().on_uninstall(tmp_path)
-    assert json.loads(settings.read_text()) == {"hooks": {"Stop": [{"hooks": [user]}]}}
+    assert json.loads(settings.read_text(encoding="utf-8")) == {
+        "hooks": {"Stop": [{"hooks": [user]}]}}
 
 
 def test_context_detection_ignores_prose_and_user_hooks() -> None:
@@ -339,7 +341,7 @@ def spaced_stub(tmp_path: Path) -> Path:
     directory = tmp_path / "dir with space it's"
     directory.mkdir()
     stub = directory / "stub.py"
-    stub.write_text(_STUB)
+    stub.write_text(_STUB, encoding="utf-8")
     return stub
 
 
@@ -360,7 +362,7 @@ def _expected(stub: Path) -> list[str]:
 def test_exec_argv_handler_spawns_exact_argv(spaced_stub: Path) -> None:
     handler = ExecArgv().encode(_stub_invocation(spaced_stub))
     result = subprocess.run([handler["command"], *handler["args"]], capture_output=True,
-                            text=True, check=True)
+                            text=True, check=True, encoding="utf-8")
     assert _received(result.stdout) == _expected(spaced_stub)
 
 
@@ -386,7 +388,7 @@ def test_posix_sh_handler_runs_under_bash(spaced_stub: Path) -> None:
         pytest.skip("no working bash")
     handler = PosixSh(windows_target=os.name == "nt").encode(_stub_invocation(spaced_stub))
     result = subprocess.run([bash, "-c", handler["command"]], capture_output=True, text=True,
-                            check=True)
+                            check=True, encoding="utf-8")
     assert _received(result.stdout) == _expected(spaced_stub)
 
 
@@ -399,8 +401,8 @@ def test_powershell_wrapped_handler_runs_under_either_windows_host_shell(
     handler = PowerShellWrapped().encode(_stub_invocation(spaced_stub))
     if host_shell[0] == "cmd":
         result = subprocess.run(f'cmd /d /c "{handler["command"]}"', capture_output=True,
-                                text=True, check=True)
+                                text=True, check=True, encoding="utf-8")
     else:
         result = subprocess.run([*host_shell, handler["command"]], capture_output=True,
-                                text=True, check=True)
+                                text=True, check=True, encoding="utf-8")
     assert _received(result.stdout) == _expected(spaced_stub)

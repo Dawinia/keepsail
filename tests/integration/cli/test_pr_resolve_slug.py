@@ -27,6 +27,7 @@ def _git(root: Path, *args: str) -> str:
         ["git", "-c", "user.name=Test", "-c", "user.email=", *args],
         cwd=root,
         text=True,
+        encoding="utf-8",
     ).strip()
 
 

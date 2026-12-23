@@ -11,6 +11,7 @@ from keepsail.cli.errors import format_error
 from keepsail.cli.output import Status, json_envelope
 from keepsail.core.doc_check import run_doc_check, truncate_diff
 from keepsail.core.doc_refs import scan_doc_refs
+from keepsail.core.git_paths import NameNotUtf8
 from keepsail.core.paths import HarnessNotInitialized, find_harness_root
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 
@@ -109,7 +110,11 @@ def refs_cmd(ctx: click.Context, gate: bool) -> None:
     Honors the global --json flag.
     """
     root = _resolve(ctx, "doc refs")
-    result = scan_doc_refs(root)
+    try:
+        result = scan_doc_refs(root)
+    except NameNotUtf8 as exc:
+        click.echo(format_error(subcommand="doc refs", message=str(exc)), err=True)
+        sys.exit(EXIT_VALIDATION)
     high = [f for f in result.findings if f.confidence == "high"]
 
     status: Status

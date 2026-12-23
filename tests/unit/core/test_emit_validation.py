@@ -61,7 +61,7 @@ def test_emit_implementation_complete_needs_no_prior_verification(tmp_path: Path
     for t in ("intent_declared", "plan_ready", "plan_approved", "implementation_started",
               "implementation_complete"):
         changes.emit(tmp_path, _make_event("c1", t))
-    assert log(tmp_path, "c1").read_text().count("\n") == 5
+    assert log(tmp_path, "c1").read_text(encoding="utf-8").count("\n") == 5
 
 
 def test_emit_code_review_not_required_still_needs_completion(tmp_path: Path):
@@ -81,7 +81,7 @@ def test_emit_valid_path_succeeds(tmp_path: Path):
         "implementation_complete",
     ]:
         changes.emit(tmp_path, _make_event("c1", t))
-    assert log(tmp_path, "c1").read_text().count("\n") == 6
+    assert log(tmp_path, "c1").read_text(encoding="utf-8").count("\n") == 6
 
 
 @pytest.mark.parametrize("conclusion", ["plan_approved", "plan_rejected"])
@@ -192,7 +192,7 @@ def test_find_ordering_violations_preserves_state_after_bad_event(tmp_path: Path
 def test_find_ordering_violations_tolerates_malformed_line(tmp_path: Path):
     _seed_raw(tmp_path, "c1", ["intent_declared", "plan_ready"])
     # Inject a truncated/garbage line — must be skipped, not crash.
-    with open(log(tmp_path, "c1"), "a") as fp:
+    with open(log(tmp_path, "c1"), "a", encoding="utf-8") as fp:
         fp.write('{"event_id":"ev_bad","type":"plan_re')  # no newline, truncated
     assert find_ordering_violations(changes.read(tmp_path, "c1"), "c1") == []
 

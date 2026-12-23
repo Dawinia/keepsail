@@ -22,7 +22,7 @@ from keepsail.core.risk_boundary import (
 
 
 def git(root, *args):
-    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+    return subprocess.check_output(["git", *args], cwd=root, text=True, encoding="utf-8").strip()
 
 
 def v1(process_id="old", *, enabled=True):
@@ -154,7 +154,8 @@ def test_keepsail_runs_without_cryptography():
         "sys.argv = ['keepsail', 'policy', 'accept', '--help']\n"
         "main()\n"
     )
-    result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True,
+                            encoding="utf-8")
     assert result.returncode == 0, result.stderr
     assert "owner's acceptance" in result.stdout
 
