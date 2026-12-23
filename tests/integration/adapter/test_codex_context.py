@@ -4,7 +4,7 @@ import os
 import shlex
 import shutil
 import subprocess
-import sys
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -26,7 +26,8 @@ def test_native_powershell_hook_and_cli_roundtrip_from_space_paths(
     runtime.mkdir()
     cli, hook = [runtime / n for n in ("keepsail.exe", "keepsail-hook.exe")]
     for target in (cli, hook):
-        shutil.copyfile(Path(sys.executable).with_name(target.name), target)
+        # Installed scripts sit beside python.exe only inside a virtual environment.
+        shutil.copyfile(Path(sysconfig.get_path("scripts")) / target.name, target)
     settings = json.loads(CodexAdapter(knowledge_context=True).plan_hook_install(
         tmp_path, hook_executable=str(hook), cli_executable=str(cli),
     ).desired_bytes)
