@@ -64,8 +64,8 @@ owner 看过变化后执行 `keepsail policy accept 2026-12-23-status-stdin-enco
 
 ## 限制
 
-- PowerShell 5.1 与 7 都按 `[Console]::OutputEncoding` 解读原生命令的管道输出，中文系统默认是 GBK。改后在 PowerShell 里把 keepsail
-  的输出接进管道，非 ASCII 字符会乱码，除非先把它设为 UTF-8。这是 owner 接受的代价。
+- PowerShell 5.1 与 7 都按 `[Console]::OutputEncoding` 解读原生命令的管道输出；它不是 UTF-8 时（例如本机默认的 GBK），
+  把 keepsail 的输出接进 PowerShell 管道，非 ASCII 字符会乱码，除非先把它设为 UTF-8。这是 owner 接受的代价。
 - 用户用 `PYTHONIOENCODING` 指定了编不出某些字符的编码时，按用户的设置执行，仍可能失败。
 - 没有接受候选 workflow 的确认，若其余内容一致，仍显示为 matches，与 `done` 的判断相同；合并检查照旧拒绝它的 CI 结论。本 Change 不改。
 - 用户的检查命令和其他子进程自己输出什么编码，不由 keepsail 决定。
@@ -93,11 +93,15 @@ owner 看过变化后执行 `keepsail policy accept 2026-12-23-status-stdin-enco
 
 1. 带 `--accept-candidate-workflows` 的有效确认，`status`（读日志与读 summary 两条路径）和 `report` 都显示一致；
    此后再改 workflow，两者都显示 STALE，`done` 也拒绝。本 Change 自己的确认用修好的版本显示为 matches。
-2. Windows 上标准输入为 NUL、没有设置 `CI` 时，`init` 不提问并完成；`knowledge recognize` 与 `state switch` 拒绝且不写入。
+2. Windows 上标准输入为 NUL、没有设置 `CI` 时，`init`（含 GitHub 文件已存在的情况）不提问并完成；`knowledge recognize` 与 `state switch`
+   拒绝且不写入，标准输出为 NUL 时同样拒绝。真终端仍被认作终端：Windows 上用真实控制台、POSIX 上用伪终端各验一次，`init` 在其中仍选择可提问的方式。
    `test_pre_tool_use_blocks_then_allows` 在同样条件下通过。`src` 里除公用判断外没有直接调用 `isatty` 的地方。
-3. 在本地编码为 GBK 和 cp1252 的子进程里，含 ✓、→、中文的输出经管道得到正确的 UTF-8，退出码为 0；
-   设置 `PYTHONIOENCODING` 时按它输出；hook 的阻止消息经管道也是 UTF-8。
+3. 在本地编码为 GBK 和 cp1252 的子进程里，标准输出与标准错误分别验证：含 ✓、→、中文的内容经管道得到正确的 UTF-8，退出码不受影响；
+   设置 `PYTHONIOENCODING` 时两者都按它输出；流是终端时编码不变，编不出的字符转义显示而命令不失败；hook 的阻止消息经管道也是 UTF-8。
+   文档已写明管道输出的编码与 PowerShell 的影响。
 4. `edit_pr_body` 交给 `gh` 的文件字节是 UTF-8；`git`、`gh` 输出含非 UTF-8 字节时，各调用走已有的失败或降级路径。
+   在本地编码为 GBK 和 cp1252 时，Claude Code 与 Codex 两个 adapter 的 `inject_context` 经真实的 `keepsail change resume`
+   往返，含中文、✓、— 的上下文原样到达；子进程输出解不开时不抛异常，仍按"尽力而为"返回。
 5. 守卫覆盖文件读写与子进程文本模式：放入一个违例会失败，移除后通过；当前代码没有违例。
 6. 本机（GBK，不设 `PYTHONUTF8`）完整套件通过；PR 上的 `pytest-windows` 日志证明没有启用 UTF-8 模式且通过，收集数与 Ubuntu 相同。
 7. test.yml 的差别只有 CI 一节的两处；push 与 PR 事件的 Ubuntu 版本仍是 3.10 与 3.13。
