@@ -81,6 +81,7 @@ def risk_boundary_details(root: Path, state: Any, *,
     from keepsail.core.risk_boundary import (
         ACCEPTANCE_EVENT,
         RISK_BOUNDARY_COMMITMENT,
+        acceptance_matches,
         delivery_risk_boundary,
     )
     from keepsail.core.scope_match import resolve_commit
@@ -100,8 +101,11 @@ def risk_boundary_details(root: Path, state: Any, *,
                      "reason": f"the plan declares {RISK_BOUNDARY_COMMITMENT} but the committed "
                                "HEAD changes neither the policy nor the required checks"}
                     if declared else None)
-        expected = boundary.acceptance(change_id=state.change_id,
-                                       plan_subject_id=approval["subject_id"])
+
+        def matches(payload: object) -> bool:
+            return acceptance_matches(boundary, payload, change_id=state.change_id,
+                                      plan_subject_id=approval["subject_id"])
+
         acceptance = None
         if recorded_acceptance is False:
             if log is None or log.change_id != state.change_id:
@@ -113,12 +117,12 @@ def risk_boundary_details(root: Path, state: Any, *,
                 acceptance = {"event_id": latest.event_id,
                               "actor": {"type": latest.actor.type,
                                         "identifier": latest.actor.identifier},
-                              "ts": latest.timestamp, "matches": latest.payload == expected}
+                              "ts": latest.timestamp, "matches": matches(latest.payload)}
         elif isinstance(recorded_acceptance, dict):
             acceptance = {"event_id": recorded_acceptance["event_id"],
                           "actor": dict(recorded_acceptance["actor"]),
                           "ts": recorded_acceptance["ts"],
-                          "matches": recorded_acceptance["payload"] == expected}
+                          "matches": matches(recorded_acceptance["payload"])}
         return {"status": "changed", "declared": declared, "labels": boundary.labels,
                 "obligation_changes": boundary.differences,
                 "predecessor_policy_digest": boundary.base.digest,
