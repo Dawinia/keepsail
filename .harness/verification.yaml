@@ -21,11 +21,12 @@ execution:
 # product content equals the candidate's.
 # - ruff / mypy: the `lint` job of lint.yml runs `ruff check src tests scripts`
 #   and `mypy` (configured for src in pyproject.toml).
-# - pytest: the matrix jobs of test.yml run `pytest -v -m "not e2e"` and the
-#   `e2e` job runs `pytest -v -m e2e`; together they are the full suite.
+# - pytest: the matrix jobs and `pytest-windows` of test.yml run
+#   `pytest -v -m "not e2e"` and the `e2e` job runs `pytest -v -m e2e`; together
+#   they are the full suite.
 #   Matrix check-run names follow GitHub's default "<job> (<python>, <os>)",
 #   in the order of the matrix keys. Required: the lowest supported and the
-#   newest Python on Ubuntu. macOS runs too but is not required, because hosted
+#   newest Python on Ubuntu, and the newest on Windows. macOS runs too but is not required, because hosted
 #   macOS runners are often not assigned (owner decision 2026-12-23, plan
 #   2026-12-23-trim-ci).
 checks:
@@ -48,6 +49,7 @@ checks:
       jobs:
       - pytest (3.10, ubuntu-latest)
       - pytest (3.13, ubuntu-latest)
+      - pytest-windows
       - e2e
   must_pass: true
 adapter_provided: []
