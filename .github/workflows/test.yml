@@ -4,25 +4,30 @@ on:
     branches: [main]
   pull_request: {}
 
+# A new commit on a pull request makes the unfinished run for the previous one
+# pointless. Runs on main each keep their own group and are never cancelled.
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pytest:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.10", "3.11", "3.12", "3.13"]
-        os: [ubuntu-latest, macos-latest]
-        # macOS runners bill at ~10x Linux minutes and the macOS job was the
-        # slowest of the workflow (9-10 min of the ~10 min wall clock, run
-        # 47624807903). Version-specific failures are covered by the full Linux
-        # matrix, so macOS runs one version, the latest (owner decision
-        # 2026-12-06, plan 2026-12-06-delivery-cost-from-axioms C7.2).
-        exclude:
-          - os: macos-latest
-            python: "3.10"
-          - os: macos-latest
-            python: "3.11"
-          - os: macos-latest
-            python: "3.12"
+        # The lowest supported and the newest Python; no failure on 3.11 or 3.12
+        # was ever missed by 3.13 (plan 2026-12-23-trim-ci). That plan's own pull
+        # request still delivers under the previous required checks, which name
+        # 3.11 and 3.12, so only its branch runs them. The branch condition is
+        # dead once merged: drop it the next time this file changes.
+        python: ${{ fromJSON(github.head_ref == '2026-12-23-trim-ci' && '["3.10", "3.11", "3.12", "3.13"]' || '["3.10", "3.13"]') }}
+        os: [ubuntu-latest]
+        # macOS runs one version, the newest (owner decision 2026-12-06), and is
+        # not a required check: hosted macOS runners are often not assigned
+        # (owner decision 2026-12-23).
+        include:
+          - python: "3.13"
+            os: macos-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -41,89 +46,31 @@ jobs:
         # to run on every matrix slot — it's been stable since Phase 5 and
         # exercises platform-specific daemon + hook subprocess code that
         # benefits from broad coverage.
+        env:
+          # On Linux the trusted-base replay runs in a network namespace with no
+          # interfaces (tests/integration/lifecycle/policy_repo.py).
+          KEEPSAIL_TEST_NETWORK_NAMESPACE: ${{ matrix.os == 'ubuntu-latest' && '1' || '0' }}
         run: pytest -v -m "not e2e"
 
-  verification-cross-platform:
-    # The full suite remains on the existing Linux/macOS matrix. This focused
-    # chain is the portable verification contract: config load → subprocess →
-    # result classification → verify/done lifecycle gate, exercised identically
-    # on all three native operating systems.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  pytest-windows:
+    # The same suite as the job above, on Windows.
+    runs-on: windows-latest
     env:
       # Repository fixtures are UTF-8; this keeps Windows test-file reads
       # independent of the runner's locale without changing product behavior.
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - name: Install package + dev dependencies
-        run: python -m pip install -e ".[dev]"
-      - name: Run native verification execution chain
-        run: >-
-          python -m pytest -q
-          tests/unit/core/test_shell_runner.py
-          tests/unit/core/test_check_runner.py
-          tests/unit/adapters/test_hook_invocation.py
-          tests/unit/adapters/test_claude_code.py
-          tests/unit/adapters/test_codex.py
-          tests/unit/engineering/test_verification_config.py
-          tests/unit/sensors/test_verification_runner.py
-          tests/unit/cli/test_done.py
-          tests/unit/cli/test_verify.py
-          tests/unit/adapters/framework/test_openspec.py
-          tests/integration/cli/test_adapter.py
-          tests/integration/cli/test_verification.py
-
-  delivery-policy-wheel:
-    # Exercise risk-boundary acceptance (detection, complete difference and
-    # policy-acceptance/v1 shape) against the installed wheel on each platform.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python: ["3.10", "3.11", "3.12", "3.13"]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Build and install the wheel
-        run: |
-          python -m pip install build pytest
-          python -m build --wheel
-          python -c "import glob, subprocess, sys; wheels = glob.glob('dist/*.whl'); assert len(wheels) == 1; subprocess.check_call([sys.executable, '-m', 'pip', 'install', wheels[0]])"
-      - name: Verify installed policy acceptance without cryptography
-        run: |
-          python -I -c "from pathlib import Path; import keepsail; p = Path(keepsail.__file__).resolve(); print(p); assert 'site-packages' in p.parts"
-          python -I -c "import importlib.util; assert importlib.util.find_spec('cryptography') is None"
-          python -I -m pytest --import-mode=importlib -q tests/unit/core/test_policy_acceptance.py
-
-  delivery-policy-offline:
-    # Installation happens first; the verifier and its Git children run inside
-    # a separate network namespace with no interfaces during the actual replay.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The migration test builds the pinned previous release from history;
-          # history is fetched here, before any network isolation.
           fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - name: Install package and test dependencies
+          python-version: "3.13"
+      - name: Install package + dev dependencies
         run: python -m pip install -e ".[dev]"
-      - name: Replay delivery with the network isolated
-        env:
-          KEEPSAIL_TEST_NETWORK_NAMESPACE: "1"
-        run: python -m pytest -q tests/integration/lifecycle/test_delivery_policy_transition.py
+      - name: Run pytest (excluding e2e ship-gate)
+        # Starting processes is slow on Windows, so the suite is spread over workers.
+        run: python -m pytest -v -m "not e2e" -n auto --dist worksteal
 
   e2e:
     # Phase 16 v0.1 ship gate: full lifecycle E2E (real daemon, real hook
@@ -142,8 +89,9 @@ jobs:
         run: pytest -v -m "e2e"
 
   windows-init:
-    # Native Windows support in this job is intentionally scoped to `init`.
-    # Other lifecycle commands may still depend on POSIX-only primitives.
+    # The only job that tests the installed wheel instead of the checkout: `init`,
+    # and risk-boundary acceptance, which also imports nearly every module and so
+    # shows a package missing from the wheel. The wheel is pure Python (py3-none-any).
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -182,7 +130,9 @@ jobs:
           if (-not (Test-Path -Path (Join-Path $workspace ".harness") -PathType Container)) {
             throw "installed keepsail init did not create .harness"
           }
-      - name: Run the focused portable and Windows init tests against the wheel
+      - name: Prove cryptography is not installed
+        run: python -I -c "import importlib.util; assert importlib.util.find_spec('cryptography') is None"
+      - name: Run the init and policy acceptance tests against the wheel
         shell: pwsh
         env:
           PYTHONPATH: ""
@@ -195,4 +145,5 @@ jobs:
             tests/unit/cli/test_init_models.py `
             tests/unit/cli/test_init_plan.py `
             tests/unit/cli/test_init_ui.py `
-            tests/unit/cli/test_init_executor.py
+            tests/unit/cli/test_init_executor.py `
+            tests/unit/core/test_policy_acceptance.py

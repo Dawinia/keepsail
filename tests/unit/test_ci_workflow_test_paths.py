@@ -40,5 +40,4 @@ def test_the_guard_sees_multiline_and_continued_commands():
     runs = [run for _, _, run in _pytest_runs()]
     paths = {path for run in runs for path in _PATH.findall(run)}
     assert "tests/unit/core/test_policy_acceptance.py" in paths
-    assert "tests/integration/lifecycle/test_delivery_policy_transition.py" in paths
     assert "tests/unit/cli/test_init_executor.py" in paths
