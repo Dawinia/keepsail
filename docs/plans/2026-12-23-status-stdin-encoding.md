@@ -91,12 +91,13 @@ owner 看过变化后执行 `keepsail policy accept 2026-12-23-status-stdin-enco
 
 每个产品缺陷先有失败的测试，再修复。
 
-1. 带 `--accept-candidate-workflows` 的有效确认，`status`（读日志与读 summary 两条路径）和 `report` 都显示一致；
-   此后再改 workflow，两者都显示 STALE，`done` 也拒绝。本 Change 自己的确认用修好的版本显示为 matches。
+1. 改了 workflow 的 Change，带与不带 `--accept-candidate-workflows` 的有效确认各验一遍：`status`（读日志与读 summary 两条路径）和
+   `report` 都显示一致，`done` 与 `attest` 对"确认是否一致"的判断也都通过；不带时，合并检查仍因没有接受候选 workflow 而拒绝其 CI 结论，
+   带时不因此拒绝。此后再改 workflow，两种确认在 `status` 和 `report` 都显示 STALE，`done` 与 `attest` 都拒绝。本 Change 自己的确认用修好的版本显示为 matches。
 2. Windows 上标准输入为 NUL、没有设置 `CI` 时，`init`（含 GitHub 文件已存在的情况）不提问并完成；`knowledge recognize` 与 `state switch`
    拒绝且不写入，标准输出为 NUL 时同样拒绝。真终端仍被认作终端：Windows 上用真实控制台、POSIX 上用伪终端各验一次，`init` 在其中仍选择可提问的方式。
    `test_pre_tool_use_blocks_then_allows` 在同样条件下通过。`src` 里除公用判断外没有直接调用 `isatty` 的地方。
-3. 在本地编码为 GBK 和 cp1252 的子进程里，标准输出与标准错误分别验证：含 ✓、→、中文的内容经管道得到正确的 UTF-8，退出码不受影响；
+3. 以下在 Windows 与 Ubuntu 的 CI 上都验证。在本地编码为 GBK 和 cp1252 的子进程里，标准输出与标准错误分别验证：含 ✓、→、中文的内容经管道得到正确的 UTF-8，退出码不受影响；
    设置 `PYTHONIOENCODING` 时两者都按它输出；流是终端时编码不变，编不出的字符转义显示而命令不失败；hook 的阻止消息经管道也是 UTF-8。
    文档已写明管道输出的编码与 PowerShell 的影响。
 4. `edit_pr_body` 交给 `gh` 的文件字节是 UTF-8；`git`、`gh` 输出含非 UTF-8 字节时，各调用走已有的失败或降级路径。
