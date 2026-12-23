@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 from keepsail.store.context import entry_command, session_entry
@@ -16,7 +17,7 @@ def test_process_recovery_exposes_v2_without_rewriting_v1(tmp_path, context_work
     v1 = workspace.recognize(fixtures.version())
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[3] / "src"),
            "KEEPSAIL_CHANGE_ID": "change-a", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
-    cli = Path(sys.executable).with_name("keepsail.exe" if os.name == "nt" else "keepsail")
+    cli = Path(sysconfig.get_path("scripts")) / ("keepsail.exe" if os.name == "nt" else "keepsail")
     hook = [sys.executable, "-B", "-c", "from keepsail.daemon.hook_entry import main;main()",
             "--agent", "claude-code", "--context"]
 

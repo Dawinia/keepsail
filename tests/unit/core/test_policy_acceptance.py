@@ -1,6 +1,6 @@
 """policy-acceptance/v1: risk-boundary detection, complete difference, record shape.
 
-Also run against the installed wheel in CI (``delivery-policy-wheel``) to show
+Also run against the installed wheel in CI (``windows-init``) to show
 the new mechanism needs no ``cryptography``.
 """
 
