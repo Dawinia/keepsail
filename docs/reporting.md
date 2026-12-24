@@ -17,10 +17,11 @@ Each external row retains process/version, issuer, subject, evidence ID,
 `supersedes` and `historical_only`. The report reads the recorded decision; it
 does not revalidate approval applicability.
 
-Records of the retired review rounds (their round, run, authorization and budget
-events, findings on a `code_review_failed` event and a `skipped` mark on an approval)
-count in no field except `changes_touched`, where such an event is activity of its
-Change at its time. `keepsail event log` still lists these events.
+The report has no figures for the retired review rounds. No current command writes
+their records (round, run, authorization and budget events, findings on a
+`code_review_failed` event, a `skipped` mark on an approval). If a log holds such
+records, the report's numbers for it are not guaranteed; `keepsail event log` still
+lists the events.
 
 Event replay is deduplicated by Change/event ID before applying date bounds, and
 repeated external imports by Change/evidence ID. A record without an evidence ID falls

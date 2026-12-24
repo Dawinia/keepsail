@@ -503,66 +503,43 @@ def _files(root: Path, lines: list[str]) -> list:
     return changes.read_all(root)
 
 
-def test_retired_review_records_count_only_as_activity(tmp_path):
-    """Plan 2026-12-24-retire-review-rounds, REPORT: records of the retired review
-    rounds change no field but `changes_touched`, from logs and from summaries."""
-    from dataclasses import asdict
-
+def test_retired_review_records_do_not_stop_the_report(tmp_path):
+    """No promise about the numbers of such a log; the report still reads it, and a
+    summary an earlier version wrote, which also has facts of these records."""
     from keepsail.engineering.value_report import build_value_report_from_summaries
     from keepsail.store.changes import load_index
 
-    failed = ("x1", "a", "2026-07-04T02:00:00Z", "code_review_failed")
-    findings = {"verdict": {"findings": [{"id": "F9"}]}}
-    declared = _ev("d0", "d", "2026-07-01T00:00:00Z", "intent_declared")
-    plain = _files(tmp_path / "plain", [*_rich_lines(), _ev(*failed), declared])
-    mixed = _files(tmp_path / "mixed", [*_rich_lines(), _ev(*failed, findings), declared,
-                                        *_retired_lines()])
-    _, summaries = load_index(tmp_path / "mixed")
-    for since, until, touched in [
-        (None, None, 4),
-        ("2026-07-15", "2026-07-25", 1),  # only d's retired record
-        ("2026-07-10", "2026-07-19", 0),
-        ("2026-07-21", "2026-07-25", 0),
-    ]:
-        window = {"since": since, "until": until, "workspace_root": tmp_path}
-        want = {**asdict(build_value_report(plain, **window)), "changes_touched": touched}
-        assert asdict(build_value_report(mixed, **window)) == want, window
-        assert asdict(build_value_report_from_summaries(summaries, **window)) == want, window
-
-
-def test_a_summary_of_the_previous_version_is_folded_again(tmp_path):
-    """Version 1 counted a replayed import of a retired run once and dropped the time
-    of the replay. The report must not depend on which version wrote the summary."""
-    import json
-
-    from keepsail.engineering.value_report import build_value_report_from_summaries
-    from keepsail.store import _layout, _summary
-    from keepsail.store.changes import load_index
-
-    run = {"run_id": "run-1", "receipt": {"run_id": "run-1", "usage": {"total_tokens": 9}}}
-    _files(tmp_path, [
-        _ev("d0", "d", "2026-07-01T00:00:00Z", "intent_declared"),
-        _ev("r1", "d", "2026-07-10T00:00:00Z", "review_result_imported", run),
-        _ev("r2", "d", "2026-07-20T00:00:00Z", "review_result_imported", run),
-    ])
-    load_index(tmp_path)
-    path = _layout.change_summary(tmp_path, "d")
-    current = json.loads(path.read_text(encoding="utf-8"))
-    old = {name: value for name, value in current.items() if name != "checksum"}
-    old["report"] = {
-        "version": "report-summary/v1", "acceptance": None,
-        "other_ts": ["2026-07-01T00:00:00Z"],
-        "events": [{"id": "r1", "type": "review_result_imported", "payload": run,
-                    "ts": "2026-07-10T00:00:00Z", "actor": ["agent", "u"]}]}
-    path.write_text(json.dumps(_summary.sealed(old)), encoding="utf-8")
-
+    logs = _files(tmp_path, [*_rich_lines(), *_retired_lines()])
     _, summaries = load_index(tmp_path)
-    for since, touched in (("2026-07-10", 1), ("2026-07-15", 1), ("2026-07-21", 0)):
-        report = build_value_report_from_summaries(
-            summaries, since=since, until=None, workspace_root=tmp_path)
-        assert report.changes_touched == touched, since
-        assert report.review_records_total == 0 and report.review_tokens is None
-    assert json.loads(path.read_text(encoding="utf-8")) == current
+    earlier = {**summaries["a"], "events": [*summaries["a"]["events"], {
+        "id": "r1", "type": "review_result_imported", "ts": "2026-07-02T01:00:00Z",
+        "actor": ["agent", "codex"], "payload": {
+            "reviewer": "code-reviewer", "run_id": "run-1", "round_id": "rd1",
+            "receipt": {"usage": {"total_tokens": 9}, "reported_cost_usd": 2},
+            "verdict": {"findings": [{"id": "F1"}]}}}]}
+    window = {"since": None, "until": None, "workspace_root": tmp_path}
+    for report in (build_value_report(logs, **window),
+                   build_value_report_from_summaries(summaries, **window),
+                   build_value_report_from_summaries({**summaries, "a": earlier}, **window)):
+        assert [row.record_id for row in report.cost_breakdown] == ["ev-1"]
+        assert report.undisclosed_bypasses == 1
+
+
+def test_a_rejected_code_review_folds_to_the_same_facts_as_before(tmp_path):
+    """The report summary keeps its version, so what a log without records of the
+    retired review rounds folds to must stay what it was."""
+    from keepsail.store.changes import load_index
+
+    _files(tmp_path, [
+        _ev("i1", "a", "2026-07-01T00:00:00Z", "intent_declared"),
+        _ev("p1", "a", "2026-07-02T00:00:00Z", "plan_approved", {"evidence_id": "ev-1"}),
+        _ev("f1", "a", "2026-07-03T00:00:00Z", "code_review_failed", {"evidence_id": "ev-2"}),
+    ])
+    assert load_index(tmp_path)[1]["a"] == {
+        "version": "report-summary/v1", "acceptance": None,
+        "other_ts": ["2026-07-01T00:00:00Z", "2026-07-02T00:00:00Z"],
+        "events": [{"id": "f1", "type": "code_review_failed", "payload": {},
+                    "ts": "2026-07-03T00:00:00Z", "actor": ["human", "u"]}]}
 
 
 def test_report_summaries_reproduce_the_report_over_full_logs(tmp_path):
