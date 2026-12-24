@@ -32,9 +32,10 @@ def test_hand_mutated_agents_md_section_is_drift(tmp_path: Path) -> None:
     drift, with a diff, and the file on disk is NOT modified by the check."""
     agents = tmp_path / "AGENTS.md"
     render_keepsail_section(tmp_path, agents, "0.1.0")
-    original = agents.read_text()
-    agents.write_text(original.replace("### Branch naming", "### Branch naming EDITED"))
-    mutated = agents.read_text()
+    original = agents.read_text(encoding="utf-8")
+    agents.write_text(original.replace("### Branch naming", "### Branch naming EDITED"),
+                      encoding="utf-8")
+    mutated = agents.read_text(encoding="utf-8")
 
     result = run_sync_check(
         tmp_path, "0.1.0", check_agents=True, check_gitignore=False
@@ -45,7 +46,7 @@ def test_hand_mutated_agents_md_section_is_drift(tmp_path: Path) -> None:
     assert result.drift[0].name == "AGENTS.md"
     assert "Branch naming" in result.drift[0].diff
     # --check never writes.
-    assert agents.read_text() == mutated
+    assert agents.read_text(encoding="utf-8") == mutated
 
 
 def test_stale_version_stamp_is_drift(tmp_path: Path) -> None:
@@ -67,7 +68,8 @@ def test_content_outside_markers_is_not_drift(tmp_path: Path) -> None:
     is never inspected, so adding it does not register as drift."""
     agents = tmp_path / "AGENTS.md"
     render_keepsail_section(tmp_path, agents, "0.1.0")
-    agents.write_text("# My project notes\n\n" + agents.read_text() + "\nFooter.\n")
+    agents.write_text("# My project notes\n\n" + agents.read_text(encoding="utf-8") + "\nFooter.\n",
+                      encoding="utf-8")
 
     result = run_sync_check(
         tmp_path, "0.1.0", check_agents=True, check_gitignore=False
@@ -103,7 +105,7 @@ def test_mutated_gitignore_block_is_drift(tmp_path: Path) -> None:
     on disk is NOT modified by the check."""
     gi = tmp_path / ".gitignore"
     inject_gitignore_block(gi)
-    original = gi.read_text()
+    original = gi.read_text(encoding="utf-8")
     # Drop a real canonical path line from inside the managed block.
     # `.harness/state.yaml` IS in `_CANONICAL_PATHS` (verified); the socket path
     # is NOT, so do not use it here.
@@ -111,7 +113,7 @@ def test_mutated_gitignore_block_is_drift(tmp_path: Path) -> None:
         line for line in original.splitlines() if line != ".harness/state.yaml"
     ) + "\n"
     assert mutated != original, "test bug: nothing removed — path not in block"
-    gi.write_text(mutated)
+    gi.write_text(mutated, encoding="utf-8")
 
     result = run_sync_check(
         tmp_path, "0.1.0", check_agents=False, check_gitignore=True
@@ -119,7 +121,7 @@ def test_mutated_gitignore_block_is_drift(tmp_path: Path) -> None:
 
     assert not result.in_sync
     assert result.drift[0].name == ".gitignore"
-    assert gi.read_text() == mutated
+    assert gi.read_text(encoding="utf-8") == mutated
 
 
 def test_both_artifacts_checked_together(tmp_path: Path) -> None:

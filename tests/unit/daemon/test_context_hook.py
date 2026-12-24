@@ -22,15 +22,16 @@ def test_selected_hook_blocks_missing_context_but_legacy_hook_keeps_contract(
     command = [sys.executable, "-B", "-c", "from keepsail.daemon.hook_entry import main;main()",
                "--agent", "claude-code"]
     legacy = subprocess.run(command, cwd=tmp_path, input=json.dumps(payload),
-                            capture_output=True, text=True, env=env)
+                            capture_output=True, text=True, env=env, encoding="utf-8")
     selected = subprocess.run([*command, "--context"], cwd=tmp_path, input=json.dumps(payload),
-                              capture_output=True, text=True, env=env)
+                              capture_output=True, text=True, env=env, encoding="utf-8")
     assert legacy.returncode == 0, legacy.stderr
     assert selected.returncode == 2, (selected.stdout, selected.stderr)
     assert "context" in selected.stderr.lower()
     missing_session = subprocess.run(
         [*command, "--context"], cwd=tmp_path,
         input=json.dumps({**payload, "session_id": None}), capture_output=True, text=True, env=env,
+        encoding="utf-8",
     )
     assert missing_session.returncode == 2, missing_session.stderr
 

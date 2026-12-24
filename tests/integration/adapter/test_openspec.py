@@ -92,7 +92,7 @@ def test_install_then_scan_once_emits_intent_and_injects_agents_md(
     assert install_result.exit_code == 0, install_result.output
 
     # AGENTS.md gained the openspec framework subsection.
-    agents = (tmp_path / "AGENTS.md").read_text()
+    agents = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert _OPENSPEC_BEGIN in agents
     assert _OPENSPEC_END in agents
 

@@ -18,6 +18,7 @@ def _run_stop(cwd: Path, payload: dict) -> subprocess.CompletedProcess:
         capture_output=True,
         text=True,
         cwd=str(cwd),
+        encoding="utf-8",
     )
 
 
@@ -28,7 +29,8 @@ def _workspace_with_failing_opted_check(tmp_path: Path) -> None:
     (d / "d-fail.md").write_text(
         "---\nid: d-fail\nstatus: ratified\nauthoring_time: true\n---\n"
         "body\n```check\nfalse\n```\n"
-        "```counterexample path=src/_ce.py\nx = 1\n```\n"
+        "```counterexample path=src/_ce.py\nx = 1\n```\n",
+        encoding="utf-8",
     )
 
 
@@ -70,7 +72,8 @@ def test_stop_clean_workspace_allows(tmp_path: Path):
     (d / "d-ok.md").write_text(
         "---\nid: d-ok\nstatus: ratified\nauthoring_time: true\n---\n"
         "body\n```check\ntrue\n```\n"
-        "```counterexample path=src/_ce.py\nx = 1\n```\n"
+        "```counterexample path=src/_ce.py\nx = 1\n```\n",
+        encoding="utf-8",
     )
     r = _run_stop(tmp_path, {"hook_event_name": "Stop", "stop_hook_active": False})
     assert r.returncode == 0
@@ -82,6 +85,7 @@ def test_stop_malformed_stdin_is_silent(tmp_path: Path):
     r = subprocess.run(
         ["keepsail-hook", "--agent", "claude-code", "--event", "stop"],
         input="not json at all", capture_output=True, text=True, cwd=str(tmp_path),
+        encoding="utf-8",
     )
     assert r.returncode == 0  # fail-open on malformed stdin
     assert r.stdout.strip() == ""
@@ -92,6 +96,7 @@ def _run_codex_stop(cwd: Path, payload: dict) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["keepsail-hook", "--agent", "codex", "--event", "stop"],
         input=json.dumps(payload), capture_output=True, text=True, cwd=str(cwd),
+        encoding="utf-8",
     )
 
 

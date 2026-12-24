@@ -77,7 +77,8 @@ def test_stale_pidfile_under_concurrent_probe_processes_reads_not_running(
     import subprocess
     import sys
 
-    (ws / ".harness" / "daemon.pid").write_text("999999\n")  # dead/nonexistent pid
+    (ws / ".harness" / "daemon.pid").write_text("999999\n",
+                                                encoding="utf-8")  # dead/nonexistent pid
     assert supervisor.is_running(ws) is False  # serial baseline
 
     probe = (

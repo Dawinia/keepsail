@@ -24,7 +24,7 @@ from keepsail.engineering.agents_md_render import render_keepsail_section
 def _write_adapters_yaml(root: Path, body: str) -> None:
     harness = root / ".harness"
     harness.mkdir(parents=True, exist_ok=True)
-    (harness / "adapters.yaml").write_text(body)
+    (harness / "adapters.yaml").write_text(body, encoding="utf-8")
 
 
 def test_fresh_repo_renders_base_section(tmp_path: Path) -> None:
@@ -36,7 +36,7 @@ def test_fresh_repo_renders_base_section(tmp_path: Path) -> None:
     render_keepsail_section(tmp_path, agents, "0.1.0")
 
     assert agents.exists()
-    text = agents.read_text()
+    text = agents.read_text(encoding="utf-8")
     assert (
         "<!-- keepsail section begin · v0.1.0 · DO NOT EDIT MANUALLY -->" in text
     )
@@ -53,7 +53,7 @@ def test_passed_version_appears_in_begin_marker(tmp_path: Path) -> None:
 
     render_keepsail_section(tmp_path, agents, "9.9.9")
 
-    text = agents.read_text()
+    text = agents.read_text(encoding="utf-8")
     assert "<!-- keepsail section begin · v9.9.9 · DO NOT EDIT MANUALLY -->" in text
 
 
@@ -69,7 +69,7 @@ def test_installed_agent_subsection_is_injected(tmp_path: Path) -> None:
 
     render_keepsail_section(tmp_path, agents, "0.1.0")
 
-    text = agents.read_text()
+    text = agents.read_text(encoding="utf-8")
     assert ClaudeCodeAdapter().agents_md_subsection().rstrip("\n") in text
     assert "<!-- keepsail agent: claude-code -->" in text
     # The first agent install consumes the no-agent anchor.
@@ -89,7 +89,7 @@ def test_rerender_is_idempotent(tmp_path: Path) -> None:
     render_keepsail_section(tmp_path, agents, "0.1.0")
     render_keepsail_section(tmp_path, agents, "0.1.0")
 
-    text = agents.read_text()
+    text = agents.read_text(encoding="utf-8")
     assert text.count("<!-- keepsail section begin ") == 1
     assert text.count("<!-- keepsail section end -->") == 1
     assert text.count("<!-- keepsail framework: plain -->") == 1
@@ -108,7 +108,7 @@ def test_corrupt_adapters_yaml_wrong_shape_is_nonfatal(tmp_path: Path) -> None:
         render_keepsail_section(tmp_path, agents, "0.1.0")
 
     assert "couldn't re-inject installed adapters" in buf.getvalue()
-    text = agents.read_text()
+    text = agents.read_text(encoding="utf-8")
     assert "<!-- keepsail section begin " in text
     assert text.count("<!-- keepsail framework: plain -->") == 1
     assert "<!-- keepsail no-agent-adapter-installed -->" in text
@@ -127,7 +127,7 @@ def test_corrupt_adapters_yaml_broken_syntax_is_nonfatal(tmp_path: Path) -> None
         render_keepsail_section(tmp_path, agents, "0.1.0")
 
     assert "couldn't re-inject installed adapters" in buf.getvalue()
-    text = agents.read_text()
+    text = agents.read_text(encoding="utf-8")
     assert "<!-- keepsail section begin " in text
     assert text.count("<!-- keepsail framework: plain -->") == 1
     assert "<!-- keepsail no-agent-adapter-installed -->" in text

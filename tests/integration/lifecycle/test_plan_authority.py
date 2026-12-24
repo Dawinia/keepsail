@@ -30,7 +30,7 @@ from tests.change_logs import log as change_log
 
 
 def _git(root: Path, *args: str) -> str:
-    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+    return subprocess.check_output(["git", *args], cwd=root, text=True, encoding="utf-8").strip()
 
 
 def _event(slug: str, event_type: str, payload: dict | None = None) -> Event:
@@ -105,9 +105,10 @@ def test_added_fixture_completes_real_verification_under_same_approval(
     _recognition(root)
     marker = tmp_path / "executed.txt"
     (root / ".gitignore").write_text(
-        "*.json\n.harness/events.jsonl\n.harness/changes/\n.harness/state.yaml\n"
+        "*.json\n.harness/events.jsonl\n.harness/changes/\n.harness/state.yaml\n",
+        encoding="utf-8",
     )
-    (root / "plan.md").write_text("# Goal\nRead and verify the answer fixture.\n")
+    (root / "plan.md").write_text("# Goal\nRead and verify the answer fixture.\n", encoding="utf-8")
     (root / "check.py").write_text(
         "from pathlib import Path\nimport sys\n"
         "Path(sys.argv[1]).write_text('executed')\n"
@@ -153,7 +154,7 @@ def test_added_fixture_completes_real_verification_under_same_approval(
     assert cli("review", "import", "c", "--evidence", str(evidence)).exit_code == 0
     approval = derive_all(root)["c"].effective_approval["approval_id"]
     assert cli("implementation", "start", "c").exit_code == 0
-    (root / "answer.txt").write_text("wrong")
+    (root / "answer.txt").write_text("wrong", encoding="utf-8")
     _git(root, "add", "answer.txt")
     _git(root, "commit", "-qm", "add discovered fixture")
     assessment = root / "assessment.json"
@@ -163,15 +164,15 @@ def test_added_fixture_completes_real_verification_under_same_approval(
                        "reasons": ["The new fixture implements the approved answer scenario."],
                        "references": ["answer.txt"]},
         "coverage": [{"path": "answer.txt"}],
-    }))
+    }), encoding="utf-8")
     recorded = cli("implementation", "record", "c", "--assessment", str(assessment))
     assert recorded.exit_code == 0, recorded.output
     failed = cli("verify", "c")
     assert failed.exit_code != 0, failed.output
-    assert marker.read_text() == "executed"
+    assert marker.read_text(encoding="utf-8") == "executed"
     assert derive_all(root)["c"].current_state == "IMPLEMENTATION_IN_PROGRESS"
     marker.unlink()
-    (root / "answer.txt").write_text("42")
+    (root / "answer.txt").write_text("42", encoding="utf-8")
     _git(root, "add", "answer.txt")
     _git(root, "commit", "-qm", "fix fixture")
     assert cli("implementation", "record", "c", "--assessment", str(assessment)).exit_code == 0
@@ -184,7 +185,7 @@ def test_added_fixture_completes_real_verification_under_same_approval(
     assert "not checked" in cli("status", "c").output
     verified = cli("verify", "c")
     assert verified.exit_code == 0, verified.output
-    assert marker.read_text() == "executed"
+    assert marker.read_text(encoding="utf-8") == "executed"
     marker.unlink()
     again = cli("verify", "c")  # same product tree and definition: reused, not rerun
     assert again.exit_code == 0 and "reused" in again.output, again.output
@@ -203,12 +204,13 @@ def test_added_fixture_completes_real_verification_under_same_approval(
         assert change_log(root, "c").read_bytes() == prefix
         # New committed implementation B; A stays frozen until done freezes B.
         check = root / "check.py"
-        check.write_text(check.read_text() + "# corrected implementation B\n")
+        check.write_text(check.read_text(encoding="utf-8") + "# corrected implementation B\n",
+                         encoding="utf-8")
         _git(root, "add", "check.py")
         _git(root, "commit", "-qm", "fix rejected implementation")
-        record = json.loads(assessment.read_text())
+        record = json.loads(assessment.read_text(encoding="utf-8"))
         record["coverage"].append({"path": "check.py"})
-        assessment.write_text(json.dumps(record))
+        assessment.write_text(json.dumps(record), encoding="utf-8")
         assert cli("implementation", "record", "c", "--assessment", str(assessment)).exit_code == 0
         rejected = derive_all(root)["c"]
         assert rejected.current_state == "CODE_REVIEW_REJECTED"
@@ -230,7 +232,8 @@ def test_added_fixture_completes_real_verification_under_same_approval(
         assert "failed" in cli("status", "c").output
         marker.unlink()
         assert cli("verify", "c").exit_code == 0
-        assert marker.read_text() == "executed"  # the failure was not hidden by the pass
+        # the failure was not hidden by the pass
+        assert marker.read_text(encoding="utf-8") == "executed"
         stale = _evidence(root, kind="code", subject_id=old_subject["subject_id"],
                           evidence_id="stale-approval")
         before = change_log(root, "c").read_bytes()
@@ -242,7 +245,7 @@ def test_added_fixture_completes_real_verification_under_same_approval(
     assert cli("review", "import", "c", "--evidence", str(code)).exit_code == 0
     assert derive_all(root)["c"].current_state == "READY_TO_MERGE"
     types = [json.loads(line)["type"]
-             for line in change_log(root, "c").read_text().splitlines()]
+             for line in change_log(root, "c").read_text(encoding="utf-8").splitlines()]
     assert types.count("plan_approved") == types.count("plan_ready") == 1
     assert "plan_revision_submitted" not in types
     assert "verification_failed" in types and "verification_passed" in types
@@ -332,7 +335,7 @@ def test_added_fixture_completes_real_verification_under_same_approval(
 def test_external_failure_and_empty_output_emit_no_core_review_events(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir()
     _recognition(tmp_path)
-    (tmp_path / "plan.md").write_text("# plan\n")
+    (tmp_path / "plan.md").write_text("# plan\n", encoding="utf-8")
     runner = CliRunner()
 
     def cli(*args: str):
@@ -347,7 +350,7 @@ def test_external_failure_and_empty_output_emit_no_core_review_events(tmp_path: 
     assert failure.returncode == 23
     for contents in ("", "{}", '{"decision": "execution_failed"}'):
         evidence = tmp_path / "failed.json"
-        evidence.write_text(contents)
+        evidence.write_text(contents, encoding="utf-8")
         assert cli("review", "import", "c", "--evidence", str(evidence)).exit_code != 0
         assert change_log(tmp_path, "c").read_bytes() == before
     for command in ("prepare", "begin", "authorize", "skip", "approve"):

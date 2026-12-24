@@ -59,7 +59,7 @@ def _registered_argv(ws: Path) -> list[str]:
     shell. Running EXACTLY that argument vector proves the adapter wrote a runnable
     hook and that we invoke precisely what Claude Code would.
     """
-    data = json.loads((ws / ".claude" / "settings.local.json").read_text())
+    data = json.loads((ws / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
     for entry in data["hooks"]["PreToolUse"]:
         for hook in entry["hooks"]:
             if hook.get("args", [])[:2] == ["--agent", "claude-code"]:
@@ -76,6 +76,7 @@ def test_pre_tool_use_blocks_then_allows(tmp_path: Path) -> None:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     assert (ws / ".harness").is_dir(), "init did not create .harness/"
 
@@ -87,6 +88,7 @@ def test_pre_tool_use_blocks_then_allows(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         env=fake_claude_cli_env(tmp_path / "fake-claude-bin"),
+        encoding="utf-8",
     )
     argv = _registered_argv(ws)
 
@@ -100,6 +102,7 @@ def test_pre_tool_use_blocks_then_allows(tmp_path: Path) -> None:
             text=True,
             capture_output=True,
             cwd=ws,
+            encoding="utf-8",
         )
 
     # Blocking state → exit 2 (Claude Code BLOCK) — decided in-process, no host.
@@ -156,13 +159,14 @@ def test_a_broken_cache_does_not_open_the_gate(tmp_path: Path, fault: object) ->
     seed(tmp_path, "done", "ARCHIVED", at="2026-07-03T00:00:00Z")
     changes.refresh(tmp_path)
     (tmp_path / "docs" / "plans").mkdir(parents=True)
-    (tmp_path / "docs" / "plans" / "c.md").write_text("plan\n")
+    (tmp_path / "docs" / "plans" / "c.md").write_text("plan\n", encoding="utf-8")
     fault(tmp_path)  # type: ignore[operator]
 
     def hook(file: str) -> subprocess.CompletedProcess[str]:
         payload = {"tool_name": "Edit", "tool_input": {"file_path": str(tmp_path / file)}}
         return subprocess.run(["keepsail-hook", "--agent", "claude-code"], cwd=tmp_path,
-                              input=json.dumps(payload), text=True, capture_output=True)
+                              input=json.dumps(payload), text=True, capture_output=True,
+                              encoding="utf-8")
 
     source = hook("src/foo.py")
     assert source.returncode == 2

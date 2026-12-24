@@ -31,6 +31,7 @@ def test_installed_namespace_and_console_entries_are_canonical_only(tmp_path: Pa
         [sys.executable, "-c", "import importlib.util, keepsail; "
          "assert importlib.util.find_spec('super_harness') is None; print(keepsail.__file__)"],
         cwd=tmp_path, env=env, capture_output=True, text=True, check=False,
+        encoding="utf-8",
     )
     assert probe.returncode == 0, probe.stderr
     scripts = Path(sysconfig.get_path("scripts"))
@@ -41,6 +42,7 @@ def test_installed_namespace_and_console_entries_are_canonical_only(tmp_path: Pa
         result = subprocess.run(
             [str(scripts / ("keepsail" + suffix)), flag], cwd=tmp_path,
             env=env, capture_output=True, text=True, check=False,
+            encoding="utf-8",
         )
         assert result.returncode == 0, result.stderr
         assert ("Keepsail" if flag == "--help" else "0.1.0") in result.stdout

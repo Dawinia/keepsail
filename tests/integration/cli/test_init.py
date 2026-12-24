@@ -271,7 +271,8 @@ def test_init_non_tty_configures_multiple_agent_integrations(
     )
 
     assert result.exit_code == 0, result.output
-    adapters = yaml.safe_load((tmp_path / ".harness" / "adapters.yaml").read_text())["adapters"]
+    adapters = yaml.safe_load(
+        (tmp_path / ".harness" / "adapters.yaml").read_text(encoding="utf-8"))["adapters"]
     assert [entry["name"] for entry in adapters] == ["codex", "claude-code"]
     assert (tmp_path / ".codex" / "hooks.json").exists()
     assert (tmp_path / ".claude" / "settings.local.json").exists()
@@ -333,9 +334,11 @@ def test_init_guided_verbose_changes_only_rendering_for_confirmed_plan(
     home = tmp_path / "home"
     (home / ".codex").mkdir(parents=True)
     (home / ".claude").mkdir()
-    (home / ".codex" / "config.toml").write_text(f'model = "gpt-review"\napi_key = "{secret}"\n')
+    (home / ".codex" / "config.toml").write_text(f'model = "gpt-review"\napi_key = "{secret}"\n',
+                                                 encoding="utf-8")
     (home / ".claude" / "settings.json").write_text(
-        json.dumps({"model": "claude-review", "apiKey": secret})
+        json.dumps({"model": "claude-review", "apiKey": secret}),
+        encoding="utf-8",
     )
     capabilities = TerminalCapabilities(InteractionMode.GUIDED, False, True, 100)
     monkeypatch.setattr(
@@ -432,7 +435,8 @@ def test_init_guided_verbose_rejection_has_no_executor_calls_or_writes(
     secret = "token-secret-like-value-never-render"
     home = tmp_path / "home"
     (home / ".codex").mkdir(parents=True)
-    (home / ".codex" / "config.toml").write_text(f'model = "gpt-review"\napi_key = "{secret}"\n')
+    (home / ".codex" / "config.toml").write_text(f'model = "gpt-review"\napi_key = "{secret}"\n',
+                                                 encoding="utf-8")
     capabilities = TerminalCapabilities(InteractionMode.GUIDED, False, True, 100)
     monkeypatch.setattr(
         "keepsail.cli.init.detect_runtime_terminal_capabilities",
@@ -767,9 +771,10 @@ def test_init_guided_does_not_discover_reviewer_models(
     home = tmp_path / "home"
     (home / ".codex").mkdir(parents=True)
     (home / ".claude").mkdir()
-    (home / ".codex" / "config.toml").write_text('model = "gpt-5.2-codex"\n')
+    (home / ".codex" / "config.toml").write_text('model = "gpt-5.2-codex"\n', encoding="utf-8")
     (home / ".claude" / "settings.json").write_text(
-        json.dumps({"model": "claude-opus-4-1", "apiKey": "never-copy-me"})
+        json.dumps({"model": "claude-opus-4-1", "apiKey": "never-copy-me"}),
+        encoding="utf-8",
     )
     capabilities = TerminalCapabilities(InteractionMode.GUIDED, False, False, 80)
     monkeypatch.setattr(
@@ -849,7 +854,8 @@ def test_init_guided_isolates_malformed_provider_config(
     codex_config = home / ".codex" / "config.toml"
     malformed = b'model = "unterminated\n'
     codex_config.write_bytes(malformed)
-    (home / ".claude" / "settings.json").write_text(json.dumps({"model": "claude-sonnet-4"}))
+    (home / ".claude" / "settings.json").write_text(json.dumps({"model": "claude-sonnet-4"}),
+                                                    encoding="utf-8")
     capabilities = TerminalCapabilities(InteractionMode.GUIDED, False, False, 80)
     monkeypatch.setattr(
         "keepsail.cli.init.detect_runtime_terminal_capabilities",
@@ -1151,7 +1157,7 @@ def test_init_guided_apply_failure_keeps_actionable_failure_and_one_recovery_clo
 def test_init_force_overwrites(tmp_path: Path):
     runner = CliRunner()
     runner.invoke(main, ["--workspace", str(tmp_path), "init"])
-    (tmp_path / ".harness" / "policy.yaml").write_text("# user-edit\n")
+    (tmp_path / ".harness" / "policy.yaml").write_text("# user-edit\n", encoding="utf-8")
     r2 = runner.invoke(main, ["--workspace", str(tmp_path), "init", "--force"])
     assert r2.exit_code == 0
 
@@ -1318,7 +1324,7 @@ def test_init_writes_agents_md_fresh_repo(tmp_path: Path):
     assert r.exit_code == 0
     agents = tmp_path / "AGENTS.md"
     assert agents.exists()
-    text = agents.read_text()
+    text = agents.read_text(encoding="utf-8")
     # version-stamped begin marker
     assert f"<!-- keepsail section begin · v{__version__} · DO NOT EDIT MANUALLY -->" in text
     assert "<!-- keepsail section end -->" in text
@@ -1336,10 +1342,10 @@ def test_init_preserves_existing_agents_md_user_content(tmp_path: Path):
     appends our section while preserving the user's content verbatim."""
     agents = tmp_path / "AGENTS.md"
     user_content = "# My project\n\nSome existing agent guidance.\n"
-    agents.write_text(user_content)
+    agents.write_text(user_content, encoding="utf-8")
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init"])
     assert r.exit_code == 0
-    text = agents.read_text()
+    text = agents.read_text(encoding="utf-8")
     assert user_content.rstrip() in text
     assert f"<!-- keepsail section begin · v{__version__} · DO NOT EDIT MANUALLY -->" in text
     assert PlainAdapter().agents_md_subsection().rstrip("\n") in text
@@ -1352,7 +1358,7 @@ def test_init_force_does_not_duplicate_agents_md_section(tmp_path: Path):
     runner.invoke(main, ["--workspace", str(tmp_path), "init"])
     r2 = runner.invoke(main, ["--workspace", str(tmp_path), "init", "--force"])
     assert r2.exit_code == 0
-    text = (tmp_path / "AGENTS.md").read_text()
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert text.count("<!-- keepsail section begin ") == 1
     assert text.count("<!-- keepsail section end -->") == 1
     # framework block still present exactly once after re-render
@@ -1417,8 +1423,8 @@ def test_init_force_reinjects_installed_adapters(tmp_path: Path, monkeypatch: py
     )
     assert install.exit_code == 0, install.output
     agents = tmp_path / "AGENTS.md"
-    assert claude_begin in agents.read_text()
-    assert no_agent_anchor not in agents.read_text()
+    assert claude_begin in agents.read_text(encoding="utf-8")
+    assert no_agent_anchor not in agents.read_text(encoding="utf-8")
 
     # init --force → re-renders the section AND re-injects installed adapters.
     forced = runner.invoke(main, ["--workspace", str(tmp_path), "init", "--force"])
@@ -1427,7 +1433,7 @@ def test_init_force_reinjects_installed_adapters(tmp_path: Path, monkeypatch: py
     # 1) AGENTS.md preserved the claude-code agent block (re-injected, NOT reset
     #    to the no-agent anchor); exactly ONE block (no duplicate); the outer
     #    section + plain framework block are present.
-    text = agents.read_text()
+    text = agents.read_text(encoding="utf-8")
     assert claude_begin in text
     assert text.count(claude_begin) == 1
     assert no_agent_anchor not in text
@@ -1435,12 +1441,13 @@ def test_init_force_reinjects_installed_adapters(tmp_path: Path, monkeypatch: py
     assert text.count("<!-- keepsail framework: plain -->") == 1
 
     # 2) adapters.yaml STILL lists claude-code (init never touches it).
-    adapters = yaml.safe_load((tmp_path / ".harness" / "adapters.yaml").read_text())
+    adapters = yaml.safe_load((tmp_path / ".harness" / "adapters.yaml").read_text(encoding="utf-8"))
     names = [e.get("name") for e in (adapters.get("adapters") or [])]
     assert "claude-code" in names, f"claude-code dropped from adapters.yaml: {adapters}"
 
     # 2b) settings.local.json STILL has our PreToolUse + SessionStart hooks (unchanged).
-    settings = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
+    settings = json.loads(
+        (tmp_path / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
     pre_commands = [
         hook_argv(h) for entry in settings["hooks"]["PreToolUse"] for h in entry["hooks"]
     ]
@@ -1484,7 +1491,7 @@ def test_init_force_corrupt_adapters_yaml_emits_advisory_and_exits_ok(
     runner = CliRunner()
     assert runner.invoke(main, ["--workspace", str(tmp_path), "init"]).exit_code == 0
 
-    (tmp_path / ".harness" / "adapters.yaml").write_text(bad_yaml)
+    (tmp_path / ".harness" / "adapters.yaml").write_text(bad_yaml, encoding="utf-8")
 
     forced = runner.invoke(main, ["--workspace", str(tmp_path), "init", "--force"])
     assert forced.exit_code == 0, forced.output
@@ -1494,7 +1501,7 @@ def test_init_force_corrupt_adapters_yaml_emits_advisory_and_exits_ok(
     assert "Traceback" not in combined, combined
 
     # Base AGENTS.md section is still valid (init did not crash on the bad yaml).
-    text = (tmp_path / "AGENTS.md").read_text()
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert "<!-- keepsail section begin " in text
     assert text.count("<!-- keepsail framework: plain -->") == 1
     assert "<!-- keepsail no-agent-adapter-installed -->" in text
@@ -1507,7 +1514,7 @@ def test_init_fresh_does_not_reinject_or_warn(tmp_path: Path):
     assert r.exit_code == 0
     assert "couldn't re-inject" not in r.stderr
     assert "was reset" not in r.stderr
-    text = (tmp_path / "AGENTS.md").read_text()
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert "<!-- keepsail no-agent-adapter-installed -->" in text
     assert "<!-- keepsail agent:" not in text
 
@@ -1538,7 +1545,7 @@ def test_init_writes_gitignore_block_fresh_repo(tmp_path: Path):
     assert r.exit_code == 0, r.output
     gitignore = tmp_path / ".gitignore"
     assert gitignore.exists()
-    text = gitignore.read_text()
+    text = gitignore.read_text(encoding="utf-8")
     assert _GITIGNORE_BEGIN in text
     assert _GITIGNORE_END in text
     for p in _CANONICAL_GITIGNORE_PATHS:
@@ -1550,10 +1557,10 @@ def test_init_preserves_existing_gitignore_user_content(tmp_path: Path):
     while preserving the user's content verbatim."""
     gitignore = tmp_path / ".gitignore"
     user_content = "# User-written\n*.pyc\nnode_modules/\n.env\n"
-    gitignore.write_text(user_content)
+    gitignore.write_text(user_content, encoding="utf-8")
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init"])
     assert r.exit_code == 0, r.output
-    text = gitignore.read_text()
+    text = gitignore.read_text(encoding="utf-8")
     # User content preserved.
     assert "# User-written" in text
     assert "*.pyc" in text
@@ -1572,7 +1579,7 @@ def test_init_force_does_not_duplicate_gitignore_block(tmp_path: Path):
     runner.invoke(main, ["--workspace", str(tmp_path), "init"])
     r2 = runner.invoke(main, ["--workspace", str(tmp_path), "init", "--force"])
     assert r2.exit_code == 0, r2.output
-    text = (tmp_path / ".gitignore").read_text()
+    text = (tmp_path / ".gitignore").read_text(encoding="utf-8")
     assert text.count(_GITIGNORE_BEGIN) == 1
     assert text.count(_GITIGNORE_END) == 1
 
@@ -1591,14 +1598,14 @@ def test_init_gitignore_multiple_blocks_fails_loud(tmp_path: Path):
         ".harness/events.jsonl\n"
         f"{_GITIGNORE_END}\n"
     )
-    gitignore.write_text(bad)
-    before = gitignore.read_text()
+    gitignore.write_text(bad, encoding="utf-8")
+    before = gitignore.read_text(encoding="utf-8")
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init"])
     assert r.exit_code == 1, r.output
     assert "Traceback" not in r.stderr, r.stderr
     assert "keepsail init:" in r.stderr
     # File left untouched (never spliced).
-    assert gitignore.read_text() == before
+    assert gitignore.read_text(encoding="utf-8") == before
 
 
 def test_every_skeleton_file_is_announced_in_the_frozen_plan() -> None:

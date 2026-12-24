@@ -33,7 +33,7 @@ def _arm(root: Path, id: str, check: str) -> None:
 
 def test_end_to_end_grep_violation_and_clean(tmp_path: Path):
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "ok.py").write_text("print('hi')\n")
+    (tmp_path / "src" / "ok.py").write_text("print('hi')\n", encoding="utf-8")
     _arm(tmp_path, "d-x", r"! grep -rn 'api\.github\.com' src/")
 
     # clean tree -> silent
@@ -41,7 +41,8 @@ def test_end_to_end_grep_violation_and_clean(tmp_path: Path):
 
     # poisoned tree -> a violation on d-x, surfaced through the parallel path end to end
     (tmp_path / "src" / "bad.py").write_text(
-        'requests.get("https://api.github.com/repos/o/r")\n'
+        'requests.get("https://api.github.com/repos/o/r")\n',
+        encoding="utf-8",
     )
     v = run_authoring_check(tmp_path)
     assert [x.decision_id for x in v.violations] == ["d-x"]

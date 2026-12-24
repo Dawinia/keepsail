@@ -21,6 +21,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, cast
 
+from keepsail.core.program_output import run_text
+
 # ---------------------------------------------------------------------------
 # Public exceptions — all subclass GhError so callers catch one type
 # ---------------------------------------------------------------------------
@@ -104,7 +106,8 @@ def check_gh() -> None:
         out = subprocess.run(
             ["gh", "--version"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
         )
     except FileNotFoundError as exc:
@@ -166,15 +169,15 @@ def view_pr(pr_number: int, *, fields: list[str]) -> dict[str, Any]:
     """
     args = ["gh", "pr", "view", str(pr_number), "--json", ",".join(fields)]
     try:
-        out = subprocess.run(args, capture_output=True, text=True, check=True)
+        out = run_text(args, check=True)
         return cast(dict[str, Any], json.loads(out.stdout))
     except subprocess.CalledProcessError as exc:
         raise GhError(f"gh pr view {pr_number} failed (exit {exc.returncode})") from exc
     except FileNotFoundError as exc:
         raise GhError("gh CLI not found on PATH") from exc
     except UnicodeDecodeError as exc:
-        # `subprocess.run(..., text=True)` decodes stdout at call time; a PR body
-        # containing non-UTF-8 bytes will raise UnicodeDecodeError (a ValueError
+        # `run_text` decodes stdout before returning; a PR body containing
+        # non-UTF-8 bytes will raise UnicodeDecodeError (a ValueError
         # subclass, NOT a subprocess error) before json.loads runs. Caller's
         # `except gh.GhError` would otherwise miss this and surface as a raw
         # traceback. Task 14.3 elevated the impact: PR body is now a slug-
@@ -238,7 +241,7 @@ def edit_pr_body(pr_number: int, body: str) -> None:
     GhError
         On subprocess failure or missing ``gh`` binary.
     """
-    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as f:
         f.write(body)
         path = f.name
 
@@ -307,7 +310,8 @@ def create_pr(
         args.append("--draft")
 
     try:
-        out = subprocess.run(args, capture_output=True, text=True, check=True)
+        out = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace",
+                             check=True)
         return out.stdout.strip()
     except subprocess.CalledProcessError as exc:
         raise GhError(f"gh pr create failed (exit {exc.returncode})") from exc
@@ -352,7 +356,8 @@ def enable_repo_merge_settings() -> None:
     for flag in ("allow_auto_merge=true", "allow_squash_merge=true"):
         args = ["gh", "api", "-X", "PATCH", "/repos/{owner}/{repo}", "-f", flag]
         try:
-            subprocess.run(args, capture_output=True, text=True, check=True)
+            subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace",
+                           check=True)
         except subprocess.CalledProcessError as exc:
             stderr = (exc.stderr or "").strip()
             raise GhError(
@@ -365,7 +370,8 @@ def enable_repo_merge_settings() -> None:
     # Post-PATCH verify: GitHub silently no-ops some PATCHes (see docstring).
     verify_args = ["gh", "api", "/repos/{owner}/{repo}"]
     try:
-        out = subprocess.run(verify_args, capture_output=True, text=True, check=True)
+        out = subprocess.run(verify_args, capture_output=True, encoding="utf-8",
+                             errors="replace", check=True)
     except subprocess.CalledProcessError as exc:
         stderr = (exc.stderr or "").strip()
         raise GhError(

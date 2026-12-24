@@ -211,7 +211,7 @@ def test_spawn_failure_maps_to_spawn_error_not_crash(tmp_path: Path) -> None:
     assert res.status == "spawn_error"
     assert res.exit_code == -1
     assert res.output_path == str(archive)  # capture="both" → archive dir
-    assert (archive / "c.stdout").read_text() == ""
+    assert (archive / "c.stdout").read_text(encoding="utf-8") == ""
     assert "could not run: " in (archive / "c.stderr").read_text(encoding="utf-8")
 
 
@@ -239,7 +239,7 @@ def test_capture_stdout_only(tmp_path: Path) -> None:
         variables={},
     )
     assert res.status == "pass"
-    assert (archive / "c.stdout").read_text() == "hello\n"
+    assert (archive / "c.stdout").read_text(encoding="utf-8") == "hello\n"
     assert not (archive / "c.stderr").exists()
     assert res.output_path == str(archive / "c.stdout")
 
@@ -253,7 +253,7 @@ def test_capture_stderr_only(tmp_path: Path) -> None:
         archive_dir=RunArchive(archive),
         variables={},
     )
-    assert (archive / "c.stderr").read_text() == "oops\n"
+    assert (archive / "c.stderr").read_text(encoding="utf-8") == "oops\n"
     assert not (archive / "c.stdout").exists()
     assert res.output_path == str(archive / "c.stderr")
 
@@ -267,8 +267,8 @@ def test_capture_both(tmp_path: Path) -> None:
         archive_dir=RunArchive(archive),
         variables={},
     )
-    assert (archive / "c.stdout").read_text() == "out\n"
-    assert (archive / "c.stderr").read_text() == "err\n"
+    assert (archive / "c.stdout").read_text(encoding="utf-8") == "out\n"
+    assert (archive / "c.stderr").read_text(encoding="utf-8") == "err\n"
     assert res.output_path == str(archive)
 
 
@@ -296,7 +296,7 @@ def test_interpolation_applied(tmp_path: Path) -> None:
         archive_dir=RunArchive(archive),
         variables={"SLUG": "x"},
     )
-    assert (archive / "c.stdout").read_text() == "x\n"
+    assert (archive / "c.stdout").read_text(encoding="utf-8") == "x\n"
     # command field holds the INTERPOLATED string actually run.
     assert res.command == "echo x"
 
@@ -328,7 +328,7 @@ def test_workdir_is_used(tmp_path: Path) -> None:
     archive = tmp_path / "arch"
     sub = tmp_path / "sub"
     sub.mkdir()
-    (sub / "marker.txt").write_text("here")
+    (sub / "marker.txt").write_text("here", encoding="utf-8")
     res = run_check(
         _spec(command="ls", capture="stdout"),
         workdir=sub,
@@ -336,7 +336,7 @@ def test_workdir_is_used(tmp_path: Path) -> None:
         archive_dir=RunArchive(archive),
         variables={},
     )
-    assert "marker.txt" in (archive / "c.stdout").read_text()
+    assert "marker.txt" in (archive / "c.stdout").read_text(encoding="utf-8")
     assert res.status == "pass"
 
 
@@ -379,7 +379,7 @@ def test_run_check_env_replaces_not_layers(tmp_path: Path) -> None:
         del os.environ[sentinel]
     assert res.status == "pass"
     # The sentinel expands to empty in the child → archived output is empty.
-    assert (archive / "c.stdout").read_text() == ""
+    assert (archive / "c.stdout").read_text(encoding="utf-8") == ""
 
 
 def test_check_result_is_frozen() -> None:
@@ -619,8 +619,8 @@ def test_collect_checks_late_binding_closures_are_per_spec(tmp_path: Path) -> No
         cfg, context=_ctx(tmp_path), archive=RunArchive(archive), variables={}
     )
     results = {t.id: t.run() for t in tasks}
-    assert (archive / "first.stdout").read_text() == "first\n"
-    assert (archive / "second.stdout").read_text() == "second\n"
+    assert (archive / "first.stdout").read_text(encoding="utf-8") == "first\n"
+    assert (archive / "second.stdout").read_text(encoding="utf-8") == "second\n"
     assert results["first"].command == "echo first"
     assert results["second"].command == "echo second"
 
@@ -644,7 +644,7 @@ def test_collect_checks_merges_env_with_os_environ(tmp_path: Path) -> None:
     )
     tasks = collect_checks(cfg, context=_ctx(tmp_path), archive=RunArchive(archive), variables={})
     tasks[0].run()
-    assert (archive / "envc.stdout").read_text() == "fromdefault-fromcheck\n"
+    assert (archive / "envc.stdout").read_text(encoding="utf-8") == "fromdefault-fromcheck\n"
 
 
 def test_collect_checks_scrubs_ambient_harness_env_but_keeps_declared(
@@ -669,7 +669,7 @@ def test_collect_checks_scrubs_ambient_harness_env_but_keeps_declared(
     )
     tasks = collect_checks(cfg, context=_ctx(tmp_path), archive=RunArchive(archive), variables={})
     tasks[0].run()
-    assert (archive / "envc.stdout").read_text() == "[][declared]\n"
+    assert (archive / "envc.stdout").read_text(encoding="utf-8") == "[][declared]\n"
 
 
 # --- run_checks -------------------------------------------------------------
@@ -870,7 +870,7 @@ def test_write_summary_json_writes_only_summary(tmp_path: Path) -> None:
     summary = archive / "summary.json"
     assert summary.exists()
     assert not (archive / "verdict.json").exists()
-    data = json.loads(summary.read_text())
+    data = json.loads(summary.read_text(encoding="utf-8"))
     assert data["verdict"] == "passed"
     assert data["checks_run"] == 1
     assert data["results"][0]["id"] == "a"
@@ -912,7 +912,8 @@ def _write_workspace(tmp_path: Path, *, mode: str = "sequential",
     harness = tmp_path / ".harness"
     harness.mkdir()
     (harness / "verification.yaml").write_text(
-        _VERIFY_YAML.format(mode=mode, failing_must_pass=failing_must_pass)
+        _VERIFY_YAML.format(mode=mode, failing_must_pass=failing_must_pass),
+        encoding="utf-8",
     )
     return tmp_path
 
@@ -941,7 +942,7 @@ def test_runner_check_end_to_end_failed(tmp_path: Path) -> None:
     assert rel_summary.startswith(".harness/verification-results/")
     summary_path = root / rel_summary
     assert summary_path.exists()
-    assert json.loads(summary_path.read_text())["verdict"] == "failed"
+    assert json.loads(summary_path.read_text(encoding="utf-8"))["verdict"] == "failed"
 
 
 def test_runner_archive_timestamp_is_portable(
@@ -1322,14 +1323,15 @@ def test_baseline_lifecycle_corrupt_fails_with_report(tmp_path: Path) -> None:
     assert res.status == "fail"
     assert res.must_pass is True
     assert res.output_path is not None
-    assert "plan_ready" in Path(res.output_path).read_text()
+    assert "plan_ready" in Path(res.output_path).read_text(encoding="utf-8")
 
 
 # --- scope-vs-plan-final ----------------------------------------------------
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True,
+                   encoding="utf-8")
 
 
 def _git_repo_with_main(root: Path) -> None:
@@ -1337,7 +1339,7 @@ def _git_repo_with_main(root: Path) -> None:
     _git(root, "init", "-b", "main")
     _git(root, "config", "user.email", "test@example.com")
     _git(root, "config", "user.name", "Test")
-    (root / "seed.txt").write_text("seed\n")
+    (root / "seed.txt").write_text("seed\n", encoding="utf-8")
     _git(root, "add", "seed.txt")
     _git(root, "commit", "-m", "seed")
 
@@ -1351,7 +1353,7 @@ def test_baseline_scope_no_drift_passes(tmp_path: Path) -> None:
     # Change a file WITHIN declared scope on a new branch.
     _git(root, "checkout", "-b", "feature")
     (root / "src").mkdir()
-    (root / "src" / "f.py").write_text("x\n")
+    (root / "src" / "f.py").write_text("x\n", encoding="utf-8")
     _git(root, "add", "src/f.py")
     _git(root, "commit", "-m", "in-scope change")
     res = _baseline_scope_vs_plan(
@@ -1367,7 +1369,7 @@ def test_baseline_scope_out_of_scope_fails(tmp_path: Path) -> None:
     _git_repo_with_main(root)
     _seed_events(root, "ch", _plan_items(scope_files=["src/"], tier="Normal"))
     _git(root, "checkout", "-b", "feature")
-    (root / "rogue.py").write_text("y\n")  # outside declared scope
+    (root / "rogue.py").write_text("y\n", encoding="utf-8")  # outside declared scope
     _git(root, "add", "rogue.py")
     _git(root, "commit", "-m", "out-of-scope change")
     res = _baseline_scope_vs_plan(
@@ -1377,8 +1379,8 @@ def test_baseline_scope_out_of_scope_fails(tmp_path: Path) -> None:
     assert res.status == "fail"
     assert res.must_pass is False  # advisory: never fails verdict
     assert res.output_path is not None
-    assert "rogue.py" in Path(res.output_path).read_text()
-    explanation = Path(res.output_path).read_text()
+    assert "rogue.py" in Path(res.output_path).read_text(encoding="utf-8")
+    explanation = Path(res.output_path).read_text(encoding="utf-8")
     assert "initial scope.files estimate" in explanation
     assert "file additions alone do not require new plan approval" in explanation
     assert "not an approval or attestation verdict" in explanation
@@ -1407,7 +1409,7 @@ def test_baseline_scope_git_unavailable_passes_with_note(tmp_path: Path) -> None
     assert res.status == "pass"
     assert res.must_pass is False
     assert res.output_path is not None
-    assert "skipped" in Path(res.output_path).read_text()
+    assert "skipped" in Path(res.output_path).read_text(encoding="utf-8")
 
 
 def _git_out(root: Path, *args: str) -> str:
@@ -1584,7 +1586,7 @@ def test_baseline_scope_directory_entry_no_longer_covers_files_under_it(
     _seed_events(root, "ch", _plan_items(scope_files=["tests/"], tier="Normal"))
     _git(root, "checkout", "-b", "feature")
     (root / "tests" / "unit").mkdir(parents=True)
-    (root / "tests" / "unit" / "x.py").write_text("x\n")
+    (root / "tests" / "unit" / "x.py").write_text("x\n", encoding="utf-8")
     _git(root, "add", "tests/unit/x.py")
     _git(root, "commit", "-m", "file under a declared directory entry")
     res = _baseline_scope_vs_plan(
@@ -1594,7 +1596,7 @@ def test_baseline_scope_directory_entry_no_longer_covers_files_under_it(
     assert res.status == "fail"
     assert res.must_pass is False  # still advisory
     assert res.output_path is not None
-    assert "tests/unit/x.py" in Path(res.output_path).read_text()
+    assert "tests/unit/x.py" in Path(res.output_path).read_text(encoding="utf-8")
 
 
 def test_covered_by_scope_prefix_is_segment_aware() -> None:
@@ -1665,7 +1667,7 @@ checks: []
 
 def test_runner_check_baselines_pass_end_to_end(tmp_path: Path) -> None:
     root = _harness_root(tmp_path)
-    (root / ".harness" / "verification.yaml").write_text(_BASELINE_ONLY_YAML)
+    (root / ".harness" / "verification.yaml").write_text(_BASELINE_ONLY_YAML, encoding="utf-8")
     # Clean stream, no scope declared → both baselines pass.
     _seed_events(root, "ch", _plan_items(tier="Normal"))
     runner = VerificationRunner()
@@ -1679,7 +1681,7 @@ def test_runner_check_baselines_pass_end_to_end(tmp_path: Path) -> None:
 
 def test_runner_check_baselines_lifecycle_failure_fails_verdict(tmp_path: Path) -> None:
     root = _harness_root(tmp_path)
-    (root / ".harness" / "verification.yaml").write_text(_BASELINE_ONLY_YAML)
+    (root / ".harness" / "verification.yaml").write_text(_BASELINE_ONLY_YAML, encoding="utf-8")
     # Corrupt the stream: plan_ready first → lifecycle-ordering (must_pass) fails.
     _seed_events(root, "ch", [("plan_ready", {})])
     runner = VerificationRunner()

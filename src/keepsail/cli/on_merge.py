@@ -45,6 +45,7 @@ from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
 )
+from keepsail.core.program_output import run_text
 from keepsail.core.slug import SlugError, validate_slug
 from keepsail.core.ulid import new_event_id
 from keepsail.exit_codes import (
@@ -71,20 +72,15 @@ def _parse_merge_commit_branch(root: Path, sha: str) -> str | None:
 
     Runs ``git log -1 --format=%s <sha>`` (argv list, ``shell=False``). Returns
     the captured branch slug on a clean match; ``None`` on any failure (git
-    missing / not-a-repo / SHA unknown / subject not a merge-commit pattern).
+    missing / not-a-repo / SHA unknown / subject not UTF-8 or not a merge-commit
+    pattern).
 
     Caller treats ``None`` as "fallback failed" and exits 1 with the actionable
     "pass --change explicitly" message — never re-raises.
     """
     try:
-        out = subprocess.run(
-            ["git", "log", "-1", "--format=%s", sha],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        out = run_text(["git", "log", "-1", "--format=%s", sha], cwd=root, check=True)
+    except (subprocess.CalledProcessError, OSError, UnicodeDecodeError):
         return None
     m = _MERGE_COMMIT_SUBJECT_RE.match(out.stdout.strip())
     return m.group(1) if m else None

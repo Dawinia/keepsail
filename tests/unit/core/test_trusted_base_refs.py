@@ -27,14 +27,14 @@ from tests.git_counter import count_git
 
 
 def git(root, *args):
-    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+    return subprocess.check_output(["git", *args], cwd=root, text=True, encoding="utf-8").strip()
 
 
 @pytest.fixture
 def repo(tmp_path):
     root = tmp_path / "repo"
     (root / ".harness").mkdir(parents=True)
-    (root / ".harness" / "review-recognition.yaml").write_text("enabled: false\n")
+    (root / ".harness" / "review-recognition.yaml").write_text("enabled: false\n", encoding="utf-8")
     git(root, "init", "-q", "-b", "main")
     git(root, "config", "user.email", "fixture@example.invalid")
     git(root, "config", "user.name", "fixture")
@@ -42,7 +42,7 @@ def repo(tmp_path):
     git(root, "add", ".")
     git(root, "commit", "-qm", "a")
     a = git(root, "rev-parse", "HEAD")
-    (root / "b.txt").write_text("b\n")
+    (root / "b.txt").write_text("b\n", encoding="utf-8")
     git(root, "add", ".")
     git(root, "commit", "-qm", "b")
     b = git(root, "rev-parse", "HEAD")
@@ -120,11 +120,11 @@ def _replace_ref(root, a, b):
 
 def _graft(root, a, b):
     (root / ".git" / "info").mkdir(exist_ok=True)
-    (root / ".git" / "info" / "grafts").write_text(a + "\n")
+    (root / ".git" / "info" / "grafts").write_text(a + "\n", encoding="utf-8")
 
 
 def _shallow(root, a, b):
-    (root / ".git" / "shallow").write_text(a + "\n")
+    (root / ".git" / "shallow").write_text(a + "\n", encoding="utf-8")
 
 
 def _replace_env(root, a, b):

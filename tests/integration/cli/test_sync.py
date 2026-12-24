@@ -83,16 +83,16 @@ def test_sync_rerenders_version_stamp_and_preserves_user_content(tmp_path: Path)
     user content OUTSIDE the markers; a second sync is idempotent."""
     runner = CliRunner()
     user_tail = "# My project\n\nUser prose that must survive.\n"
-    _agents_md(tmp_path).write_text(user_tail)
+    _agents_md(tmp_path).write_text(user_tail, encoding="utf-8")
     assert _init(runner, tmp_path).exit_code == 0
 
     # The user content is preserved above the appended section after init.
-    before = _agents_md(tmp_path).read_text()
+    before = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert before.startswith(user_tail)
 
     r = runner.invoke(main, ["--workspace", str(tmp_path), "--quiet", "sync"])
     assert r.exit_code == 0, r.output
-    after = _agents_md(tmp_path).read_text()
+    after = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert _VERSION_STAMP in after
     # User content outside the markers byte-preserved.
     assert after.startswith(user_tail)
@@ -101,7 +101,7 @@ def test_sync_rerenders_version_stamp_and_preserves_user_content(tmp_path: Path)
     # Idempotent: a second sync produces byte-identical output.
     r2 = runner.invoke(main, ["--workspace", str(tmp_path), "--quiet", "sync"])
     assert r2.exit_code == 0, r2.output
-    assert _agents_md(tmp_path).read_text() == after
+    assert _agents_md(tmp_path).read_text(encoding="utf-8") == after
 
 
 def test_sync_agents_md_is_agents_only_no_arg_also_does_gitignore(
@@ -114,14 +114,15 @@ def test_sync_agents_md_is_agents_only_no_arg_also_does_gitignore(
 
     runner = CliRunner()
     assert _init(runner, tmp_path).exit_code == 0
-    agents_after_init = _agents_md(tmp_path).read_text()
+    agents_after_init = _agents_md(tmp_path).read_text(encoding="utf-8")
 
     # Drift the gitignore block (stale, NON-canonical body).
     gi = _gitignore(tmp_path)
     gi.write_text(
         "# >>> keepsail gitignore (do not edit between markers)\n"
         ".harness/OLD-stale-line\n"
-        "# <<< keepsail gitignore\n"
+        "# <<< keepsail gitignore\n",
+        encoding="utf-8",
     )
 
     # --agents-md leaves the (drifted) gitignore block alone.
@@ -129,13 +130,13 @@ def test_sync_agents_md_is_agents_only_no_arg_also_does_gitignore(
         main, ["--workspace", str(tmp_path), "--quiet", "sync", "--agents-md"]
     )
     assert r1.exit_code == 0, r1.output
-    assert _agents_md(tmp_path).read_text() == agents_after_init
-    assert _render_block().rstrip("\n") not in gi.read_text()  # still drifted
+    assert _agents_md(tmp_path).read_text(encoding="utf-8") == agents_after_init
+    assert _render_block().rstrip("\n") not in gi.read_text(encoding="utf-8")  # still drifted
 
     # no-arg sync refreshes the gitignore block too.
     r2 = runner.invoke(main, ["--workspace", str(tmp_path), "--quiet", "sync"])
     assert r2.exit_code == 0, r2.output
-    assert _render_block().rstrip("\n") in gi.read_text()  # now refreshed
+    assert _render_block().rstrip("\n") in gi.read_text(encoding="utf-8")  # now refreshed
 
 
 def test_sync_no_arg_success_message_mentions_both(tmp_path: Path) -> None:
@@ -173,12 +174,12 @@ def test_sync_prompts_and_declining_aborts_without_write(tmp_path: Path) -> None
     exit 1 (Click's Abort)."""
     runner = CliRunner()
     assert _init(runner, tmp_path).exit_code == 0
-    before = _agents_md(tmp_path).read_text()
+    before = _agents_md(tmp_path).read_text(encoding="utf-8")
 
     r = runner.invoke(main, ["--workspace", str(tmp_path), "sync"], input="n\n")
     assert r.exit_code == 1, r.output
     # File unchanged — declining the confirm must not write.
-    assert _agents_md(tmp_path).read_text() == before
+    assert _agents_md(tmp_path).read_text(encoding="utf-8") == before
 
 
 def test_sync_prompt_accepting_writes(tmp_path: Path) -> None:
@@ -187,7 +188,7 @@ def test_sync_prompt_accepting_writes(tmp_path: Path) -> None:
     assert _init(runner, tmp_path).exit_code == 0
     r = runner.invoke(main, ["--workspace", str(tmp_path), "sync"], input="y\n")
     assert r.exit_code == 0, r.output
-    assert _VERSION_STAMP in _agents_md(tmp_path).read_text()
+    assert _VERSION_STAMP in _agents_md(tmp_path).read_text(encoding="utf-8")
 
 
 def test_sync_yes_flag_skips_prompt(tmp_path: Path) -> None:
@@ -196,7 +197,7 @@ def test_sync_yes_flag_skips_prompt(tmp_path: Path) -> None:
     assert _init(runner, tmp_path).exit_code == 0
     r = runner.invoke(main, ["--workspace", str(tmp_path), "sync", "--yes"])
     assert r.exit_code == 0, r.output
-    assert _VERSION_STAMP in _agents_md(tmp_path).read_text()
+    assert _VERSION_STAMP in _agents_md(tmp_path).read_text(encoding="utf-8")
 
 
 def test_sync_quiet_skips_prompt(tmp_path: Path) -> None:
@@ -205,7 +206,7 @@ def test_sync_quiet_skips_prompt(tmp_path: Path) -> None:
     assert _init(runner, tmp_path).exit_code == 0
     r = runner.invoke(main, ["--workspace", str(tmp_path), "--quiet", "sync"])
     assert r.exit_code == 0, r.output
-    assert _VERSION_STAMP in _agents_md(tmp_path).read_text()
+    assert _VERSION_STAMP in _agents_md(tmp_path).read_text(encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- #
@@ -225,7 +226,7 @@ def test_sync_absent_agents_md_regenerates_without_prompt(tmp_path: Path) -> Non
 
     r = runner.invoke(main, ["--workspace", str(tmp_path), "sync"])
     assert r.exit_code == 0, r.output
-    text = _agents_md(tmp_path).read_text()
+    text = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert _VERSION_STAMP in text
     # No overwrite prompt was shown (nothing to overwrite).
     assert "overwrite" not in r.output.lower()
@@ -237,11 +238,11 @@ def test_sync_present_without_section_appends_no_prompt(tmp_path: Path) -> None:
     runner = CliRunner()
     (tmp_path / ".harness").mkdir()
     user_content = "# My project\n\nGuidance with no markers.\n"
-    _agents_md(tmp_path).write_text(user_content)
+    _agents_md(tmp_path).write_text(user_content, encoding="utf-8")
 
     r = runner.invoke(main, ["--workspace", str(tmp_path), "sync"])
     assert r.exit_code == 0, r.output
-    text = _agents_md(tmp_path).read_text()
+    text = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert text.startswith(user_content)
     assert _VERSION_STAMP in text
     assert "overwrite" not in r.output.lower()
@@ -261,7 +262,7 @@ def test_sync_adapter_reinjects_only_that_block(
     runner = CliRunner()
     assert _init(runner, tmp_path).exit_code == 0
     assert _install_claude(runner, tmp_path, monkeypatch).exit_code == 0
-    before = _agents_md(tmp_path).read_text()
+    before = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert _CLAUDE_BEGIN in before
 
     r = runner.invoke(
@@ -269,7 +270,7 @@ def test_sync_adapter_reinjects_only_that_block(
         ["--workspace", str(tmp_path), "--quiet", "sync", "--adapter", "claude-code"],
     )
     assert r.exit_code == 0, r.output
-    after = _agents_md(tmp_path).read_text()
+    after = _agents_md(tmp_path).read_text(encoding="utf-8")
     # The adapter block re-injects to the SAME content → whole file unchanged
     # (no version bump, only the targeted block touched).
     assert after == before
@@ -288,15 +289,15 @@ def test_sync_adapter_does_not_bump_outer_version(
     # Doctor the begin marker to a fake older version; adapter sync must NOT
     # rewrite the outer section, so the fake stamp survives.
     path = _agents_md(tmp_path)
-    text = path.read_text().replace(f"· v{__version__} ·", "· v0.0.1 ·")
-    path.write_text(text)
+    text = path.read_text(encoding="utf-8").replace(f"· v{__version__} ·", "· v0.0.1 ·")
+    path.write_text(text, encoding="utf-8")
 
     r = runner.invoke(
         main,
         ["--workspace", str(tmp_path), "--quiet", "sync", "--adapter", "claude-code"],
     )
     assert r.exit_code == 0, r.output
-    after = path.read_text()
+    after = path.read_text(encoding="utf-8")
     assert "· v0.0.1 ·" in after
     assert _VERSION_STAMP not in after
 
@@ -342,8 +343,8 @@ def test_sync_adapter_beats_agents_md_flag(
     assert _install_claude(runner, tmp_path, monkeypatch).exit_code == 0
 
     path = _agents_md(tmp_path)
-    text = path.read_text().replace(f"· v{__version__} ·", "· v0.0.1 ·")
-    path.write_text(text)
+    text = path.read_text(encoding="utf-8").replace(f"· v{__version__} ·", "· v0.0.1 ·")
+    path.write_text(text, encoding="utf-8")
 
     r = runner.invoke(
         main,
@@ -359,7 +360,7 @@ def test_sync_adapter_beats_agents_md_flag(
     )
     assert r.exit_code == 0, r.output
     # --adapter won: outer stamp NOT bumped.
-    assert "· v0.0.1 ·" in path.read_text()
+    assert "· v0.0.1 ·" in path.read_text(encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- #
@@ -378,14 +379,14 @@ def test_sync_duplicate_section_surfaces_clean_error(tmp_path: Path) -> None:
         "<!-- keepsail section end -->\n"
     )
     doubled = block + "\n" + block
-    _agents_md(tmp_path).write_text(doubled)
+    _agents_md(tmp_path).write_text(doubled, encoding="utf-8")
 
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "sync", "--yes"])
     assert r.exit_code == 1, r.output
     assert "manual cleanup" in r.stderr
     assert "Traceback" not in r.stderr
     # inject_section raises before writing → file unchanged.
-    assert _agents_md(tmp_path).read_text() == doubled
+    assert _agents_md(tmp_path).read_text(encoding="utf-8") == doubled
 
 
 def test_sync_does_not_touch_harness_dir(
@@ -418,14 +419,14 @@ def test_sync_orphan_begin_marker_no_data_loss(tmp_path: Path) -> None:
         "<!-- keepsail section begin · v0.0.1 · DO NOT EDIT MANUALLY -->\n"
         "IMPORTANT user notes that must survive\n"
     )
-    _agents_md(tmp_path).write_text(original)
+    _agents_md(tmp_path).write_text(original, encoding="utf-8")
 
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "sync", "--yes"])
     assert r.exit_code == 1, r.output
     assert "unbalanced" in r.stderr
     assert "Traceback" not in r.stderr
     # No data loss: file untouched, user notes intact.
-    assert _agents_md(tmp_path).read_text() == original
+    assert _agents_md(tmp_path).read_text(encoding="utf-8") == original
 
 
 def test_sync_unreadable_agents_md_surfaces_clean_error(tmp_path: Path) -> None:
@@ -466,7 +467,7 @@ def test_sync_preserves_crlf_line_endings(tmp_path: Path) -> None:
     runner = CliRunner()
     assert _init(runner, tmp_path).exit_code == 0
     path = _agents_md(tmp_path)
-    path.write_bytes(path.read_text().replace("\n", "\r\n").encode("utf-8"))
+    path.write_bytes(path.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8"))
 
     r = runner.invoke(main, ["--workspace", str(tmp_path), "--quiet", "sync"])
     assert r.exit_code == 0, r.output
@@ -489,7 +490,7 @@ def test_sync_full_lifecycle_init_install_sync(
     version stamp and the claude-code agent block, user content preserved."""
     runner = CliRunner()
     user_head = "# Team AGENTS\n\nHouse rules above the harness section.\n"
-    _agents_md(tmp_path).write_text(user_head)
+    _agents_md(tmp_path).write_text(user_head, encoding="utf-8")
 
     assert _init(runner, tmp_path).exit_code == 0
     assert _install_claude(runner, tmp_path, monkeypatch).exit_code == 0
@@ -497,7 +498,7 @@ def test_sync_full_lifecycle_init_install_sync(
     r = runner.invoke(main, ["--workspace", str(tmp_path), "--quiet", "sync"])
     assert r.exit_code == 0, r.output
 
-    text = _agents_md(tmp_path).read_text()
+    text = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert text.startswith(user_head)
     assert _VERSION_STAMP in text
     assert _CLAUDE_BEGIN in text
@@ -525,22 +526,23 @@ def test_sync_gitignore_refreshes_block_in_place(tmp_path: Path) -> None:
         "# >>> keepsail gitignore (do not edit between markers)\n"
         ".harness/OLD-stale-line\n"  # non-canonical so a no-op bug can't pass
         "# <<< keepsail gitignore\n"
-        "my-own-ignore/\n"
+        "my-own-ignore/\n",
+        encoding="utf-8",
     )
-    agents_before = _agents_md(tmp_path).read_text()
+    agents_before = _agents_md(tmp_path).read_text(encoding="utf-8")
 
     r = runner.invoke(
         main, ["--workspace", str(tmp_path), "--quiet", "sync", "--gitignore"]
     )
     assert r.exit_code == 0, r.output
 
-    after = gi.read_text()
+    after = gi.read_text(encoding="utf-8")
     # Block now matches the full canonical render…
     assert _render_block().rstrip("\n") in after
     # …user content preserved…
     assert "my-own-ignore/" in after
     # …AGENTS.md untouched by a gitignore-scoped sync.
-    assert _agents_md(tmp_path).read_text() == agents_before
+    assert _agents_md(tmp_path).read_text(encoding="utf-8") == agents_before
 
 
 def test_sync_gitignore_creates_block_when_absent(tmp_path: Path) -> None:
@@ -553,7 +555,7 @@ def test_sync_gitignore_creates_block_when_absent(tmp_path: Path) -> None:
         main, ["--workspace", str(tmp_path), "--quiet", "sync", "--gitignore"]
     )
     assert r.exit_code == 0, r.output
-    text = _gitignore(tmp_path).read_text()
+    text = _gitignore(tmp_path).read_text(encoding="utf-8")
     assert "# >>> keepsail gitignore" in text
     assert ".claude/settings.local.json" in text
 
@@ -563,6 +565,6 @@ def test_sync_gitignore_idempotent(tmp_path: Path) -> None:
     runner = CliRunner()
     assert _init(runner, tmp_path).exit_code == 0
     runner.invoke(main, ["--workspace", str(tmp_path), "--quiet", "sync", "--gitignore"])
-    before = _gitignore(tmp_path).read_text()
+    before = _gitignore(tmp_path).read_text(encoding="utf-8")
     runner.invoke(main, ["--workspace", str(tmp_path), "--quiet", "sync", "--gitignore"])
-    assert _gitignore(tmp_path).read_text() == before
+    assert _gitignore(tmp_path).read_text(encoding="utf-8") == before

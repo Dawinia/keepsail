@@ -4,8 +4,10 @@
 # you add `tests/utils.py`; remove `__init__.py` files if you prefer
 # rootdir-only collection.
 
+import locale
 import os
 import shlex
+import sys
 from copy import deepcopy
 from pathlib import Path
 from shutil import copytree
@@ -53,6 +55,12 @@ def pytest_cmdline_main(config):
         config.option.numprocesses = workers
         # The heaviest tests sit next to each other; an idle worker must be able to take some.
         config.option.dist = "worksteal"
+
+
+def pytest_report_header():
+    """Name the encoding the run depends on: CI must run once where it is not UTF-8."""
+    return (f"locale encoding: {locale.getpreferredencoding(False)}, "
+            f"UTF-8 mode: {bool(sys.flags.utf8_mode)}")
 
 
 @pytest.fixture(scope="session")
@@ -123,7 +131,8 @@ def context_workspace(tmp_path, _approved_context_template, monkeypatch):
     copytree(_approved_context_template.root, tmp_path, dirs_exist_ok=True)
     workspace = deepcopy(_approved_context_template)
     workspace.root = tmp_path
-    policy = yaml.safe_load((tmp_path / ".harness/knowledge-recognition.yaml").read_text())
+    policy = yaml.safe_load(
+        (tmp_path / ".harness/knowledge-recognition.yaml").read_text(encoding="utf-8"))
     monkeypatch.setattr(fixtures, "policy", lambda: deepcopy(policy))
     return workspace
 
@@ -176,9 +185,10 @@ def fake_claude_cli_env(directory, version="2.1.332"):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
-        (directory / "claude.cmd").write_text(f"@echo {version} (Claude Code)\r\n")
+        (directory / "claude.cmd").write_text(f"@echo {version} (Claude Code)\r\n",
+                                              encoding="utf-8")
     else:
         script = directory / "claude"
-        script.write_text(f"#!/bin/sh\necho '{version} (Claude Code)'\n")
+        script.write_text(f"#!/bin/sh\necho '{version} (Claude Code)'\n", encoding="utf-8")
         script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return {**os.environ, "PATH": str(directory) + os.pathsep + os.environ.get("PATH", "")}

@@ -57,7 +57,7 @@ def _settings(ws: Path) -> Path:
 
 
 def _entries(ws: Path) -> list[dict]:
-    data = yaml.safe_load(_adapters_yaml(ws).read_text()) or {}
+    data = yaml.safe_load(_adapters_yaml(ws).read_text(encoding="utf-8")) or {}
     return data.get("adapters") or []
 
 
@@ -106,7 +106,7 @@ def test_install_claude_code_writes_hook_and_agent_entry(
     assert r.exit_code == 0, r.output
     # Phase-5 hook still registered.
     assert _settings(tmp_path).exists()
-    settings = json.loads(_settings(tmp_path).read_text())
+    settings = json.loads(_settings(tmp_path).read_text(encoding="utf-8"))
     commands = [
         hook_argv(h)
         for entry in settings["hooks"]["PreToolUse"]
@@ -163,7 +163,7 @@ def test_install_writes_header_comment_on_create(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir()
     _run(tmp_path, "install", "plain")
 
-    text = _adapters_yaml(tmp_path).read_text()
+    text = _adapters_yaml(tmp_path).read_text(encoding="utf-8")
     assert "AUTO-MANAGED by keepsail" in text
 
 
@@ -294,9 +294,9 @@ def test_list_enabled_only_filter(tmp_path: Path) -> None:
     _run(tmp_path, "install", "plain")
     # Manually flip the entry to disabled to exercise the filter.
     path = _adapters_yaml(tmp_path)
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["adapters"][0]["enabled"] = False
-    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
     r = _run(tmp_path, "list", "--enabled-only")
     assert r.exit_code == 0, r.output
@@ -320,12 +320,12 @@ def test_list_labels_hand_edited_non_builtin_as_unsupported(
     (tmp_path / ".harness").mkdir()
     _run(tmp_path, "install", "plain")
     path = _adapters_yaml(tmp_path)
-    data = yaml.safe_load(path.read_text())
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["adapters"].append(
         {"name": "sneaky", "type": "framework", "builtin": builtin_value,
          "path": "./sneaky.py", "class": "Sneaky", "version": "0.0.1", "enabled": True}
     )
-    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
     r = _run(tmp_path, "list")
     assert r.exit_code == 0, r.output
@@ -381,7 +381,7 @@ def test_corrupt_adapters_yaml_list_exits_no_config_with_format_error(
     """A corrupt adapters.yaml → `list` exits EXIT_NO_CONFIG (3) with a
     ``format_error``-shaped message on stderr, NOT a raw traceback."""
     (tmp_path / ".harness").mkdir()
-    _adapters_yaml(tmp_path).write_text(":\n  - [unclosed")
+    _adapters_yaml(tmp_path).write_text(":\n  - [unclosed", encoding="utf-8")
 
     r = _run(tmp_path, "list")
 
@@ -397,7 +397,7 @@ def test_corrupt_adapters_yaml_install_exits_no_config_with_format_error(
     """A corrupt adapters.yaml → `install` exits EXIT_NO_CONFIG (3) with a
     ``format_error``-shaped message on stderr, NOT a raw traceback."""
     (tmp_path / ".harness").mkdir()
-    _adapters_yaml(tmp_path).write_text(":\n  - [unclosed")
+    _adapters_yaml(tmp_path).write_text(":\n  - [unclosed", encoding="utf-8")
 
     r = _run(tmp_path, "install", "plain")
 
@@ -426,13 +426,14 @@ def test_adapters_yaml_preserves_top_level_keys(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir()
     # Write an adapters.yaml that already has an extra top-level key.
     _adapters_yaml(tmp_path).write_text(
-        "schema_version: 1\nadapters: []\n"
+        "schema_version: 1\nadapters: []\n",
+        encoding="utf-8",
     )
 
     r = _run(tmp_path, "install", "plain")
 
     assert r.exit_code == 0, r.output
-    data = yaml.safe_load(_adapters_yaml(tmp_path).read_text())
+    data = yaml.safe_load(_adapters_yaml(tmp_path).read_text(encoding="utf-8"))
     assert data.get("schema_version") == 1, (
         "Top-level key 'schema_version' was dropped by the round-trip write"
     )
@@ -538,12 +539,12 @@ def test_install_agent_injects_subsection_consuming_no_agent_anchor(
     init_result = _init(tmp_path)
     assert init_result.exit_code == 0, init_result.output
     # init leaves the no-agent anchor (no agent adapter installed yet).
-    assert _NO_AGENT_ANCHOR in _agents_md(tmp_path).read_text()
+    assert _NO_AGENT_ANCHOR in _agents_md(tmp_path).read_text(encoding="utf-8")
 
     r = _install_claude(tmp_path, monkeypatch)
     assert r.exit_code == 0, r.output
 
-    text = _agents_md(tmp_path).read_text()
+    text = _agents_md(tmp_path).read_text(encoding="utf-8")
     # The real claude-code block is present and the anchor was consumed.
     assert _CLAUDE_BEGIN in text
     assert _CLAUDE_END in text
@@ -558,7 +559,7 @@ def test_reinstall_agent_replaces_block_in_place(
     assert _install_claude(tmp_path, monkeypatch).exit_code == 0
     assert _install_claude(tmp_path, monkeypatch).exit_code == 0
 
-    text = _agents_md(tmp_path).read_text()
+    text = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert text.count(_CLAUDE_BEGIN) == 1
     assert text.count(_CLAUDE_END) == 1
 
@@ -583,7 +584,7 @@ def test_uninstall_agent_removes_block_restores_no_agent_anchor(
     """Uninstalling the only agent removes its block AND restores the no-agent anchor."""
     assert _init(tmp_path).exit_code == 0
     assert _install_claude(tmp_path, monkeypatch).exit_code == 0
-    before = _agents_md(tmp_path).read_text()
+    before = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert _CLAUDE_BEGIN in before
     # The plain framework block (written by init) is preserved across uninstall.
     assert "keepsail framework: plain" in before
@@ -594,7 +595,7 @@ def test_uninstall_agent_removes_block_restores_no_agent_anchor(
     )
     assert r.exit_code == 0, r.output
 
-    text = _agents_md(tmp_path).read_text()
+    text = _agents_md(tmp_path).read_text(encoding="utf-8")
     # claude-code block gone; no-agent anchor restored (last agent removed).
     assert _CLAUDE_BEGIN not in text
     assert _CLAUDE_END not in text
@@ -624,7 +625,7 @@ def test_round_trip_install_uninstall_reinstall_agent(
     # Re-install: must land the block again via the restored no-agent anchor.
     assert _install_claude(tmp_path, monkeypatch).exit_code == 0
 
-    text = _agents_md(tmp_path).read_text()
+    text = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert text.count(_CLAUDE_BEGIN) == 1
     assert _NO_AGENT_ANCHOR not in text
 
@@ -770,7 +771,7 @@ def test_scan_once_emit_validation_failure_is_clean(
 
 
 def _read_adapter_provided(ws: Path) -> list[dict]:
-    data = yaml.safe_load(_verification_yaml(ws).read_text()) or {}
+    data = yaml.safe_load(_verification_yaml(ws).read_text(encoding="utf-8")) or {}
     return data.get("adapter_provided") or []
 
 
@@ -829,7 +830,7 @@ def test_install_openspec_evicts_plain_framework_subsection_from_agents_md(
     # `init` creates AGENTS.md WITH the framework: plain subsection.
     init_result = _init(tmp_path)
     assert init_result.exit_code == 0, init_result.output
-    text_before = _agents_md(tmp_path).read_text()
+    text_before = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert "<!-- keepsail framework: plain -->" in text_before
     assert "<!-- /keepsail framework: plain -->" in text_before
 
@@ -840,7 +841,7 @@ def test_install_openspec_evicts_plain_framework_subsection_from_agents_md(
     r = _run(tmp_path, "install", "openspec")
     assert r.exit_code == 0, r.output
 
-    text_after = _agents_md(tmp_path).read_text()
+    text_after = _agents_md(tmp_path).read_text(encoding="utf-8")
     # Plain block evicted.
     assert "<!-- keepsail framework: plain -->" not in text_after
     assert "<!-- /keepsail framework: plain -->" not in text_after
@@ -861,7 +862,7 @@ def test_reinstall_openspec_does_not_resurrect_plain_block(tmp_path: Path) -> No
     assert _run(tmp_path, "install", "openspec").exit_code == 0
     assert _run(tmp_path, "install", "openspec").exit_code == 0
 
-    text = _agents_md(tmp_path).read_text()
+    text = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert "<!-- keepsail framework: plain -->" not in text
     assert text.count("<!-- keepsail framework: openspec -->") == 1
 
@@ -873,13 +874,13 @@ def test_install_plain_does_not_evict_itself(tmp_path: Path) -> None:
     """
     init_result = _init(tmp_path)
     assert init_result.exit_code == 0
-    text_before = _agents_md(tmp_path).read_text()
+    text_before = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert "<!-- keepsail framework: plain -->" in text_before
 
     r = _run(tmp_path, "install", "plain")
     assert r.exit_code == 0, r.output
 
-    text_after = _agents_md(tmp_path).read_text()
+    text_after = _agents_md(tmp_path).read_text(encoding="utf-8")
     # Plain block still present — install plain is idempotent on AGENTS.md.
     assert "<!-- keepsail framework: plain -->" in text_after
 
@@ -901,7 +902,8 @@ def test_install_conflicting_check_id_exits_validation_two(tmp_path: Path) -> No
                     }
                 ]
             }
-        )
+        ),
+        encoding="utf-8",
     )
 
     r = _run(tmp_path, "install", "openspec")
@@ -931,7 +933,7 @@ def test_uninstall_openspec_removes_only_its_adapter_provided_row(
     assert _run(tmp_path, "install", "openspec").exit_code == 0
 
     # Drift the command field + add a user check and a foreign adapter_provided row.
-    data = yaml.safe_load(_verification_yaml(tmp_path).read_text())
+    data = yaml.safe_load(_verification_yaml(tmp_path).read_text(encoding="utf-8"))
     for row in data["adapter_provided"]:
         if row["id"] == "openspec-validate":
             row["command"] = ["openspec", "validate", "DRIFTED"]
@@ -939,7 +941,7 @@ def test_uninstall_openspec_removes_only_its_adapter_provided_row(
     data["adapter_provided"].append(
         {"id": "other-check", "command": ["x"], "provided_by": "another-adapter"}
     )
-    _verification_yaml(tmp_path).write_text(yaml.safe_dump(data, sort_keys=False))
+    _verification_yaml(tmp_path).write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
     r = CliRunner().invoke(
         main,
@@ -947,7 +949,7 @@ def test_uninstall_openspec_removes_only_its_adapter_provided_row(
     )
     assert r.exit_code == 0, r.output
 
-    after = yaml.safe_load(_verification_yaml(tmp_path).read_text())
+    after = yaml.safe_load(_verification_yaml(tmp_path).read_text(encoding="utf-8"))
     ap_ids = [c["id"] for c in after.get("adapter_provided") or []]
     # openspec-validate gone (despite the drifted command); the foreign row stays.
     assert ap_ids == ["other-check"], after

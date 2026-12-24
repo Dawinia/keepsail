@@ -66,7 +66,7 @@ def test_absent_gitignore_writes_marker_block_only(tmp_path: Path) -> None:
     assert not path.exists()
     inject_gitignore_block(path)
     assert path.exists()
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert text.startswith(GITIGNORE_BEGIN_MARKER + "\n")
     assert text.rstrip("\n").endswith(GITIGNORE_END_MARKER)
     for p in _CANONICAL_PATHS:
@@ -83,9 +83,9 @@ def test_existing_gitignore_zero_blocks_appends_block(tmp_path: Path) -> None:
     injector appends a marker block while preserving user content verbatim."""
     path = tmp_path / ".gitignore"
     user_content = "# User-written gitignore\n*.pyc\nnode_modules/\n.env\n"
-    path.write_text(user_content)
+    path.write_text(user_content, encoding="utf-8")
     inject_gitignore_block(path)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     # User content preserved verbatim (modulo trailing newline normalization).
     assert "# User-written gitignore" in text
     assert "*.pyc" in text
@@ -112,11 +112,11 @@ def test_existing_gitignore_one_canonical_block_is_byte_identical_noop(
     file (idempotent no-op)."""
     path = tmp_path / ".gitignore"
     user_content = "# User\n*.pyc\n"
-    path.write_text(user_content)
+    path.write_text(user_content, encoding="utf-8")
     inject_gitignore_block(path)
-    after_first = path.read_text()
+    after_first = path.read_text(encoding="utf-8")
     inject_gitignore_block(path)
-    after_second = path.read_text()
+    after_second = path.read_text(encoding="utf-8")
     assert after_first == after_second
 
 
@@ -142,9 +142,9 @@ def test_existing_gitignore_one_block_different_body_is_replaced(tmp_path: Path)
         "# User content bottom\n"
         "*.log\n"
     )
-    path.write_text(stale)
+    path.write_text(stale, encoding="utf-8")
     inject_gitignore_block(path)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     # Stale paths gone.
     assert ".harness/old-path.yaml" not in text
     assert ".harness/legacy-dir/" not in text
@@ -179,13 +179,13 @@ def test_existing_gitignore_two_blocks_fails_loud(tmp_path: Path) -> None:
         ".harness/events.jsonl\n"
         f"{GITIGNORE_END_MARKER}\n"
     )
-    path.write_text(bad)
-    before = path.read_text()
+    path.write_text(bad, encoding="utf-8")
+    before = path.read_text(encoding="utf-8")
     with pytest.raises(GitignoreInjectionError) as excinfo:
         inject_gitignore_block(path)
     assert "2" in str(excinfo.value) or "more than" in str(excinfo.value).lower()
     # File left untouched (never spliced).
-    assert path.read_text() == before
+    assert path.read_text(encoding="utf-8") == before
 
 
 # --------------------------------------------------------------------------- #
@@ -223,8 +223,8 @@ def test_existing_gitignore_unbalanced_markers_fails_loud(
     a subsequent run would splice over user content trapped between an
     orphan marker and the newly written block."""
     path = tmp_path / ".gitignore"
-    path.write_text(content)
-    before = path.read_text()
+    path.write_text(content, encoding="utf-8")
+    before = path.read_text(encoding="utf-8")
     with pytest.raises(GitignoreInjectionError) as excinfo:
         inject_gitignore_block(path)
     msg = str(excinfo.value)
@@ -233,7 +233,7 @@ def test_existing_gitignore_unbalanced_markers_fails_loud(
     assert f"{expected_begin} begin" in msg, msg
     assert f"{expected_end} end" in msg, msg
     # File left untouched (never spliced).
-    assert path.read_text() == before
+    assert path.read_text(encoding="utf-8") == before
 
 
 # --------------------------------------------------------------------------- #
@@ -275,7 +275,7 @@ def test_block_covers_daemon_runtime_files(tmp_path: Path) -> None:
     """
     path = tmp_path / ".gitignore"
     inject_gitignore_block(path)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert ".harness/daemon.pid" in text, text
     assert ".harness/daemon.log" in text, text
     assert ".harness/daemon.sock" not in text, "socket is not a git-trackable file"
@@ -290,7 +290,7 @@ def test_block_covers_gate_blocks_log(tmp_path: Path) -> None:
     assert ".harness/gate-blocks.jsonl" in _CANONICAL_PATHS
     path = tmp_path / ".gitignore"
     inject_gitignore_block(path)
-    assert ".harness/gate-blocks.jsonl" in path.read_text()
+    assert ".harness/gate-blocks.jsonl" in path.read_text(encoding="utf-8")
 
 
 def test_block_covers_flock_lock_sentinels(tmp_path: Path) -> None:
@@ -303,7 +303,7 @@ def test_block_covers_flock_lock_sentinels(tmp_path: Path) -> None:
 
     path = tmp_path / ".gitignore"
     inject_gitignore_block(path)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert ".harness/.*.lock" in text, text
     for sentinel in (".harness/.state.lock", ".harness/.events.lock"):
         assert fnmatch.fnmatch(sentinel, ".harness/.*.lock"), sentinel
@@ -344,7 +344,7 @@ def test_block_covers_claude_settings_backup_filenames(tmp_path: Path) -> None:
 
     path = tmp_path / ".gitignore"
     inject_gitignore_block(path)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     # The literal pattern is present in the written block.
     assert ".claude/*.keepsail-backup.*" in text, text
     # The pattern matches realistic backup filenames produced by Phase 5

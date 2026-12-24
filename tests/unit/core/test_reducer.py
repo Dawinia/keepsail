@@ -79,7 +79,8 @@ def test_reducer_prefix_consistency(tmp_path: Path):
     assert full["c1"].current_state == "PLAN_APPROVED"
     # rewriting with only first 2 events should produce AWAITING_PLAN_REVIEW
     prefix = tmp_path / "events.jsonl.prefix"
-    prefix.write_text("\n".join(f.content.decode("utf-8").splitlines()[:2]) + "\n")
+    prefix.write_text("\n".join(f.content.decode("utf-8").splitlines()[:2]) + "\n",
+                      encoding="utf-8")
     assert derive_state(as_log(prefix))["c1"].current_state == "AWAITING_PLAN_REVIEW"
 
 
@@ -87,7 +88,7 @@ def test_reducer_skips_unknown_event_types(tmp_path: Path):
     changes.emit(tmp_path, _make_event("c1", "intent_declared"))
     f = log(tmp_path, "c1")
     # inject an unknown event by direct append (bypassing writer)
-    with open(f, "a") as fp:
+    with open(f, "a", encoding="utf-8") as fp:
         fp.write('{"event_id":"ev_x","type":"banana","change_id":"c1",'
                  '"timestamp":"2026-05-27T10:00:00Z","actor":{"type":"adapter","identifier":"x"},'
                  '"framework":"plain"}\n')
@@ -98,7 +99,7 @@ def test_reducer_skips_unknown_event_types(tmp_path: Path):
 def test_reducer_tolerant_to_partial_last_line(tmp_path: Path):
     changes.emit(tmp_path, _make_event("c1", "intent_declared"))
     f = log(tmp_path, "c1")
-    with open(f, "a") as fp:
+    with open(f, "a", encoding="utf-8") as fp:
         fp.write('{"event_id":"ev_y","type":"plan_re')  # truncated line, no newline
     state = derive_state(as_log(f, "c1", root=tmp_path))
     assert state["c1"].current_state == "INTENT_DECLARED"
@@ -221,7 +222,7 @@ def test_reducer_skips_int_timestamp_line(tmp_path: Path):
     # shape (a): valid event, THEN the int-timestamp line (direct crash site)
     f = tmp_path / "events.jsonl"
     f.write_text(_raw_line("intent_declared", "2026-05-27T10:00:00Z") + "\n"
-                 + _raw_line("plan_ready", 123) + "\n")
+                 + _raw_line("plan_ready", 123) + "\n", encoding="utf-8")
     state = derive_state(as_log(f))  # must not raise
     assert state["c1"].current_state == "INTENT_DECLARED"
     assert "plan_ready" not in state["c1"].event_counts
@@ -233,7 +234,7 @@ def test_reducer_survives_int_timestamp_then_valid_event(tmp_path: Path):
     f = tmp_path / "events.jsonl"
     f.write_text(_raw_line("intent_declared", 123) + "\n"
                  + _raw_line("intent_declared", "2026-05-27T10:00:00Z") + "\n"
-                 + _raw_line("plan_ready", "2026-05-27T10:01:00Z") + "\n")
+                 + _raw_line("plan_ready", "2026-05-27T10:01:00Z") + "\n", encoding="utf-8")
     state = derive_state(as_log(f))  # must not raise
     assert state["c1"].current_state == "AWAITING_PLAN_REVIEW"
 

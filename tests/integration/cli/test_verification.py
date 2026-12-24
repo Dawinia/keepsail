@@ -24,13 +24,13 @@ def _verification_yaml(ws: Path) -> Path:
 
 
 def _adapter_provided(ws: Path) -> list[dict]:
-    data = yaml.safe_load(_verification_yaml(ws).read_text()) or {}
+    data = yaml.safe_load(_verification_yaml(ws).read_text(encoding="utf-8")) or {}
     return data.get("adapter_provided") or []
 
 
 def _write_checks_file(ws: Path, content: object) -> Path:
     p = ws / "checks.yaml"
-    p.write_text(yaml.safe_dump(content))
+    p.write_text(yaml.safe_dump(content), encoding="utf-8")
     return p
 
 
@@ -123,7 +123,8 @@ def test_register_conflict_exits_validation_two(tmp_path: Path) -> None:
                     {"id": "shared", "command": ["x"], "provided_by": "other-owner"}
                 ]
             }
-        )
+        ),
+        encoding="utf-8",
     )
     cf = _write_checks_file(tmp_path, [{"id": "shared", "command": ["y"]}])
 
@@ -148,14 +149,15 @@ def test_register_preserves_user_checks(tmp_path: Path) -> None:
                 "schema_version": 1,
                 "checks": [{"id": "tests", "command": ["npm", "test"]}],
             }
-        )
+        ),
+        encoding="utf-8",
     )
     cf = _write_checks_file(tmp_path, [{"id": "c1", "command": ["run"]}])
 
     r = _run(tmp_path, "register", "my-adapter", str(cf))
 
     assert r.exit_code == 0, r.output
-    data = yaml.safe_load(_verification_yaml(tmp_path).read_text())
+    data = yaml.safe_load(_verification_yaml(tmp_path).read_text(encoding="utf-8"))
     assert data["schema_version"] == 1
     assert [c["id"] for c in data["checks"]] == ["tests"]
     assert [c["id"] for c in data["adapter_provided"]] == ["c1"]
@@ -184,7 +186,7 @@ def test_register_wrong_shape_file_errors_clean(tmp_path: Path) -> None:
     """A file that is neither a list nor a mapping-with-checks → EXIT_GENERIC (1)."""
     (tmp_path / ".harness").mkdir()
     cf = tmp_path / "checks.yaml"
-    cf.write_text("just a string\n")
+    cf.write_text("just a string\n", encoding="utf-8")
     r = _run(tmp_path, "register", "my-adapter", str(cf))
 
     assert r.exit_code == 1, r.output
@@ -194,7 +196,7 @@ def test_register_wrong_shape_file_errors_clean(tmp_path: Path) -> None:
 def test_register_corrupt_verification_yaml_exits_no_config(tmp_path: Path) -> None:
     """A corrupt existing verification.yaml → EXIT_NO_CONFIG (3), clean message."""
     (tmp_path / ".harness").mkdir()
-    _verification_yaml(tmp_path).write_text(":\n  - [unclosed")
+    _verification_yaml(tmp_path).write_text(":\n  - [unclosed", encoding="utf-8")
     cf = _write_checks_file(tmp_path, [{"id": "c1", "command": ["run"]}])
 
     r = _run(tmp_path, "register", "my-adapter", str(cf))

@@ -12,9 +12,9 @@ from keepsail.cli import main  # root click group lives in cli/__init__.py
 def _repo_with_dead_ref(tmp_path: Path) -> Path:
     (tmp_path / ".harness").mkdir()
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "mod.py").write_text("def _render():\n    return 1\n")
+    (tmp_path / "src" / "mod.py").write_text("def _render():\n    return 1\n", encoding="utf-8")
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "guide.md").write_text("old `_format_rows` is gone\n")
+    (tmp_path / "docs" / "guide.md").write_text("old `_format_rows` is gone\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     subprocess.run(
@@ -40,7 +40,7 @@ def test_doc_refs_gate_blocks_exit_2(tmp_path: Path) -> None:
 
 def test_doc_refs_gate_clean_exit_0(tmp_path: Path) -> None:
     root = _repo_with_dead_ref(tmp_path)
-    (root / "docs" / "guide.md").write_text("call `_render`\n")
+    (root / "docs" / "guide.md").write_text("call `_render`\n", encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=root, check=True)
     subprocess.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fix"],

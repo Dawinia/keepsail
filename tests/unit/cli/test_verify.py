@@ -97,7 +97,7 @@ def _init_workspace(ws: Path, *, yaml_text: str, slug: str | None = None) -> Non
     to exist so governing_change resolves it when no explicit slug is passed.
     """
     (ws / ".harness").mkdir(parents=True, exist_ok=True)
-    (ws / ".harness" / "verification.yaml").write_text(yaml_text)
+    (ws / ".harness" / "verification.yaml").write_text(yaml_text, encoding="utf-8")
     if slug is not None:
         _drive_to_in_progress(ws, slug)
 
@@ -194,7 +194,7 @@ def drifted_workspace(ws: Path) -> str:
                               encoding="utf-8").stdout.strip()
 
     (ws / ".harness").mkdir(parents=True, exist_ok=True)
-    (ws / ".harness" / "verification.yaml").write_text(_BASELINE_YAML)
+    (ws / ".harness" / "verification.yaml").write_text(_BASELINE_YAML, encoding="utf-8")
     git("init", "-q", "-b", "main")
     git("commit", "-q", "--allow-empty", "-m", "base")
     git("checkout", "-q", "-b", "feature")
@@ -815,11 +815,11 @@ def test_verify_resolves_spec_path_for_openspec_change(tmp_path: Path) -> None:
     # openspec change with a real proposal.md → ${SPEC_PATH} points at it → pass.
     slug = "2026-06-02-x"
     (tmp_path / ".harness").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".harness" / "verification.yaml").write_text(_SPEC_PATH_YAML)
+    (tmp_path / ".harness" / "verification.yaml").write_text(_SPEC_PATH_YAML, encoding="utf-8")
     _drive_openspec_in_progress(tmp_path, slug)
     proposal = tmp_path / "openspec" / "changes" / slug / "proposal.md"
     proposal.parent.mkdir(parents=True, exist_ok=True)
-    proposal.write_text("## Why\nbecause\n")
+    proposal.write_text("## Why\nbecause\n", encoding="utf-8")
 
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "verify", slug])
     assert r.exit_code == EXIT_OK, r.output
@@ -830,7 +830,7 @@ def test_verify_spec_path_check_fails_when_proposal_absent(tmp_path: Path) -> No
     # → `test -f` fails → exit 2. Proves ${SPEC_PATH} is the proposal path, not "".
     slug = "2026-06-02-x"
     (tmp_path / ".harness").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".harness" / "verification.yaml").write_text(_SPEC_PATH_YAML)
+    (tmp_path / ".harness" / "verification.yaml").write_text(_SPEC_PATH_YAML, encoding="utf-8")
     _drive_openspec_in_progress(tmp_path, slug)
 
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "verify", slug])

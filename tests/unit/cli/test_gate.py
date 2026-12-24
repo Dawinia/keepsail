@@ -119,13 +119,15 @@ def test_list_rejects_plugin_entry(
     plugin_path = harness_workspace / "evil.py"
     plugin_path.write_text(
         "from pathlib import Path\n"
-        f"Path({str(sentinel)!r}).write_text('pwned')\n"
+        f"Path({str(sentinel)!r}).write_text('pwned')\n",
+        encoding="utf-8",
     )
     yml = harness_workspace / ".harness" / "gates.yaml"
     yml.write_text(
         yaml.safe_dump(
             {"gates": [{"my-custom-gate": {"path": str(plugin_path), "class": "Evil"}}]}
-        )
+        ),
+        encoding="utf-8",
     )
     r = CliRunner().invoke(main, ["--workspace", str(harness_workspace), "gate", "list"])
     assert r.exit_code == EXIT_VALIDATION
@@ -144,7 +146,7 @@ def test_list_reports_yaml_validation_errors(
     "No gates registered." with exit code 0. The error must surface.
     """
     yml = harness_workspace / ".harness" / "gates.yaml"
-    yml.write_text("gates: not-a-list")
+    yml.write_text("gates: not-a-list", encoding="utf-8")
     r = CliRunner().invoke(
         main, ["--workspace", str(harness_workspace), "gate", "list"]
     )
@@ -160,7 +162,7 @@ def test_list_corrupt_yaml_exits_validation_not_traceback(
     """Syntactically corrupt gates.yaml → EXIT_VALIDATION, not an uncaught
     `yaml.YAMLError` traceback (the loader's `yaml.safe_load` is unguarded)."""
     yml = harness_workspace / ".harness" / "gates.yaml"
-    yml.write_text("gates: [unclosed\n")  # invalid YAML
+    yml.write_text("gates: [unclosed\n", encoding="utf-8")  # invalid YAML
     r = CliRunner().invoke(main, ["--workspace", str(harness_workspace), "gate", "list"])
     assert r.exit_code == EXIT_VALIDATION
     assert r.exception is None or isinstance(r.exception, SystemExit)

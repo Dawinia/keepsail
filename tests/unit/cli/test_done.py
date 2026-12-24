@@ -151,7 +151,7 @@ def _drive_to_in_progress(ws: Path, slug: str) -> None:
 
 def _init_in_progress(ws: Path, *, yaml_text: str, slug: str = "my-change") -> None:
     (ws / ".harness").mkdir(parents=True, exist_ok=True)
-    (ws / ".harness" / "verification.yaml").write_text(yaml_text)
+    (ws / ".harness" / "verification.yaml").write_text(yaml_text, encoding="utf-8")
     _drive_to_in_progress(ws, slug)
 
 
@@ -211,7 +211,7 @@ def test_done_wrong_state_exit_2(tmp_path: Path) -> None:
     # BEFORE running verification or emitting anything, so NO orphan
     # verification_passed lands (the stream stays exactly [intent_declared]).
     (tmp_path / ".harness").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".harness" / "verification.yaml").write_text(_PASS_YAML)
+    (tmp_path / ".harness" / "verification.yaml").write_text(_PASS_YAML, encoding="utf-8")
     _emit(tmp_path, "my-change", "intent_declared")
     changes.refresh(tmp_path)
     r = CliRunner().invoke(
@@ -227,7 +227,7 @@ def test_done_unknown_change_exit_2(tmp_path: Path) -> None:
     # A change with NO prior state ("ghost"): the pre-flight state gate rejects
     # it (current state is None) before any emit.
     (tmp_path / ".harness").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".harness" / "verification.yaml").write_text(_PASS_YAML)
+    (tmp_path / ".harness" / "verification.yaml").write_text(_PASS_YAML, encoding="utf-8")
     r = CliRunner().invoke(
         main,
         ["--workspace", str(tmp_path), "done", "ghost"],
@@ -244,7 +244,7 @@ def test_done_too_early_plan_approved_no_orphan_vp(tmp_path: Path) -> None:
     # orphan before implementation_complete was rejected. The pre-flight gate
     # blocks it: exit 2, stream unchanged (no orphan verification_passed).
     (tmp_path / ".harness").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".harness" / "verification.yaml").write_text(_PASS_YAML)
+    (tmp_path / ".harness" / "verification.yaml").write_text(_PASS_YAML, encoding="utf-8")
     for evt in ("intent_declared", "plan_ready", "plan_approved"):
         _emit(tmp_path, "my-change", evt)
     changes.refresh(tmp_path)
@@ -354,7 +354,7 @@ def _init_in_progress_raw(ws: Path, *, yaml_text: str, slug: str = "my-change") 
     """Drive a change to IMPLEMENTATION_IN_PROGRESS with a raw (possibly invalid)
     verification.yaml that we do NOT route through the schema loader."""
     (ws / ".harness").mkdir(parents=True, exist_ok=True)
-    (ws / ".harness" / "verification.yaml").write_text(yaml_text)
+    (ws / ".harness" / "verification.yaml").write_text(yaml_text, encoding="utf-8")
     _drive_to_in_progress(ws, slug)
 
 

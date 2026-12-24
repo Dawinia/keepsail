@@ -30,7 +30,7 @@ def _run(code: str) -> list[str]:
 
 def test_check_in_sync_json(tmp_path):
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs/a.md").write_text("x\n")
+    (tmp_path / "docs/a.md").write_text("x\n", encoding="utf-8")
     _ws(tmp_path, [("docs/a.md", _emit("x\n"))])
     r = CliRunner().invoke(main, ["--json", "--workspace", str(tmp_path), "doc", "check"])
     assert r.exit_code == 0, r.output
@@ -43,7 +43,7 @@ def test_check_in_sync_json(tmp_path):
 
 def test_check_in_sync_non_json_exit0(tmp_path):
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs/a.md").write_text("x\n")
+    (tmp_path / "docs/a.md").write_text("x\n", encoding="utf-8")
     _ws(tmp_path, [("docs/a.md", _emit("x\n"))])
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "doc", "check"])
     assert r.exit_code == 0, r.output
@@ -52,7 +52,7 @@ def test_check_in_sync_non_json_exit0(tmp_path):
 
 def test_check_drift_exit_2(tmp_path):
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs/a.md").write_text("stale\n")
+    (tmp_path / "docs/a.md").write_text("stale\n", encoding="utf-8")
     _ws(tmp_path, [("docs/a.md", _emit("fresh\n"))])
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "doc", "check"])
     assert r.exit_code == 2
@@ -60,7 +60,7 @@ def test_check_drift_exit_2(tmp_path):
 
 def test_check_drift_json(tmp_path):
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs/a.md").write_text("stale\n")
+    (tmp_path / "docs/a.md").write_text("stale\n", encoding="utf-8")
     _ws(tmp_path, [("docs/a.md", _emit("fresh\n"))])
     r = CliRunner().invoke(main, ["--json", "--workspace", str(tmp_path), "doc", "check"])
     assert r.exit_code == 2
@@ -71,24 +71,24 @@ def test_check_drift_json(tmp_path):
 
 def test_fix_writes_and_exits_0(tmp_path):
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs/a.md").write_text("stale\n")
+    (tmp_path / "docs/a.md").write_text("stale\n", encoding="utf-8")
     _ws(tmp_path, [("docs/a.md", _emit("fresh\n"))])
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "doc", "check", "--fix"])
     assert r.exit_code == 0, r.output
-    assert (tmp_path / "docs/a.md").read_text() == "fresh\n"
+    assert (tmp_path / "docs/a.md").read_text(encoding="utf-8") == "fresh\n"
     assert "fixed" in r.output
 
 
 def test_malformed_registry_exit_3(tmp_path):
     (tmp_path / ".harness").mkdir()
-    (tmp_path / ".harness/derived-docs.yaml").write_text("derived_docs: 7\n")
+    (tmp_path / ".harness/derived-docs.yaml").write_text("derived_docs: 7\n", encoding="utf-8")
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "doc", "check"])
     assert r.exit_code == 3
 
 
 def test_malformed_registry_json(tmp_path):
     (tmp_path / ".harness").mkdir()
-    (tmp_path / ".harness/derived-docs.yaml").write_text("derived_docs: 7\n")
+    (tmp_path / ".harness/derived-docs.yaml").write_text("derived_docs: 7\n", encoding="utf-8")
     r = CliRunner().invoke(main, ["--json", "--workspace", str(tmp_path), "doc", "check"])
     assert r.exit_code == 3
     env = json.loads(r.output)
@@ -103,7 +103,7 @@ def test_no_harness_exit_3(tmp_path):
 
 def test_failed_bucket_json(tmp_path):
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs/a.md").write_text("x\n")
+    (tmp_path / "docs/a.md").write_text("x\n", encoding="utf-8")
     _ws(tmp_path, [("docs/a.md", _run("import sys;sys.exit(7)"))])
     r = CliRunner().invoke(main, ["--json", "--workspace", str(tmp_path), "doc", "check"])
     assert r.exit_code == 4

@@ -80,7 +80,7 @@ def test_setup_github_success_writes_template_and_calls_settings(tmp_path: Path)
 
     tpl = _template_path(tmp_path)
     assert tpl.exists()
-    text = tpl.read_text()
+    text = tpl.read_text(encoding="utf-8")
     # §2.6 verbatim content
     assert "## Summary" in text
     assert "<!-- describe your change here -->" in text
@@ -100,7 +100,8 @@ def test_setup_github_template_matches_bundled_verbatim(tmp_path: Path):
     """The written template is byte-for-byte the bundled §2.6 template."""
     from importlib.resources import files
 
-    bundled = files("keepsail.templates").joinpath("pull_request_template.md").read_text()
+    bundled = files("keepsail.templates").joinpath("pull_request_template.md").read_text(
+        encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
@@ -108,7 +109,7 @@ def test_setup_github_template_matches_bundled_verbatim(tmp_path: Path):
     ):
         r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init", "--setup-github"])
     assert r.exit_code == 0, r.output
-    assert _template_path(tmp_path).read_text() == bundled
+    assert _template_path(tmp_path).read_text(encoding="utf-8") == bundled
 
 
 # --------------------------------------------------------------------------- #
@@ -133,7 +134,7 @@ def test_setup_github_settings_failure_is_nonfatal_logs_and_advises(tmp_path: Pa
     # operation-log entry exists under operation-logs/setup-github/
     logs = _op_logs(tmp_path)
     assert len(logs) == 1, logs
-    body = logs[0].read_text()
+    body = logs[0].read_text(encoding="utf-8")
     # plain-text body: attempted command + captured stderr + outcome
     assert "allow_auto_merge" in body or "gh api" in body
     # advisory on stderr (manual-config hint)
@@ -177,7 +178,7 @@ def test_setup_github_rerun_does_not_duplicate_metadata_block(tmp_path: Path):
 
     assert r1.exit_code == 0, r1.output
     assert r2.exit_code == 0, r2.output
-    text = _template_path(tmp_path).read_text()
+    text = _template_path(tmp_path).read_text(encoding="utf-8")
     assert text.count("<!-- keepsail:metadata -->") == 1, text
     assert text.count("<!-- /keepsail:metadata -->") == 1, text
 
@@ -188,7 +189,7 @@ def test_setup_github_existing_file_without_block_gets_placeholder_appended(tmp_
     gh_dir = tmp_path / ".github"
     gh_dir.mkdir()
     user_tpl = gh_dir / "pull_request_template.md"
-    user_tpl.write_text("## My custom template\n\nPlease describe.\n")
+    user_tpl.write_text("## My custom template\n\nPlease describe.\n", encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
@@ -199,7 +200,7 @@ def test_setup_github_existing_file_without_block_gets_placeholder_appended(tmp_
             ["--workspace", str(tmp_path), "-q", "init", "--setup-github"],
         )
     assert r.exit_code == 0, r.output
-    text = user_tpl.read_text()
+    text = user_tpl.read_text(encoding="utf-8")
     # user header preserved
     assert "## My custom template" in text
     assert "Please describe." in text
@@ -213,11 +214,12 @@ def test_setup_github_existing_file_with_one_block_is_noop(tmp_path: Path):
     left untouched (idempotent no-op)."""
     from importlib.resources import files
 
-    bundled = files("keepsail.templates").joinpath("pull_request_template.md").read_text()
+    bundled = files("keepsail.templates").joinpath("pull_request_template.md").read_text(
+        encoding="utf-8")
     gh_dir = tmp_path / ".github"
     gh_dir.mkdir()
     user_tpl = gh_dir / "pull_request_template.md"
-    user_tpl.write_text(bundled)
+    user_tpl.write_text(bundled, encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
@@ -228,7 +230,7 @@ def test_setup_github_existing_file_with_one_block_is_noop(tmp_path: Path):
             ["--workspace", str(tmp_path), "-q", "init", "--setup-github"],
         )
     assert r.exit_code == 0, r.output
-    assert user_tpl.read_text() == bundled
+    assert user_tpl.read_text(encoding="utf-8") == bundled
 
 
 def test_setup_github_existing_file_two_blocks_fails_loud(tmp_path: Path):
@@ -241,9 +243,10 @@ def test_setup_github_existing_file_two_blocks_fails_loud(tmp_path: Path):
         "<!-- keepsail:metadata -->\n"
         "<!-- /keepsail:metadata -->\n\n"
         "<!-- keepsail:metadata -->\n"
-        "<!-- /keepsail:metadata -->\n"
+        "<!-- /keepsail:metadata -->\n",
+        encoding="utf-8",
     )
-    before = user_tpl.read_text()
+    before = user_tpl.read_text(encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
@@ -257,7 +260,7 @@ def test_setup_github_existing_file_two_blocks_fails_loud(tmp_path: Path):
     assert "Traceback" not in r.stderr, r.stderr
     assert "keepsail init:" in r.stderr
     # never spliced — file left untouched
-    assert user_tpl.read_text() == before
+    assert user_tpl.read_text(encoding="utf-8") == before
 
 
 def test_setup_github_existing_file_decline_overwrite_leaves_untouched(tmp_path: Path):
@@ -266,11 +269,12 @@ def test_setup_github_existing_file_decline_overwrite_leaves_untouched(tmp_path:
     gh_dir = tmp_path / ".github"
     gh_dir.mkdir()
     user_tpl = gh_dir / "pull_request_template.md"
-    user_tpl.write_text("## My custom template\n\nPlease describe.\n")
-    before = user_tpl.read_text()
+    user_tpl.write_text("## My custom template\n\nPlease describe.\n", encoding="utf-8")
+    before = user_tpl.read_text(encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
+        patch("keepsail.cli.init.is_terminal", return_value=True),
         patch("keepsail.cli.init.enable_repo_merge_settings"),
     ):
         r = CliRunner().invoke(
@@ -279,7 +283,7 @@ def test_setup_github_existing_file_decline_overwrite_leaves_untouched(tmp_path:
             input="n\n",  # decline the confirm
         )
     assert r.exit_code == 0, r.output
-    assert user_tpl.read_text() == before
+    assert user_tpl.read_text(encoding="utf-8") == before
 
 
 def test_setup_github_resolves_existing_file_decision_before_any_write(
@@ -288,7 +292,7 @@ def test_setup_github_resolves_existing_file_decision_before_any_write(
     gh_dir = tmp_path / ".github"
     gh_dir.mkdir()
     user_tpl = gh_dir / "pull_request_template.md"
-    user_tpl.write_text("## My custom template\n")
+    user_tpl.write_text("## My custom template\n", encoding="utf-8")
 
     def decline_before_apply(*_args: object, **_kwargs: object) -> bool:
         assert not (tmp_path / ".harness").exists()
@@ -297,13 +301,14 @@ def test_setup_github_resolves_existing_file_decision_before_any_write(
 
     with (
         patch("keepsail.cli.init.check_gh"),
+        patch("keepsail.cli.init.is_terminal", return_value=True),
         patch("keepsail.cli.init.enable_repo_merge_settings"),
         patch("keepsail.cli.init.click.confirm", side_effect=decline_before_apply),
     ):
         result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init", "--setup-github"])
 
     assert result.exit_code == 0, result.output + result.stderr
-    assert user_tpl.read_text() == "## My custom template\n"
+    assert user_tpl.read_text(encoding="utf-8") == "## My custom template\n"
     assert (tmp_path / ".harness").exists()
 
 
@@ -355,19 +360,18 @@ def test_setup_github_existing_no_block_noninteractive_no_quiet_is_nonfatal(tmp_
     gh_dir = tmp_path / ".github"
     gh_dir.mkdir()
     user_tpl = gh_dir / "pull_request_template.md"
-    user_tpl.write_text("## My custom template\n\nPlease describe.\n")
-    before = user_tpl.read_text()
+    user_tpl.write_text("## My custom template\n\nPlease describe.\n", encoding="utf-8")
+    before = user_tpl.read_text(encoding="utf-8")
     with (
         patch("keepsail.cli.init.check_gh"),
         patch("keepsail.cli.init.enable_repo_merge_settings"),
     ):
-        # No `input=` → empty/non-interactive stdin → click.confirm raises Abort;
-        # the fix catches it and degrades to "leave untouched, non-fatal".
+        # The runner's stdin is not a terminal, so nothing is asked.
         r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init", "--setup-github"])
     assert r.exit_code == 0, r.output + r.stderr
     assert "Aborted" not in (r.output + r.stderr)
     assert "Traceback" not in r.stderr
-    assert user_tpl.read_text() == before
+    assert user_tpl.read_text(encoding="utf-8") == before
     assert "non-interactive" in r.stderr.lower() or "skipped" in r.stderr.lower()
 
 
@@ -387,7 +391,7 @@ def test_setup_github_log_write_failure_is_nonfatal(tmp_path: Path):
     assert r1.exit_code == 0
     # Block the log dir: a FILE where the setup-github log dir would go → mkdir fails.
     blocker = tmp_path / ".harness" / "operation-logs" / "setup-github"
-    blocker.write_text("i am a file, not a dir")
+    blocker.write_text("i am a file, not a dir", encoding="utf-8")
     with (
         patch("keepsail.cli.init.check_gh"),
         patch(
@@ -420,7 +424,7 @@ def test_setup_github_writes_workflow_file(tmp_path: Path):
     assert r.exit_code == 0, r.output
     assert _template_path(tmp_path).exists()
     assert _workflow_path(tmp_path).exists()
-    wf_text = _workflow_path(tmp_path).read_text()
+    wf_text = _workflow_path(tmp_path).read_text(encoding="utf-8")
     assert len(wf_text) > 0
 
 
@@ -428,7 +432,8 @@ def test_setup_github_workflow_matches_bundled_verbatim(tmp_path: Path):
     """Written workflow file is byte-for-byte the bundled keepsail_workflow.yml."""
     from importlib.resources import files
 
-    bundled = files("keepsail.templates").joinpath("keepsail_workflow.yml").read_text()
+    bundled = files("keepsail.templates").joinpath("keepsail_workflow.yml").read_text(
+        encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
@@ -436,7 +441,7 @@ def test_setup_github_workflow_matches_bundled_verbatim(tmp_path: Path):
     ):
         r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init", "--setup-github"])
     assert r.exit_code == 0, r.output
-    assert _workflow_path(tmp_path).read_text() == bundled
+    assert _workflow_path(tmp_path).read_text(encoding="utf-8") == bundled
 
 
 def test_setup_github_existing_workflow_with_quiet_overwrites(tmp_path: Path):
@@ -444,7 +449,7 @@ def test_setup_github_existing_workflow_with_quiet_overwrites(tmp_path: Path):
     workflows_dir = tmp_path / ".github" / "workflows"
     workflows_dir.mkdir(parents=True)
     wf = _workflow_path(tmp_path)
-    wf.write_text("old workflow content\n")
+    wf.write_text("old workflow content\n", encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
@@ -455,7 +460,7 @@ def test_setup_github_existing_workflow_with_quiet_overwrites(tmp_path: Path):
             ["--workspace", str(tmp_path), "-q", "init", "--setup-github"],
         )
     assert r.exit_code == 0, r.output
-    new_content = wf.read_text()
+    new_content = wf.read_text(encoding="utf-8")
     assert new_content != "old workflow content\n"
     assert len(new_content) > 0
 
@@ -465,11 +470,12 @@ def test_setup_github_existing_workflow_decline_overwrite_leaves_untouched(tmp_p
     workflows_dir = tmp_path / ".github" / "workflows"
     workflows_dir.mkdir(parents=True)
     wf = _workflow_path(tmp_path)
-    wf.write_text("old workflow content\n")
-    before = wf.read_text()
+    wf.write_text("old workflow content\n", encoding="utf-8")
+    before = wf.read_text(encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
+        patch("keepsail.cli.init.is_terminal", return_value=True),
         patch("keepsail.cli.init.enable_repo_merge_settings") as mock_settings,
     ):  # ← name it
         r = CliRunner().invoke(
@@ -478,7 +484,7 @@ def test_setup_github_existing_workflow_decline_overwrite_leaves_untouched(tmp_p
             input="n\n",  # decline the confirm
         )
     assert r.exit_code == 0, r.output
-    assert wf.read_text() == before
+    assert wf.read_text(encoding="utf-8") == before
     assert mock_settings.called, (  # ← prove init reached Step 3
         "init must traverse Step 2.5 (_write_workflow_file) to reach Step 3 "
         "(enable_repo_merge_settings); a vacuous test would pass even if "
@@ -497,20 +503,19 @@ def test_setup_github_existing_workflow_noninteractive_no_quiet_is_nonfatal(tmp_
     workflows_dir = tmp_path / ".github" / "workflows"
     workflows_dir.mkdir(parents=True)
     wf = _workflow_path(tmp_path)
-    wf.write_text("old workflow content\n")
-    before = wf.read_text()
+    wf.write_text("old workflow content\n", encoding="utf-8")
+    before = wf.read_text(encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
         patch("keepsail.cli.init.enable_repo_merge_settings"),
     ):
-        # No `input=` → empty/non-interactive stdin → click.confirm raises Abort;
-        # the fix catches it and degrades to "leave untouched, non-fatal".
+        # The runner's stdin is not a terminal, so nothing is asked.
         r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init", "--setup-github"])
     assert r.exit_code == 0, r.output + r.stderr
     assert "Aborted" not in (r.output + r.stderr)
     assert "Traceback" not in r.stderr
-    assert wf.read_text() == before
+    assert wf.read_text(encoding="utf-8") == before
     assert "non-interactive" in r.stderr.lower() or "skipped" in r.stderr.lower()
 
 
@@ -537,11 +542,12 @@ def test_setup_github_existing_workflow_identical_is_noop(tmp_path: Path):
 
     import keepsail.cli.init as _init_mod
 
-    bundled = files("keepsail.templates").joinpath("keepsail_workflow.yml").read_text()
+    bundled = files("keepsail.templates").joinpath("keepsail_workflow.yml").read_text(
+        encoding="utf-8")
     workflows_dir = tmp_path / ".github" / "workflows"
     workflows_dir.mkdir(parents=True)
     wf = _workflow_path(tmp_path)
-    wf.write_text(bundled)
+    wf.write_text(bundled, encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
@@ -551,11 +557,10 @@ def test_setup_github_existing_workflow_identical_is_noop(tmp_path: Path):
             wraps=_init_mod._write_workflow_file,
         ) as mock_write_wf,
     ):
-        # No input= — if a prompt fires this will fail (non-interactive Abort → nonfatal)
-        # but we want to assert NO prompt fires at all (byte-identical is silent no-op).
+        # A byte-identical file is a silent no-op: no prompt fires.
         r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init", "--setup-github"])
     assert r.exit_code == 0, r.output + r.stderr
-    assert wf.read_text() == bundled
+    assert wf.read_text(encoding="utf-8") == bundled
     assert mock_settings.called, (  # ← prove init reached Step 3
         "init must traverse Step 2.5 (_write_workflow_file) to reach Step 3 "
         "(enable_repo_merge_settings); a vacuous test would pass even if "
@@ -640,10 +645,11 @@ def test_setup_github_advisory_says_kept_existing_when_pr_template_is_noop(
     'kept existing' — NOT 'wrote' — because reality is "left untouched"."""
     from importlib.resources import files
 
-    bundled = files("keepsail.templates").joinpath("pull_request_template.md").read_text()
+    bundled = files("keepsail.templates").joinpath("pull_request_template.md").read_text(
+        encoding="utf-8")
     gh_dir = tmp_path / ".github"
     gh_dir.mkdir()
-    (gh_dir / "pull_request_template.md").write_text(bundled)
+    (gh_dir / "pull_request_template.md").write_text(bundled, encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
@@ -662,10 +668,11 @@ def test_setup_github_advisory_says_kept_existing_when_workflow_noop(tmp_path: P
     'kept existing' for the workflow."""
     from importlib.resources import files
 
-    bundled = files("keepsail.templates").joinpath("keepsail_workflow.yml").read_text()
+    bundled = files("keepsail.templates").joinpath("keepsail_workflow.yml").read_text(
+        encoding="utf-8")
     workflows_dir = tmp_path / ".github" / "workflows"
     workflows_dir.mkdir(parents=True)
-    (workflows_dir / "keepsail.yml").write_text(bundled)
+    (workflows_dir / "keepsail.yml").write_text(bundled, encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
@@ -683,10 +690,11 @@ def test_setup_github_advisory_says_declined_when_user_declines_workflow(tmp_pat
     'kept existing .github/workflows/keepsail.yml (declined overwrite)'."""
     workflows_dir = tmp_path / ".github" / "workflows"
     workflows_dir.mkdir(parents=True)
-    (workflows_dir / "keepsail.yml").write_text("old workflow content\n")
+    (workflows_dir / "keepsail.yml").write_text("old workflow content\n", encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
+        patch("keepsail.cli.init.is_terminal", return_value=True),
         patch("keepsail.cli.init.enable_repo_merge_settings"),
     ):
         r = CliRunner().invoke(
@@ -723,41 +731,19 @@ def test_setup_github_advisory_absent_when_settings_fails(tmp_path: Path):
 def test_setup_github_existing_workflow_tty_ctrl_c_exits_1(tmp_path: Path):
     """Existing workflow file + interactive Ctrl-C (TTY=True + Abort) → exit 1.
 
-    Simulates the user pressing Ctrl-C at the overwrite prompt. The isatty()
-    discriminator distinguishes this from the non-TTY EOF case (which would
-    leave the file untouched + exit 0); TTY Ctrl-C re-raises Abort → Click
-    converts to exit 1.
-
-    CliRunner replaces sys.stdin during invoke (its isolation context sets
-    sys.stdin = _NamedTextIOWrapper). We therefore inject the isatty=True
-    patch via a side_effect on click.confirm: the side_effect fires INSIDE
-    the CliRunner context (sys.stdin is already the runner's stdin object),
-    patches .isatty on that live object, then raises Abort — so the
-    isatty() check in the except-Abort handler sees True and re-raises.
+    Simulates the user pressing Ctrl-C at the overwrite prompt: click.confirm raises
+    Abort, which Click converts to exit 1. Without a terminal there is no prompt.
     """
-    import sys as _sys
-
     workflows_dir = tmp_path / ".github" / "workflows"
     workflows_dir.mkdir(parents=True)
     wf = _workflow_path(tmp_path)
-    wf.write_text("old workflow content\n")
-
-    def _abort_as_tty(*args: object, **kwargs: object) -> None:
-        # Patch isatty on the live stdin already installed by CliRunner's
-        # isolation context, then raise Abort to simulate Ctrl-C.
-        # Note: cleanup of this isatty mutation relies on CliRunner restoring
-        # sys.stdin on context exit (it replaces the stdin object wholesale).
-        # We do NOT restore .isatty here because the stdin object itself becomes
-        # unreferenced after CliRunner cleanup. If a future Click version stops
-        # fully replacing stdin (only patching some attributes), this test will
-        # need an explicit teardown — currently empirically safe.
-        _sys.stdin.isatty = lambda: True  # type: ignore[method-assign]
-        raise click.Abort()
+    wf.write_text("old workflow content\n", encoding="utf-8")
 
     with (
         patch("keepsail.cli.init.check_gh"),
+        patch("keepsail.cli.init.is_terminal", return_value=True),
         patch("keepsail.cli.init.enable_repo_merge_settings"),
-        patch("keepsail.cli.init.click.confirm", side_effect=_abort_as_tty),
+        patch("keepsail.cli.init.click.confirm", side_effect=click.Abort),
     ):
         r = CliRunner().invoke(
             main,
@@ -831,7 +817,8 @@ def test_inspect_github_files_rejects_duplicate_blocks_before_apply(
     _template_path(tmp_path).parent.mkdir(parents=True)
     _template_path(tmp_path).write_text(
         "<!-- keepsail:metadata -->\n<!-- /keepsail:metadata -->\n"
-        "<!-- keepsail:metadata -->\n<!-- /keepsail:metadata -->\n"
+        "<!-- keepsail:metadata -->\n<!-- /keepsail:metadata -->\n",
+        encoding="utf-8",
     )
 
     with pytest.raises(GithubFileError, match="2 keepsail metadata blocks"):

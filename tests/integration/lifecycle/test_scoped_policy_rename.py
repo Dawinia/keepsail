@@ -14,7 +14,7 @@ from tests.change_logs import derive_all
 
 
 def git(root, *args):
-    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+    return subprocess.check_output(["git", *args], cwd=root, text=True, encoding="utf-8").strip()
 
 
 def test_rename_either_side_of_scope_requires_exact_code_review(tmp_path):

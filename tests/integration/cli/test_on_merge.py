@@ -114,6 +114,7 @@ def _run_git(root: Path, *argv: str) -> subprocess.CompletedProcess[str]:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
 
 

@@ -50,7 +50,7 @@ def test_projection_interpreter_ignores_candidate_and_pythonpath(tmp_path, workf
     assert args and args[0] == "python"
     result = subprocess.run([sys.executable, *args[1:]], cwd=candidate, env=env,
                             input="import pathlib\nprint('trusted interpreter')\n",
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, timeout=30, encoding="utf-8")
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "trusted interpreter"
 
@@ -63,7 +63,7 @@ def test_workflow_projects_only_regular_target_evidence(tmp_path, case, workflow
     source = tmp_path / "source"
     source.mkdir()
     (source / ".harness").mkdir()
-    (source / "source.py").write_text("trusted source\n")
+    (source / "source.py").write_text("trusted source\n", encoding="utf-8")
     git(source, "init", "-q", "-b", "main")
     git(source, "config", "user.email", "fixture@example.invalid")
     git(source, "config", "user.name", "Projection fixture")
@@ -80,8 +80,9 @@ def test_workflow_projects_only_regular_target_evidence(tmp_path, case, workflow
     attest.parent.mkdir(parents=True)
     original = b'{"fixture":"exact original bytes"}\n'
     attest.write_bytes(original)
-    (source / "source.py").write_text("candidate source must not be projected\n")
-    (source / ".harness/knowledge-recognition.yaml").write_text("candidate policy\n")
+    (source / "source.py").write_text("candidate source must not be projected\n", encoding="utf-8")
+    (source / ".harness/knowledge-recognition.yaml").write_text("candidate policy\n",
+                                                                encoding="utf-8")
     git(source, "add", ".")
     if case == "symlink":
         blob = (
@@ -113,7 +114,7 @@ def test_workflow_projects_only_regular_target_evidence(tmp_path, case, workflow
         },
     )
     assert (result.returncode == 0) == (case in {"valid", "v2", "v3", "v4"}), result.stderr
-    assert (trusted / "source.py").read_text() == "trusted source\n"
+    assert (trusted / "source.py").read_text(encoding="utf-8") == "trusted source\n"
     assert not (trusted / ".harness/knowledge-recognition.yaml").exists()
     assert git(trusted, "rev-parse", "HEAD") == base
     target = trusted / relative

@@ -16,11 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         # The lowest supported and the newest Python; no failure on 3.11 or 3.12
-        # was ever missed by 3.13 (plan 2026-12-23-trim-ci). That plan's own pull
-        # request still delivers under the previous required checks, which name
-        # 3.11 and 3.12, so only its branch runs them. The branch condition is
-        # dead once merged: drop it the next time this file changes.
-        python: ${{ fromJSON(github.head_ref == '2026-12-23-trim-ci' && '["3.10", "3.11", "3.12", "3.13"]' || '["3.10", "3.13"]') }}
+        # was ever missed by 3.13 (plan 2026-12-23-trim-ci).
+        python: ["3.10", "3.13"]
         os: [ubuntu-latest]
         # macOS runs one version, the newest (owner decision 2026-12-06), and is
         # not a required check: hosted macOS runners are often not assigned
@@ -53,12 +50,9 @@ jobs:
         run: pytest -v -m "not e2e"
 
   pytest-windows:
-    # The same suite as the job above, on Windows.
+    # The same suite as the job above, on Windows, in the runner's own locale: it is
+    # not UTF-8, so do not set PYTHONUTF8 here, which would hide encoding defects.
     runs-on: windows-latest
-    env:
-      # Repository fixtures are UTF-8; this keeps Windows test-file reads
-      # independent of the runner's locale without changing product behavior.
-      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
         with:

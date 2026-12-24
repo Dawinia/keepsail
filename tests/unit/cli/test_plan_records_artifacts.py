@@ -40,14 +40,14 @@ def test_records_only_marked_md_from_scope(tmp_path: Path) -> None:
     (tmp_path / "docs/plans").mkdir(parents=True)
     (tmp_path / "src").mkdir()
     # (a) marked .md → recorded
-    (tmp_path / "docs/plans/c.md").write_text("---\nchange: c\n---\n# plan\n")
+    (tmp_path / "docs/plans/c.md").write_text("---\nchange: c\n---\n# plan\n", encoding="utf-8")
     # (b) source .py with a fake frontmatter header → NOT .md → excluded
-    (tmp_path / "src/x.py").write_text("---\nchange: c\n---\n")
+    (tmp_path / "src/x.py").write_text("---\nchange: c\n---\n", encoding="utf-8")
     # (c) evil.md symlink → a marked source file → excluded by post-resolution .md guard
-    (tmp_path / "src/evil.py").write_text("---\nchange: c\n---\n")
+    (tmp_path / "src/evil.py").write_text("---\nchange: c\n---\n", encoding="utf-8")
     (tmp_path / "docs/plans/evil.md").symlink_to(tmp_path / "src/evil.py")
     # (d) unmarked .md → excluded (frontmatter change != slug)
-    (tmp_path / "docs/plans/other.md").write_text("---\nchange: zzz\n---\n")
+    (tmp_path / "docs/plans/other.md").write_text("---\nchange: zzz\n---\n", encoding="utf-8")
 
     scope = "[docs/plans/c.md, src/x.py, docs/plans/evil.md, docs/plans/other.md]"
     r = CliRunner().invoke(
@@ -70,7 +70,7 @@ def test_no_scope_records_nothing(tmp_path: Path) -> None:
 def test_uppercase_md_extension_recorded(tmp_path: Path) -> None:
     _seed_intent(tmp_path, "c")
     (tmp_path / "docs/plans").mkdir(parents=True)
-    (tmp_path / "docs/plans/Design.MD").write_text("---\nchange: c\n---\n")
+    (tmp_path / "docs/plans/Design.MD").write_text("---\nchange: c\n---\n", encoding="utf-8")
     r = CliRunner().invoke(
         main,
         ["--workspace", str(tmp_path), "plan", "ready", "c",
