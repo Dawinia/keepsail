@@ -126,7 +126,7 @@ def _emit_merged(root: Path, change_id: str, commit_sha: str) -> ChangeLog:
 @click.option(
     "--commit",
     required=True,
-    help="Merge commit SHA, as shown by `keepsail status` (recorded as given).",
+    help="Commit to record as the merge, as shown by `keepsail status` (recorded as given).",
 )
 @click.option(
     "--change",

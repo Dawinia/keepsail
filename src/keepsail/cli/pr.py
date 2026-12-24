@@ -8,8 +8,8 @@ two are replaced by: the PR contains the Change's delivery record. It is a pure
 verdict: it neither emits events nor mutates state (it only READS the Change's log for
 the lifecycle checks, which is why a missing `.harness/` is EXIT_NO_CONFIG, same as verify/done).
 
-Phase 13 Task 13.7 adds `pr emit-opened` — the CI-side `pr_opened` emitter,
-CI workflow on `pull_request: opened` calls
+Phase 13 Task 13.7 adds `pr emit-opened` — the CI-side `pr_opened` emitter.
+The bundled workflow on `pull_request: opened` calls
 ``keepsail pr emit-opened --pr <num> --change <slug>`` → emit ``pr_opened``
 → refresh state → one-shot `SensorDispatcher([PRDecorator()])` injects the §2.5
 metadata block into the PR body. Internal / CI-only; humans use `pr create`.

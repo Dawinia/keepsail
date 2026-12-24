@@ -3,17 +3,20 @@
 A pull request merged on the host leaves nothing in the Change's log: the log lives in
 the developer's checkout and stays READY_TO_MERGE until someone runs
 ``keepsail on-merge``. What the merge does leave, once fetched, is the Change's
-delivery record on the target branch. This module looks for it and says which commit
-brought it there and which command archives the Change. It never emits anything.
+delivery record on the target branch. This module looks for it, and names the commit
+that last changed it there and the command that archives the Change. It never emits
+anything.
 
 Merged means: the target branch holds the Change's attestation/v4 and that record is
 about the completion in force here, named by its ``implementation_complete`` event. A
-record of an earlier completion is not this delivery, even of the same content. The
-commit is the newest one on the target branch's own first-parent history that changed
-the record: the merge commit, or the squash commit. Branch names, commit messages and
-the network play no part; a partial clone is told not to fetch what it lacks. Objects are
-read as they are stored, so a local replace ref (``git replace``) or graft plays no part
-either.
+record of an earlier completion is not this delivery, even of the same content. Branch
+names, commit messages and the network play no part; a partial clone is told not to
+fetch what it lacks. A local replace ref (``git replace``) cannot make an unmerged Change
+look merged.
+
+The commit shown is the newest one on the target branch's first-parent history that
+changed the record: normally the merge or squash commit. It is only recorded, nothing
+depends on it.
 
 The answer is settled for one target commit and one completion, so a caller may pass a
 MEMORY that keeps it; a new target commit or completion asks Git again.
@@ -52,8 +55,8 @@ class Memory(Protocol):
 
 @dataclass(frozen=True)
 class MergeFinding:
-    """COMMIT merged CHANGE_ID into TARGET; without a commit, REASON says why it cannot
-    be told."""
+    """CHANGE_ID is merged into TARGET; COMMIT last changed its record there. Without a
+    commit, REASON says why it cannot be told."""
 
     change_id: str
     target: str | None = None
@@ -83,7 +86,7 @@ _ONLY_STORED_OBJECTS = {"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
 
 def find_merge(root: Path, state: ChangeState, memory: Memory | None = None
                ) -> MergeFinding | None:
-    """How STATE's Change was merged; None when it is not known to be merged.
+    """Where STATE's Change was merged; None when it is not known to be merged.
 
     Only a READY_TO_MERGE Change is looked at. Never raises."""
     if state.current_state != "READY_TO_MERGE":
@@ -104,9 +107,8 @@ def _find(root: Path, state: ChangeState, completion: str, memory: Memory | None
 
     ref, tip = resolve_contract_base_ref(root)
     subject = {"target_commit": tip, "completion": completion, "rule": RULE}
-    # In a shallow clone the same commit can come to mean another history: nothing is
-    # settled there. The same check also passes over a repository with replace refs or
-    # grafts, which cannot change this answer; there it is only found again.
+    # Where the history behind a commit id is not fixed (a shallow clone, grafts, replace
+    # refs), nothing is settled: the answer is found again each time.
     settled = memory if object_interpretation_stable(root) else None
     known = settled.recall(root, state.change_id, subject) if settled else None
     if known is None:
@@ -117,8 +119,8 @@ def _find(root: Path, state: ChangeState, completion: str, memory: Memory | None
 
 
 def _look(root: Path, change_id: str, completion: str, tip: str) -> str | None:
-    """The commit that brought the delivery of COMPLETION into the history of TIP, or None
-    when TIP does not hold it. Raises when that cannot be told."""
+    """The commit that last changed the record in the first-parent history of TIP, or None
+    when TIP does not hold the delivery of COMPLETION. Raises when that cannot be told."""
     from keepsail.core.attestation_v4 import attestation_path, parse_v4_line
     from keepsail.core.git_objects import optional_blob_id
 
@@ -133,15 +135,13 @@ def _look(root: Path, change_id: str, completion: str, tip: str) -> str | None:
                  if event["type"] == "implementation_complete"]
     if delivered != [completion]:
         return None
-    with _git_told(GIT_GRAFT_FILE=os.devnull):  # the parents the commits themselves name
-        commit = _git_bytes(root, "rev-list", "--first-parent", "-1", tip, "--", path)
-        merged = commit.decode("ascii").strip()
-        cut = _history_is_cut_at(root, merged)
-    if cut:
+    commit = _git_bytes(root, "rev-list", "--first-parent", "-1", tip, "--", path)
+    changed = commit.decode("ascii").strip()
+    if _history_is_cut_at(root, changed):
         raise GitScopeError(
             "the delivery record is on the target branch, but this shallow clone lacks the "
-            "history that tells which commit merged it; run `git fetch --unshallow`")
-    return merged
+            "history that tells which commit changed it there; run `git fetch --unshallow`")
+    return changed
 
 
 def _history_is_cut_at(root: Path, commit: str) -> bool:

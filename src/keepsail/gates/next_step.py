@@ -28,8 +28,9 @@ class NextStep:
 
     text: str | None
     merged: dict[str, str | None] | None = None
-    """How the Change was merged, for structured output: `commit` and `archive_command`,
-    or the `reason` why it cannot be told. None when it is not known to be merged."""
+    """For structured output: the `target` it is merged into, the `commit` that last
+    changed its record there and the `archive_command`, or the `reason` why it cannot be
+    told. None when it is not known to be merged."""
 
     @property
     def is_merged(self) -> bool:
@@ -46,9 +47,9 @@ def next_step(root: Path, state: ChangeState) -> NextStep:
               "archive_command": command, "reason": finding.reason}
     if command is None:
         return NextStep(usual, merged)
-    return NextStep(f"Change {state.change_id} was merged into {finding.target} in commit "
-                    f"{finding.commit}, but is not archived here. To archive it, a human runs:\n"
-                    f"{command}", merged)
+    return NextStep(f"Change {state.change_id} is merged into {finding.target} (its delivery "
+                    f"record was last changed there in {finding.commit}), but is not archived "
+                    f"here. To archive it, a human runs:\n{command}", merged)
 
 
 def merged_changes(root: Path, *, besides: str | None = None) -> list[NextStep]:

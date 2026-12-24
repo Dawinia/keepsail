@@ -913,7 +913,7 @@ keepsail on-merge [OPTIONS]
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `--commit` | text | *required* | Merge commit SHA, as shown by `keepsail status` (recorded as given). |
+| `--commit` | text | *required* | Commit to record as the merge, as shown by `keepsail status` (recorded as given). |
 | `--change` | text | — | The Change that was merged (default: the branch named in the merge commit subject). |
 
 **Exit codes:**

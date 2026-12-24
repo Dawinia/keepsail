@@ -40,9 +40,10 @@ jobs:
           slug=$(keepsail pr resolve-slug "$PR_NUMBER" --base "$BASE_SHA" --head "$HEAD_SHA")
           keepsail pr emit-opened --pr "$PR_NUMBER" --change "$slug" --bootstrap-metadata
 
-  # Wait for decoration on opening. On each PR event, the metadata must be
-  # complete and name a Change whose delivery record this PR adds. Whether that
-  # record is a compliant delivery is decided by attest-verify.
+  # Wait for decoration on opening. On each PR event, the required metadata
+  # fields must have values and name a Change whose delivery record this PR adds
+  # or changes. Whether that record is a compliant delivery is decided by
+  # attest-verify.
   pr-validate:
     needs: pr-decorate
     if: ${{ !cancelled() }}
@@ -81,8 +82,8 @@ jobs:
   # (catches edits that bypassed any agent's edit-time hook). fetch-depth: 0 is
   # required so the base...head merge-base is reachable. The policy and the
   # required checks are read from the base commit, and the working tree is the
-  # base's too, so a PR cannot loosen the policy or checks it is judged by. It
-  # can still edit this workflow file, because GitHub runs the PR's own copy:
+  # base's too: a PR's own policy and check changes are not used to judge it. A
+  # PR can still edit this workflow file, because GitHub runs the PR's own copy:
   # have a person review every PR that changes files under .github/. BASE/HEAD
   # SHAs are mapped through env: (never raw ${{ }} in run) per the
   # script-injection guard. The verifier runs without a network.

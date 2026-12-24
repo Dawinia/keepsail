@@ -242,6 +242,9 @@ def test_unresolved_exits_1_with_actionable_stderr(tmp_path: Path) -> None:
     combined = (r.stderr or "") + r.output
     assert sha in combined
     assert "--change" in combined
+    assert "CI" not in combined  # a person runs it, and the help says nothing else
+    shown = CliRunner().invoke(main, ["on-merge", "--help"]).output
+    assert "CI" not in shown and "github." not in shown
     # No JSON envelope on stdout even under --json (matches verify pattern).
     assert r.stdout.strip() == ""
 

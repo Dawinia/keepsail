@@ -21,7 +21,8 @@ from keepsail.core.approval import resolve_contract_base_ref
 from keepsail.core.git_facts import git_fact_scope
 from keepsail.core.git_objects import regular_blob_text
 from keepsail.core.scope_match import tracked_files_at_commit
-from keepsail.gates.next_step import next_step
+from keepsail.daemon.context_hook import merge_hint
+from keepsail.gates.next_step import NextStep, next_step
 from keepsail.store.context import bind_startup
 from tests.integration.lifecycle.policy_repo import OWNER_PROCESS, PolicyRepo, git, v2_policy
 
@@ -29,6 +30,7 @@ SLUG = "delivery"
 EXE = ".exe" if os.name == "nt" else ""
 BIN = Path(sys.executable).parent
 POLICY = v2_policy(plan=OWNER_PROCESS)
+RECORD = f".harness/attestations/v4/{SLUG}.jsonl"
 
 
 def _build(area: Path) -> tuple[PolicyRepo]:
@@ -140,6 +142,8 @@ def _surfaces(repo: PolicyRepo) -> dict[str, str]:
     shown["gate check"] = checked.stdout + checked.stderr
     data = json.loads(_run(root, "keepsail", "--json", *check).stdout)["data"]
     shown["gate check json"] = _strings(data)
+    # What the gate allows in this state stays allowed.
+    assert _run(root, "keepsail-hook", "Write", f".harness/scratch/{SLUG}/n.md").returncode == 0
 
     start = {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(root)}
     context = ["--context", "--cli", cli]
@@ -167,8 +171,9 @@ def _surfaces(repo: PolicyRepo) -> dict[str, str]:
     bind_startup(root, SLUG, hint["startup_id"])
     gated = _run(root, "keepsail-hook", *hook, "pre-tool-use",
                  stdin={**payload, **identity, "turn_id": "t"})
-    shown["gate codex context"] = json.loads(gated.stdout)["hookSpecificOutput"][
-        "permissionDecisionReason"]
+    denied = json.loads(gated.stdout)["hookSpecificOutput"]
+    assert denied["permissionDecision"] == "deny"
+    shown["gate codex context"] = denied["permissionDecisionReason"]
     return shown
 
 
@@ -335,12 +340,73 @@ def test_a_default_branch_with_another_name(delivered: PolicyRepo) -> None:
     git(delivered.root, "remote", "set-head", "origin", "trunk")
     finding = merged_change.find_merge(delivered.root, delivered.state(SLUG))
     assert finding is not None and finding.commit == merged
+    assert finding.target == "the default branch of origin"
+
+
+def test_without_a_remote_the_target_is_the_local_main_and_is_named(
+    delivered: PolicyRepo,
+) -> None:
+    root = delivered.root
+    assert "on-merge" not in _run(root, "keepsail", "status").stdout
+    git(root, "switch", "-q", "main")
+    git(root, "merge", "-q", "--no-ff", "-m", "Land it", "candidate")
+    text = _run(root, "keepsail", "status").stdout
+    assert f"{SLUG} is merged into main (" in text and git(root, "rev-parse", "HEAD") in text
+
+
+def test_the_commit_shown_is_the_last_one_that_changed_the_record(delivered: PolicyRepo) -> None:
+    """Normally the merge; a later change to the record moves it, and nothing else."""
+    merged = _merge_on_host(delivered)
+    host = delivered.root.parent / "host"
+    git(host, "update-index", "--chmod=+x", RECORD)
+    git(host, "commit", "-qm", "touch the record")
+    git(host, "push", "-q", "origin", "HEAD")
+    git(delivered.root, "fetch", "-q", "origin")
+    finding = merged_change.find_merge(delivered.root, delivered.state(SLUG))
+    assert finding is not None and finding.commit == git(host, "rev-parse", "HEAD") != merged
 
 
 def test_a_record_only_on_the_changes_own_branch_is_not_a_merge(delivered: PolicyRepo) -> None:
     git(delivered.root, "update-ref", "refs/remotes/origin/candidate", "HEAD")
     git(delivered.root, "update-ref", "refs/remotes/origin/main", delivered.base)
     assert merged_change.find_merge(delivered.root, delivered.state(SLUG)) is None
+
+
+@pytest.mark.parametrize("how", ["merge", "squash"])
+def test_a_change_completed_again_before_the_merge_is_found(
+    delivered: PolicyRepo, how: str,
+) -> None:
+    delivered.ok("implementation", "reopen", SLUG, "--reason", "one more fix")
+    _complete(delivered, "fixed\n")
+    merged = _merge_on_host(delivered, how)
+    git(delivered.root, "fetch", "-q", "origin")
+    finding = merged_change.find_merge(delivered.root, delivered.state(SLUG))
+    assert finding is not None and finding.commit == merged
+
+
+def test_a_change_completed_again_after_a_rejected_review_is_found(tmp_path: Path) -> None:
+    policy = v2_policy(plan=OWNER_PROCESS, code_review="full")
+    repo = PolicyRepo(tmp_path / "dev", policy)
+    repo.approve(SLUG, OWNER_PROCESS, policy)
+    (repo.root / "product.txt").write_text("first\n", encoding="utf-8")
+    repo.commit("implement the change")
+    repo.record(SLUG, ["product.txt"])
+    repo.ok("done", SLUG)
+    subject = repo.state(SLUG).current_code_subject["subject_id"]
+    repo.ok("review", "import", SLUG, "--evidence", "-", data=repo.evidence(
+        SLUG, "code", subject, OWNER_PROCESS, policy, evidence_id="rejected", decision="reject"))
+    assert repo.state(SLUG).current_state == "CODE_REVIEW_REJECTED"
+    repo.ok("implementation", "reopen", SLUG, "--reason", "fix the finding")
+    (repo.root / "product.txt").write_text("fixed\n", encoding="utf-8")
+    repo.commit("fix the finding")
+    repo.record(SLUG, ["product.txt"])
+    repo.ok("done", SLUG)
+    repo.code_review(SLUG, OWNER_PROCESS, policy)
+    repo.attest(SLUG)
+    merged = _merge_on_host(repo)
+    git(repo.root, "fetch", "-q", "origin")
+    finding = merged_change.find_merge(repo.root, repo.state(SLUG))
+    assert finding is not None and finding.commit == merged
 
 
 @pytest.mark.parametrize(("how", "content"), [
@@ -355,6 +421,7 @@ def test_a_later_completion_is_not_taken_for_the_merged_one(
     git(delivered.root, "fetch", "-q", "origin")
     assert "on-merge" in _run(delivered.root, "keepsail", "status").stdout
     delivered.ok("implementation", "reopen", SLUG, "--reason", "one more fix")
+    assert "on-merge" not in _run(delivered.root, "keepsail", "status").stdout
     (delivered.root / "product.txt").write_text(content, encoding="utf-8")
     delivered.commit("one more fix")
     delivered.record(SLUG, ["product.txt"])
@@ -391,13 +458,9 @@ def test_git_trouble_changes_neither_the_gate_nor_the_reads(delivered: PolicyRep
     lost = delivered.root / ".git/objects" / record[:2] / record[2:]
     lost.chmod(0o600)
     lost.unlink()
-    for args in (["status"], ["status", "--all"], ["change", "resume"]):
-        result = _run(delivered.root, "keepsail", *args)
-        assert result.returncode == 0, (args, result.stderr)
-        assert SLUG in result.stdout and "on-merge" not in result.stdout
-    hook = _run(delivered.root, "keepsail-hook", "--agent", "claude-code",
-                stdin=_hook_payload(delivered))
-    assert hook.returncode == 2 and "READY_TO_MERGE" in hook.stderr
+    shown = _surfaces(delivered)  # every read command succeeds and every gate call blocks
+    assert {name for name, text in shown.items() if "on-merge" in text} == set(), shown
+    assert "whether it was merged cannot be told" in shown["status"]
     assert _log(delivered) == before
 
 
@@ -451,9 +514,6 @@ def _object(root: Path, name: str) -> str:
     return git(root, "rev-parse", name)
 
 
-RECORD = f".harness/attestations/v4/{SLUG}.jsonl"
-
-
 @pytest.mark.parametrize("base", ["", "refs/other-replacements/"])
 @pytest.mark.parametrize("what", ["^{commit}", "^{tree}"])
 def test_a_replacement_does_not_make_a_merge(
@@ -468,44 +528,6 @@ def test_a_replacement_does_not_make_a_merge(
     assert git(root, "ls-tree", "origin/main", "--", RECORD), "the replacement is not in force"
     assert merged_change.find_merge(root, delivered.state(SLUG)) is None
     assert "on-merge" not in _run(root, "keepsail", "status").stdout
-
-
-@pytest.mark.parametrize("what", ["commit", "later commit", "tree", "record", "tag"])
-def test_a_replacement_does_not_hide_or_move_a_merge(delivered: PolicyRepo, what: str) -> None:
-    root = delivered.root
-    merged = _merge_on_host(delivered)
-    _later_commit(delivered)
-    git(root, "fetch", "-q", "origin")
-    tip = _object(root, "origin/main")
-    if what == "tag":
-        for name, target in (("real", tip), ("other", delivered.base)):
-            git(root, "tag", "-a", "-m", name, name, target)
-        git(root, "update-ref", "refs/remotes/origin/main", _object(root, "refs/tags/real"))
-    (root.parent / "other").write_bytes(b"not a record\n")
-    pair = {
-        "commit": (merged, delivered.base), "later commit": (tip, delivered.base),
-        "tree": (_object(root, tip + "^{tree}"), _object(root, delivered.base + "^{tree}")),
-        "record": (_object(root, f"{tip}:{RECORD}"),
-                   git(root, "hash-object", "-w", str(root.parent / "other"))),
-        "tag": ("refs/tags/real", "refs/tags/other"),
-    }[what]
-    git(root, "replace", *pair)
-    finding = merged_change.find_merge(root, delivered.state(SLUG))
-    assert finding is not None and finding.commit == merged, finding
-
-
-@pytest.mark.parametrize("graft", ["{merged}", "{merged} {candidate}", "{tip} {candidate}"])
-def test_a_graft_does_not_hide_or_move_a_merge(delivered: PolicyRepo, graft: str) -> None:
-    root = delivered.root
-    merged = _merge_on_host(delivered)
-    _later_commit(delivered)
-    git(root, "fetch", "-q", "origin")
-    line = graft.format(merged=merged, candidate=_object(root, "candidate"),
-                        tip=_object(root, "origin/main"))
-    (root / ".git/info").mkdir(exist_ok=True)
-    (root / ".git/info/grafts").write_bytes(line.encode("ascii") + b"\n")
-    finding = merged_change.find_merge(root, delivered.state(SLUG))
-    assert finding is not None and finding.commit == merged, finding
 
 
 @pytest.mark.parametrize("detect_first", [False, True])
@@ -581,6 +603,16 @@ def test_a_settled_answer_is_reused_until_what_it_depends_on_changes(
     git(delivered.root, "replace", "-d", merged)
     state.completion_event_id = "another-completion"
     assert commit() is None
+
+
+def test_a_session_start_names_five_merged_changes_and_counts_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps = [NextStep("text", {"change_id": str(number), "commit": "c"}) for number in range(7)]
+    monkeypatch.setattr("keepsail.gates.next_step.merged_changes", lambda root: steps)
+    hint = merge_hint(tmp_path)
+    assert [found["change_id"] for found in hint["merged_not_archived"]] == list("01234")
+    assert hint["merged_not_shown"].startswith("2 more")
 
 
 def test_only_the_next_step_query_looks_for_a_merge() -> None:

@@ -48,6 +48,15 @@ keepsail is installed (`KEEPSAIL_PACKAGE`) or what a job runs. Keepsail does not
 prevent this: have a person review every PR that changes files under `.github/`,
 for example with a `CODEOWNERS` entry and required code-owner review.
 
+**Telling that a Change is merged:** Keepsail looks for the Change's delivery record
+on the default branch of `origin` (`origin/main` when Git has not recorded which one
+that is), or on the local `main` when neither can be read. When this is not the branch
+the PR targets, for example because `origin` is your own fork, the answer is still about
+this branch; the message names it. The commit shown is the one that last changed the
+record there. It is not always the merge: the record may have been changed again later,
+the PR may have been rebased, or the repository may have special local Git settings such
+as grafts. `on-merge` records it as given, and nothing depends on it.
+
 **What the edit gate's answer covers:** The gate asks which unfinished Change
 governs, from the Changes' own logs. Its answer stays right after an interruption
 at any single point, with keepsail processes running at the same time, and with

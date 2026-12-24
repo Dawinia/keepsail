@@ -8,6 +8,7 @@ network (the wrapper needs root and Linux). The PR body comes from a file, not G
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -222,6 +223,8 @@ def test_only_the_useful_jobs_and_one_install_setting() -> None:
     for name, job in workflow["jobs"].items():
         installs = [step["run"] for step in job["steps"] if "install" in step.get("run", "")]
         assert installs == ['pipx install "$KEEPSAIL_PACKAGE"'], name
+    guide = (Path(__file__).parents[3] / "docs/getting-started.md").read_text(encoding="utf-8")
+    assert re.findall(r"^\d\. \*\*`([a-z-]+)`\*\*", guide, re.M) == JOBS
 
 
 @pytest.mark.parametrize("package", [

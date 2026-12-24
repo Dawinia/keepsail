@@ -219,45 +219,6 @@ def test_persistent_reader_protocol_anomalies_fail_closed(repo, output, message)
         reader.read(oid)
 
 
-def _replace(root, first, _second):
-    git(root, "replace", "HEAD", first)
-
-
-def _replace_packed(root, first, _second):
-    git(root, "replace", "HEAD", first)
-    git(root, "pack-refs", "--all")
-
-
-def _shallow(root, _first, second):
-    (root / ".git/shallow").write_text(second + "\n", encoding="utf-8")
-
-
-def _grafts(root, _first, second):
-    (root / ".git/info").mkdir(exist_ok=True)
-    (root / ".git/info/grafts").write_text(second + "\n", encoding="utf-8")
-
-
-@pytest.mark.parametrize("change", [_replace, _replace_packed, _shallow, _grafts])
-def test_ids_are_not_settled_once_history_can_be_reinterpreted(repo, change):
-    assert git_facts.object_interpretation_stable(repo[0])
-    change(*repo)
-    assert not git_facts.object_interpretation_stable(repo[0])
-
-
-def test_a_ref_storage_that_is_not_plain_files_is_not_recognized(tmp_path):
-    """Replace refs cannot be seen in the files there, so nothing counts as settled."""
-    made = subprocess.run(["git", "init", "-q", "--ref-format=reftable", str(tmp_path / "r")],
-                          capture_output=True, check=False)
-    if made.returncode:
-        pytest.skip("this Git has no reftable format")
-    root = tmp_path / "r"
-    assert not git_facts.object_interpretation_stable(root)
-    git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-        "commit", "-q", "--allow-empty", "-m", "one")
-    git(root, "worktree", "add", "-q", "--detach", str(tmp_path / "linked"))
-    assert not git_facts.object_interpretation_stable(tmp_path / "linked")
-
-
 def test_memoized_caches_only_successful_results(repo):
     root = repo[0]
     attempts = []

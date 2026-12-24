@@ -138,7 +138,8 @@ def _gh_error_type() -> type[GhError]:
 # - "declined"      : user declined overwrite/append (file left untouched).
 # - "skipped"       : non-interactive EOF without --quiet (file left untouched,
 #                     advisory already on stderr).
-# Said whenever `init` writes the workflow: its default does not install everywhere yet.
+# Said when `init` writes the workflow, unless --quiet or --json: its default does not
+# install everywhere yet.
 _WORKFLOW_INSTALL_NOTE = (
     "CI installs the keepsail named by KEEPSAIL_PACKAGE at the top of "
     ".github/workflows/keepsail.yml. The default works once that version is on PyPI; "

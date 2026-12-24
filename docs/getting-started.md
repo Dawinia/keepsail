@@ -639,8 +639,8 @@ When the PR opens, the CI workflow runs five jobs:
    `pr_opened`. A fresh checkout uses the metadata-only bootstrap. The next
    job waits for decoration on opening.
 2. **`pr-validate`** — runs `keepsail pr validate <PR> --base ... --head ...`:
-   the metadata block must be complete and name a Change whose delivery record
-   (`.harness/attestations/v4/<slug>.jsonl`) this PR adds.
+   the required metadata fields must have values and name a Change whose delivery
+   record (`.harness/attestations/v4/<slug>.jsonl`) this PR adds or changes.
 3. **`attest-verify`** — runs `keepsail attest verify --base ... --head ...`
    and blocks unless every changed file is covered by a compliant delivery
    record and every required check has a passing conclusion for exactly this
@@ -703,12 +703,13 @@ git fetch
 keepsail status
 ```
 
-Keepsail finds the Change's delivery record on the target branch, says which
-commit merged it, and prints the complete command that archives it. Run that
-command as printed. It has this form:
+Keepsail finds the Change's delivery record on the target branch, names the
+commit that last changed the record there (normally the merge), and prints the
+complete command that archives the Change. Run that command as printed. It has
+this form:
 
 ```bash
-keepsail --workspace <project> on-merge --commit <merge commit> --change <slug>
+keepsail --workspace <project> on-merge --commit <commit> --change <slug>
 ```
 
 The same message appears when an agent session starts and when the edit gate
@@ -718,7 +719,7 @@ when no path in it needs quotes, it also runs in PowerShell.
 
 What `on-merge` does:
 
-1. Emits a `merged` event tying the change to the merge commit SHA.
+1. Emits a `merged` event that records the given commit.
 2. State advances directly to `ARCHIVED` — the merge is the terminal beat;
    there is no post-merge follow-up step.
 
