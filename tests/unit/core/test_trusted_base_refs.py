@@ -65,6 +65,46 @@ def test_ref_query_runs_once_per_operation(repo, monkeypatch):
     assert calls.named("for-each-ref") == 1
 
 
+@pytest.fixture
+def enabled_repo(repo):
+    """The same repository with an enabled policy at the trusted base; returns root and base."""
+    import yaml
+
+    from tests.integration.lifecycle.policy_repo import v1_policy
+
+    root, _, _ = repo
+    (root / ".harness" / "review-recognition.yaml").write_text(yaml.safe_dump(v1_policy()),
+                                                               encoding="utf-8")
+    git(root, "commit", "-qam", "enable")
+    base = git(root, "rev-parse", "HEAD")
+    git(root, "update-ref", "refs/remotes/origin/main", base)
+    return root, base
+
+
+def test_a_base_known_to_be_a_commit_is_not_resolved_again(enabled_repo, monkeypatch):
+    root, base = enabled_repo
+    with count_git(monkeypatch) as calls, git_fact_scope():
+        for _ in range(2):
+            assert resolve_contract_base(root) == base
+            assert recognition_contract_active(root) is True
+            assert load_trusted_recognition(root).process_id == "old-review"
+    assert calls.named("rev-parse") == 0
+    assert calls.named("for-each-ref") == 1
+
+
+def test_a_tag_as_the_base_resolves_to_its_commit(enabled_repo, monkeypatch):
+    root, base = enabled_repo
+    git(root, "tag", "-a", "v1", "-m", "v1", base)
+    tag = git(root, "rev-parse", "refs/tags/v1")
+    assert tag != base
+    git(root, "update-ref", "refs/remotes/origin/main", tag)
+    with count_git(monkeypatch) as calls, git_fact_scope():
+        assert resolve_contract_base(root) == base
+        assert recognition_contract_active(root) is True
+        assert load_trusted_recognition(root).process_id == "old-review"
+    assert calls.named("rev-parse") >= 1
+
+
 def _move_loose(root, a, b):
     git(root, "update-ref", "refs/remotes/origin/main", b)
 
