@@ -16,12 +16,11 @@ This command never emits; listing shapes complete the derived caches they read.
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any
 
 import click
 
@@ -45,46 +44,6 @@ from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 from keepsail.gates.decisions import SUGGESTIONS
 from keepsail.store import changes
 from keepsail.store.changes import ChangeLog, NotEstablished
-
-
-class _ReviewProgress(TypedDict):
-    reviewer: str
-    min_independent: int
-    required_sources: list[str]
-    imported_sources: list[str]
-    pending_sources: list[str]
-    failed_sources: list[str]
-    retained_sources: list[str]
-    stale_sources: list[str]
-    automatic_rounds_used: int
-    automatic_rounds_remaining: int
-    available_authorizations: list[str]
-    packet: dict[str, object] | None
-    source_profiles: dict[str, dict[str, object]]
-    next_command: str
-
-
-REVIEW_STATE_REVIEWER: dict[str, str] = {
-    "AWAITING_PLAN_REVIEW": "plan-reviewer",
-    "AWAITING_CODE_REVIEW": "code-reviewer",
-    "CODE_REVIEW_REJECTED": "code-reviewer",
-}
-
-
-def _format_agent_option_value(value: object) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if value is None:
-        return "null"
-    if isinstance(value, (dict, list)):
-        return json.dumps(value, sort_keys=True)
-    return str(value)
-
-
-def _format_agent_options(options: dict[str, object]) -> str:
-    return ", ".join(
-        f"{key}={_format_agent_option_value(value)}" for key, value in sorted(options.items())
-    )
 
 
 def _trusted_policy_error(root: Path) -> str | None:
@@ -289,36 +248,8 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
         return risk_boundary_details(root, cs,
                                      recorded_acceptance=summary["report"].get("acceptance"))
 
-    def _reviewer_info(cs: Any) -> tuple[str | None, Any | None]:
-        # New-contract Changes carry their own immutable approval/evidence
-        # references.  Do not load the retired producer governance/profile
-        # files just because the state happens to be an awaiting-review state.
-        if (
-            getattr(cs, "effective_approval", None) is not None
-            or getattr(cs, "pending_revision", None) is not None
-            or getattr(cs, "evidence_references", [])
-        ):
-            return None, None
-        from keepsail.engineering.review_governance import (
-            ReviewGovernanceError,
-            load_review_governance,
-            review_governance_path,
-        )
-
-        reviewer = REVIEW_STATE_REVIEWER.get(cs.current_state)
-        if reviewer is None:
-            return None, None
-        if not review_governance_path(root).exists():
-            return None, None
-        governance = load_review_governance(root)
-        if reviewer not in governance.roles:
-            raise ReviewGovernanceError(f"review role {reviewer!r} is not configured")
-        return reviewer, governance
-
-    def _next_step(cs: Any, reviewer: str | None) -> str | None:
-        if reviewer is None and cs.current_state in {
-            "AWAITING_PLAN_REVIEW", "AWAITING_CODE_REVIEW",
-        }:
+    def _next_step(cs: Any) -> str | None:
+        if cs.current_state in {"AWAITING_PLAN_REVIEW", "AWAITING_CODE_REVIEW"}:
             return (
                 "Use the current review recognition contract and import applicable evidence with "
                 f"`keepsail review import {cs.change_id} --evidence -`."
@@ -337,114 +268,6 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
         return {**cs.no_review_decision, "current_trusted_base": current_base,
                 "base_matches": (current_base == cs.no_review_decision.get("trusted_base")
                                  if current_base is not None else None)}
-
-    def _review_progress(
-        change_id: str, reviewer: str, governance: Any
-    ) -> _ReviewProgress:
-        from keepsail.core.review_verdict import read_change_events
-        from keepsail.core.scope_match import resolve_commit
-        from keepsail.engineering.review_profiles import load_review_profiles
-        from keepsail.engineering.review_runs import derive_review_execution
-
-        log = (one_log if one_log is not None and one_log.change_id == change_id
-               else changes.read(root, change_id))
-        events = read_change_events(log, change_id)
-        execution = derive_review_execution(events, reviewer)
-        role = governance.roles[reviewer]
-        # The retired local draft packet (`.harness/pending-reviews/`) is no longer
-        # read: historical review data is shown without a packet.
-        packet: dict[str, Any] | None = None
-        contract_digest = target_head = profile_digest = None
-        try:
-            current_head: str | None = resolve_commit(root)
-        except GitScopeError:
-            current_head = None
-        packet_stale = (
-            packet is not None and current_head is not None and target_head != current_head
-        )
-
-        def matches_packet(round_state: Any) -> bool:
-            return bool(
-                packet is not None
-                and round_state.contract_digest == contract_digest
-                and round_state.target_head == target_head
-                and round_state.profile_digest == profile_digest
-            )
-
-        latest: dict[str, Any] = {}
-        stale: set[str] = set()
-        for round_state in execution.rounds:
-            matches = matches_packet(round_state)
-            for source, run in round_state.runs.items():
-                if matches:
-                    latest[source] = run
-                elif run.status == "imported":
-                    stale.add(source)
-        imported = sorted(source for source, run in latest.items() if run.status == "imported")
-        stale.difference_update(imported)
-        current_round = execution.rounds[-1] if execution.rounds else None
-        current_round_matches = bool(current_round is not None and matches_packet(current_round))
-        retained = list(execution.retained_sources) if current_round_matches else []
-        if packet_stale:
-            stale.update(imported)
-            stale.update(retained)
-            imported = []
-            retained = []
-        if current_round is not None and current_round_matches:
-            pending = sorted(
-                source for source, run in current_round.runs.items() if run.status == "pending"
-            )
-            failed = sorted(
-                source for source, run in current_round.runs.items() if run.status == "failed"
-            )
-        else:
-            pending = []
-            failed = []
-        if packet_stale:
-            pending = []
-            failed = []
-        profiles = load_review_profiles(root)
-        source_profiles: dict[str, dict[str, object]] = {}
-        for source in role.participants:
-            profile_payload: dict[str, object] = {
-                "kind": governance.sources[source].kind,
-            }
-            if source in profiles.sources:
-                profile_payload.update(
-                    {
-                        "protocol": profiles.sources[source].protocol,
-                        "model": profiles.sources[source].model,
-                        "cost_class": profiles.sources[source].cost_class,
-                        "agent_options": profiles.sources[source].agent_options,
-                    }
-                )
-            source_profiles[source] = profile_payload
-        remaining_rounds = max(
-            role.max_automatic_rounds - execution.automatic_rounds_this_change, 0
-        )
-        next_command = (
-            "Historical review data only; retired execution commands cannot resume it. "
-            "Assess this Change under the active recognition contract, snapshot an applicable "
-            "plan/code subject and import recognized external evidence with "
-            f"keepsail review import {change_id} --evidence <path>. "
-            "Historical skip/failure is not approval."
-        )
-        return {
-            "reviewer": reviewer,
-            "min_independent": role.min_independent,
-            "required_sources": list(role.participants),
-            "imported_sources": imported,
-            "pending_sources": pending,
-            "failed_sources": failed,
-            "retained_sources": retained,
-            "stale_sources": sorted(stale),
-            "automatic_rounds_used": execution.automatic_rounds_this_change,
-            "automatic_rounds_remaining": remaining_rounds,
-            "available_authorizations": list(execution.available_authorization_ids),
-            "packet": None,
-            "source_profiles": source_profiles,
-            "next_command": next_command,
-        }
 
     try:
         if ctx.obj.get("json"):
@@ -470,17 +293,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 # (plan C1.2), so only `status <change>` reports it.
                 if slug:
                     entry["approval_recognition"] = approval_recognition(root, cs)
-                reviewer, governance = _reviewer_info(cs)
-                entry["next"] = _next_step(cs, reviewer)
-                if reviewer is not None:
-                    assert governance is not None
-                    entry["reviewer"] = reviewer
-                    # Historical review progress is folded from the Change's log,
-                    # so only `status <change>` shows it; listing shapes read no
-                    # Change log (plan C1.2).
-                    if slug:
-                        entry["review_progress"] = _review_progress(
-                            cs.change_id, reviewer, governance)
+                entry["next"] = _next_step(cs)
                 changes_data.append(entry)
             click.echo(
                 json_envelope(
@@ -552,65 +365,7 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
                 # `plan_ready` yet (scope is populated from plan_ready payload).
                 if cs.scope:
                     click.echo(f"  scope: {cs.scope}")
-                reviewer, governance = _reviewer_info(cs)
-                if reviewer is not None and not slug:
-                    # Listing shapes read no Change log (plan C1.2).
-                    click.echo(f"  reviewer: {reviewer} (execution protocol); historical "
-                               f"review progress: run `keepsail status {cs.change_id}`")
-                elif reviewer is not None:
-                    assert governance is not None
-                    progress = _review_progress(cs.change_id, reviewer, governance)
-                    imported = progress["imported_sources"]
-                    required = progress["required_sources"]
-                    click.echo(f"  reviewer: {reviewer} (execution protocol)")
-                    click.echo(
-                        "  historical review progress: "
-                        f"{len(imported)}/{progress['min_independent']} imported source(s)"
-                    )
-                    click.echo(
-                        "    historical automatic rounds: "
-                        f"{progress['automatic_rounds_used']} used, "
-                        f"{progress['automatic_rounds_remaining']} remaining"
-                    )
-                    packet = progress["packet"]
-                    if isinstance(packet, dict):
-                        packet_target = packet.get("target_head")
-                        current_head = packet.get("current_head")
-                        stale_suffix = "; stale" if packet.get("stale") else ""
-                        click.echo(
-                            f"    packet target: {packet_target} "
-                            f"(current: {current_head or 'unknown'}{stale_suffix})"
-                        )
-                    if imported:
-                        click.echo(f"    imported: {', '.join(imported)}")
-                    remaining = [source for source in required if source not in imported]
-                    if remaining:
-                        click.echo(f"    remaining: {', '.join(remaining)}")
-                    if progress["pending_sources"]:
-                        click.echo(f"    pending: {', '.join(progress['pending_sources'])}")
-                    if progress["failed_sources"]:
-                        click.echo(f"    failed: {', '.join(progress['failed_sources'])}")
-                    if progress["retained_sources"]:
-                        click.echo(f"    retained: {', '.join(progress['retained_sources'])}")
-                    if progress["stale_sources"]:
-                        click.echo(f"    stale: {', '.join(progress['stale_sources'])}")
-                    for source in required:
-                        click.echo(f"    {source}:")
-                        profile = progress["source_profiles"].get(source, {})
-                        protocol = profile.get("protocol")
-                        model = profile.get("model")
-                        cost_class = profile.get("cost_class")
-                        options = profile.get("agent_options")
-                        if protocol:
-                            click.echo(f"      protocol: {protocol}")
-                        if model:
-                            click.echo(f"      model: {model}")
-                        if cost_class:
-                            click.echo(f"      cost_class: {cost_class}")
-                        if isinstance(options, dict) and options:
-                            click.echo(f"      agent_options: {_format_agent_options(options)}")
-                    click.echo(f"  review next: {progress['next_command']}")
-                nxt = _next_step(cs, reviewer)
+                nxt = _next_step(cs)
                 if nxt:
                     click.echo(f"  next: {nxt}")
     except (ValueError, GitScopeError) as e:
