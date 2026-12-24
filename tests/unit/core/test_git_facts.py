@@ -1,5 +1,6 @@
 """Operation-scoped reuse of immutable Git facts (plan C4)."""
 
+import re
 import subprocess
 import sys
 import threading
@@ -184,6 +185,261 @@ def test_batch_and_persistent_reads_fail_as_before(repo, scoped):
             regular_blob_texts(root, first, [".harness/bad.yaml", ".harness/bad.yaml"])
         assert regular_blob_texts(root, first, [".harness/verification.yaml"]) == {
             ".harness/verification.yaml": "checks: []\n"}
+
+
+UNIQUE = "committed policy input paths must be non-empty and unique"
+
+
+def add_symlink(root, path, target):
+    """Commit a symbolic link without needing the right to create one on this system."""
+    blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=root, check=True,
+                          input=target.encode(), capture_output=True).stdout.decode().strip()
+    git(root, "update-index", "--add", "--cacheinfo", f"120000,{blob},{path}")
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_batch_reads_name_what_is_wrong_with_a_path(repo, scoped):
+    import contextlib
+
+    root, _, _ = repo
+    (root / "docs").mkdir()
+    (root / "docs/good.md").write_bytes(b"good\n")
+    (root / "docs/bad.md").write_bytes(b"\xff\xfe")
+    git(root, "add", ".")
+    add_symlink(root, "docs/link.md", "good.md")
+    git(root, "commit", "-qm", "docs")
+    head = git(root, "rev-parse", "HEAD")
+    not_regular = "committed policy input is not a regular blob: "
+    cases = [
+        (["docs/good.md", "docs/absent.md"], "committed policy input is missing: docs/absent.md"),
+        (["docs"], not_regular + "docs"),
+        (["docs", "docs/good.md"], not_regular + "docs"),
+        (["docs/good.md", "docs"], not_regular + "docs"),
+        ([".harness/nested/file.txt", ".harness/nested"], not_regular + ".harness/nested"),
+        (["docs/good.md", "docs/link.md"], not_regular + "docs/link.md"),
+        (["docs/good.md", "docs/bad.md"], "committed policy input is not UTF-8: docs/bad.md"),
+        (["docs/good.md", "docs/good.md"], UNIQUE),
+        ([], UNIQUE),
+    ]
+    with git_fact_scope() if scoped else contextlib.nullcontext():
+        for paths, message in cases:
+            with pytest.raises(ApprovalError) as caught:
+                regular_blob_texts(root, head, paths)
+            assert str(caught.value) == message, paths
+        with pytest.raises(ApprovalError):
+            regular_blob_texts(root, "f" * 40, ["docs/good.md"])
+        assert regular_blob_texts(root, head, ["docs/good.md"]) == {"docs/good.md": "good\n"}
+    assert git_facts.active_cache() is None
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_a_batch_longer_than_a_command_line_is_split(repo, monkeypatch, scoped):
+    import contextlib
+
+    root, _, _ = repo
+    # Unusual names Git would quote, escape or treat as an option or a pattern elsewhere.
+    odd = ["-dash.md", "docs/space name.md", "docs/记录 ✓.md", "docs/[a]*.md",
+           'docs/quo"te.md', "docs/tab\tname.md"]
+    paths = odd + [f"docs/{'long-' * 18}{index:04}.md" for index in range(450)]
+    assert sum(map(len, paths)) > 40000
+    lines = []
+    for index in range(len(paths)):
+        blob = f"text {index}\n".encode()
+        lines.append(b"blob\nmark :%d\ndata %d\n%s\n" % (index + 1, len(blob), blob))
+    lines.append(b"commit refs/heads/long\ncommitter f <f@example.invalid> 0 +0000\ndata 0\n")
+    for index, path in enumerate(paths):
+        quoted = path.replace('"', '\\"').replace("\t", "\\t")
+        lines.append(f'M 100644 :{index + 1} "{quoted}"\n'.encode())
+    # protectNTFS: these names are legal in Git, whatever the system running the test allows.
+    subprocess.run(["git", "-c", "core.protectNTFS=false", "fast-import", "--quiet"], cwd=root,
+                   input=b"".join(lines), check=True)
+    head = git(root, "rev-parse", "refs/heads/long")
+    with count_git(monkeypatch) as calls, (
+            git_fact_scope() if scoped else contextlib.nullcontext()):
+        texts = regular_blob_texts(root, head, paths)
+    assert texts == {path: f"text {index}\n" for index, path in enumerate(paths)}
+    assert list(texts) == paths
+    assert 2 < calls.total < len(paths) / 10
+
+
+NESTED, DIRECT = ".harness/nested/file.txt", ".harness/verification.yaml"
+CONTENT = {NESTED: "nested\n", DIRECT: "checks: []\n"}
+
+
+def in_operation(scoped):
+    import contextlib
+
+    return git_fact_scope() if scoped else contextlib.nullcontext()
+
+
+def spoil_listings(monkeypatch, spoil):
+    real = subprocess.run
+
+    def run(args, *rest, **options):
+        done = real(args, *rest, **options)
+        if args[1] == "ls-tree":
+            done.stdout = spoil(done.stdout)
+        return done
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def stand_in(monkeypatch, subcommand, script):
+    """Run the Python SCRIPT, with Git's own arguments, in place of one Git subcommand."""
+    real = subprocess.Popen
+
+    class Popen(real):  # type: ignore[misc, valid-type]
+        def __init__(self, args, *rest, **options):
+            if args[:2] == ["git", subcommand]:
+                args = [sys.executable, "-c", script, *args]
+            super().__init__(args, *rest, **options)
+
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("path", [NESTED, DIRECT])
+@pytest.mark.parametrize("spoil", [
+    pytest.param(lambda raw: raw + b"100644 blob " + b"a" * 40 + b"\t.harness/zz.md\0",
+                 id="another entry"),
+    pytest.param(lambda raw: raw + b"100644 blob " + b"a" * 40 + b"\0", id="entry without a name"),
+    pytest.param(lambda raw: raw + b"junk\0", id="junk"),
+    pytest.param(lambda raw: raw[:-1], id="no final NUL"),
+])
+def test_a_listing_with_more_or_less_than_asked_is_refused(repo, monkeypatch, scoped, path,
+                                                           spoil):
+    root, first, _ = repo
+    spoil_listings(monkeypatch, spoil)
+    with in_operation(scoped):
+        if scoped and path == DIRECT:
+            # Found in the shared listing of all of .harness/, as before: only the entry
+            # for PATH itself is examined there.
+            assert regular_blob_texts(root, first, [path]) == {path: CONTENT[path]}
+            return
+        with pytest.raises(ApprovalError):
+            regular_blob_texts(root, first, [path])
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("path", [NESTED, DIRECT])
+@pytest.mark.parametrize("spoil", [
+    pytest.param(lambda raw: raw + raw, id="listed twice"),
+    pytest.param(lambda raw: raw.replace(b"100644 ", b"120000 "), id="symlink mode"),
+    pytest.param(lambda raw: raw.replace(b"100644 blob", b"160000 commit"), id="submodule"),
+    pytest.param(lambda raw: raw.replace(b" blob ", b" tree "), id="not a blob"),
+    pytest.param(lambda raw: raw.replace(b" blob ", b" blob x "), id="four fields"),
+    pytest.param(lambda raw: raw.replace(b" blob ", b" "), id="two fields"),
+    pytest.param(lambda raw: raw.replace(b"\t", b" "), id="no tab"),
+    pytest.param(lambda raw: re.sub(rb"blob \w+", b"blob " + b"b" * 40, raw), id="no such object"),
+    pytest.param(lambda raw: re.sub(rb"blob \w+", b"blob HEAD", raw), id="not an object id"),
+])
+def test_a_wrong_entry_for_the_path_is_refused_everywhere(repo, monkeypatch, scoped, path, spoil):
+    root, first, _ = repo
+    spoil_listings(monkeypatch, spoil)
+    with in_operation(scoped), pytest.raises(ApprovalError):
+        regular_blob_texts(root, first, [path])
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("path", [NESTED, DIRECT])
+@pytest.mark.parametrize("status", [0, 3])
+def test_a_listing_that_git_ends_with_an_error_is_refused(repo, monkeypatch, scoped, path,
+                                                          status):
+    root, first, _ = repo
+    stand_in(monkeypatch, "ls-tree",
+             f"import subprocess, sys; subprocess.run(sys.argv[1:]); sys.exit({status})")
+    with in_operation(scoped):
+        if status == 0:
+            assert regular_blob_texts(root, first, [path]) == {path: CONTENT[path]}
+            return
+        with pytest.raises(ApprovalError):
+            regular_blob_texts(root, first, [path])
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("answer", [
+    pytest.param("head + b'\\n' + body", id="unchanged"),
+    pytest.param("b''", id="nothing"),
+    pytest.param("head", id="no line end"),
+    pytest.param("oid + b' missing\\n'", id="missing"),
+    pytest.param("b'c' * 40 + b' blob 7\\n' + body", id="another object"),
+    pytest.param("oid + b' tree 7\\n' + body", id="not a blob"),
+    pytest.param("oid + b' blob 7 x\\n' + body", id="four fields"),
+    pytest.param("oid + b' blob x\\n' + body", id="size is no number"),
+    pytest.param("oid + b' blob -1\\n' + body", id="negative size"),
+    pytest.param("oid + b' blob 9\\n' + body", id="size too large"),
+    pytest.param("oid + b' blob 6\\n' + body[:6] + b'x'", id="wrong terminator"),
+])
+def test_a_wrong_answer_from_cat_file_is_refused_everywhere(repo, monkeypatch, scoped, answer):
+    root, first, _ = repo
+    stand_in(monkeypatch, "cat-file", (
+        "import subprocess, sys\n"
+        "line = sys.stdin.buffer.readline()\n"
+        "raw = subprocess.run(sys.argv[1:], input=line, capture_output=True).stdout\n"
+        "head, body = raw.split(b'\\n', 1)\n"
+        "oid = line.strip()\n"
+        f"sys.stdout.buffer.write({answer})\n"))
+    with in_operation(scoped):
+        if answer.startswith("head + "):
+            assert regular_blob_texts(root, first, [NESTED]) == {NESTED: CONTENT[NESTED]}
+            return
+        with pytest.raises(ApprovalError):
+            regular_blob_texts(root, first, [NESTED])
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("path", [NESTED, DIRECT])
+@pytest.mark.parametrize("ending", ["print('extra')", "sys.exit(3)"])
+def test_a_read_outside_an_operation_requires_a_clean_end_of_cat_file(repo, monkeypatch, scoped,
+                                                                      path, ending):
+    root, first, _ = repo
+    stand_in(monkeypatch, "cat-file",
+             f"import subprocess, sys; subprocess.run(sys.argv[1:]); {ending}")
+    with in_operation(scoped):
+        if scoped:
+            # The operation's reader stays open for later reads, as before: each answer is
+            # checked when it is read, and how the process ends is not looked at.
+            assert regular_blob_texts(root, first, [path]) == {path: CONTENT[path]}
+            return
+        with pytest.raises(ApprovalError):
+            regular_blob_texts(root, first, [path])
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_a_workspace_below_the_top_of_its_work_tree_is_read_by_its_own_paths(repo, scoped):
+    import contextlib
+
+    root, first, _ = repo
+    names = ["nested/file.txt", "verification.yaml"]
+    with git_fact_scope() if scoped else contextlib.nullcontext():
+        assert regular_blob_texts(root / ".harness", first, names) == {
+            "nested/file.txt": "nested\n", "verification.yaml": "checks: []\n"}
+        with pytest.raises(ApprovalError, match=r"missing: \.harness/verification\.yaml"):
+            regular_blob_texts(root / ".harness", first, [".harness/verification.yaml"])
+
+
+def test_a_repeated_batch_is_not_asked_again(repo, monkeypatch):
+    root, first, _ = repo
+    nested = ".harness/nested/file.txt"
+    with count_git(monkeypatch) as calls, git_fact_scope():
+        regular_blob_texts(root, first, [nested])
+        once = calls.total
+        assert regular_blob_texts(root, first, [nested]) == {nested: "nested\n"}
+        assert calls.total == once
+
+
+def test_a_replaced_blob_is_read_as_git_shows_it_and_nothing_is_cached(repo, monkeypatch):
+    root, first, _ = repo
+    path = ".harness/nested/file.txt"
+    original = git(root, "rev-parse", f"{first}:{path}")
+    other = git(root, "rev-parse", f"{first}:.harness/verification.yaml")
+    git(root, "replace", original, other)
+    with count_git(monkeypatch) as calls, git_fact_scope() as cache:
+        for _ in range(2):
+            assert regular_blob_texts(root, first, [path]) == {path: "checks: []\n"}
+        assert len(cache) == 0
+    assert calls.named("ls-tree") == 2
+    assert git(root, "show", f"{first}:{path}") == "checks: []"
 
 
 class _FakeProcess:

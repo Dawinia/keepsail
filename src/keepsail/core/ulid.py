@@ -10,7 +10,6 @@ monotonic across processes — the reducer relies on events.jsonl **append
 order** (file offset) for causal sequencing, not ULID order. ULIDs serve only
 as identifiers, not as a sortable key.
 """
-import ulid
 
 
 def new_event_id() -> str:
@@ -20,4 +19,6 @@ def new_event_id() -> str:
     adapter ids / etc. To recover the canonical 26-char ULID:
     `event_id.removeprefix("ev_")`.
     """
+    import ulid  # here, so that commands that make no id do not pay for loading it
+
     return f"ev_{ulid.ULID()}"

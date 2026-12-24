@@ -37,6 +37,7 @@ from keepsail.core.scope_match import (
     GitScopeError,
     file_text_at_commit,
     merge_base_commit,
+    note_commit,
     resolve_commit,
 )
 from keepsail.core.state import TERMINAL_STATES
@@ -725,6 +726,8 @@ def _read_contract_base_candidates(root: Path) -> tuple[tuple[str, str, str], ..
         if fields[0] == refs[0] and (len(fields) < 4 or not fields[3]):
             continue
         records[fields[0]] = (fields[1], fields[2])
+        if fields[2] == "commit":
+            note_commit(root, fields[1])
     return tuple((ref, records[ref][0], records[ref][1]) for ref in refs if ref in records)
 
 
