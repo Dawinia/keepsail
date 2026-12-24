@@ -39,7 +39,8 @@ only where the policy requires one. A GitHub `pull_request` run checks the
 head merged into the base while its conclusion is recorded on the head commit;
 conclusions follow that host semantics. Whether branch protection requires
 those jobs is the host's responsibility. A candidate cannot upgrade an old
-trusted verifier.
+trusted verifier, as long as the workflow that installs the verifier is not the
+candidate's own; the bundled one is (next paragraph).
 
 **The bundled CI workflow:** GitHub runs a `pull_request` workflow as the PR has
 it. A PR that edits `.github/workflows/keepsail.yml` can therefore change which

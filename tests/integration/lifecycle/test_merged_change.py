@@ -17,6 +17,10 @@ from typing import Any
 import pytest
 
 from keepsail.core import merged_change
+from keepsail.core.approval import resolve_contract_base_ref
+from keepsail.core.git_facts import git_fact_scope
+from keepsail.core.git_objects import regular_blob_text
+from keepsail.core.scope_match import tracked_files_at_commit
 from keepsail.gates.next_step import next_step
 from keepsail.store.context import bind_startup
 from tests.integration.lifecycle.policy_repo import OWNER_PROCESS, PolicyRepo, git, v2_policy
@@ -422,13 +426,15 @@ def test_only_local_git_reads_are_used(
         git(delivered.root, "update-ref", "refs/remotes/origin/main",
             git(delivered.root, "rev-parse", "refs/tags/tagged"))
     monkeypatch.delenv("GIT_NO_LAZY_FETCH", raising=False)
+    monkeypatch.setenv("GIT_NO_REPLACE_OBJECTS", "as the caller set it")
     state = delivered.state(SLUG)
     used: set[str] = set()
     original = subprocess.Popen.__init__
 
     def spy(self: Any, args: Any, *rest: Any, **options: Any) -> None:
         assert args[0] == "git", args
-        assert (options.get("env") or os.environ)["GIT_NO_LAZY_FETCH"] == "1", args
+        env = options.get("env") or os.environ
+        assert env["GIT_NO_LAZY_FETCH"] == env["GIT_NO_REPLACE_OBJECTS"] == "1", args
         used.add(args[1])
         original(self, args, *rest, **options)
 
@@ -438,6 +444,103 @@ def test_only_local_git_reads_are_used(
     assert used <= {"cat-file", "for-each-ref", "ls-tree", "rev-list", "rev-parse",
                     "symbolic-ref"}, used
     assert "GIT_NO_LAZY_FETCH" not in os.environ
+    assert os.environ["GIT_NO_REPLACE_OBJECTS"] == "as the caller set it"
+
+
+def _object(root: Path, name: str) -> str:
+    return git(root, "rev-parse", name)
+
+
+RECORD = f".harness/attestations/v4/{SLUG}.jsonl"
+
+
+@pytest.mark.parametrize("base", ["", "refs/other-replacements/"])
+@pytest.mark.parametrize("what", ["^{commit}", "^{tree}"])
+def test_a_replacement_does_not_make_a_merge(
+    delivered: PolicyRepo, monkeypatch: pytest.MonkeyPatch, what: str, base: str,
+) -> None:
+    """The target branch does not hold the delivery; a local replacement says it does."""
+    root = delivered.root
+    git(root, "update-ref", "refs/remotes/origin/main", delivered.base)
+    if base:
+        monkeypatch.setenv("GIT_REPLACE_REF_BASE", base)
+    git(root, "replace", _object(root, "origin/main" + what), _object(root, "candidate" + what))
+    assert git(root, "ls-tree", "origin/main", "--", RECORD), "the replacement is not in force"
+    assert merged_change.find_merge(root, delivered.state(SLUG)) is None
+    assert "on-merge" not in _run(root, "keepsail", "status").stdout
+
+
+@pytest.mark.parametrize("what", ["commit", "later commit", "tree", "record", "tag"])
+def test_a_replacement_does_not_hide_or_move_a_merge(delivered: PolicyRepo, what: str) -> None:
+    root = delivered.root
+    merged = _merge_on_host(delivered)
+    _later_commit(delivered)
+    git(root, "fetch", "-q", "origin")
+    tip = _object(root, "origin/main")
+    if what == "tag":
+        for name, target in (("real", tip), ("other", delivered.base)):
+            git(root, "tag", "-a", "-m", name, name, target)
+        git(root, "update-ref", "refs/remotes/origin/main", _object(root, "refs/tags/real"))
+    (root.parent / "other").write_bytes(b"not a record\n")
+    pair = {
+        "commit": (merged, delivered.base), "later commit": (tip, delivered.base),
+        "tree": (_object(root, tip + "^{tree}"), _object(root, delivered.base + "^{tree}")),
+        "record": (_object(root, f"{tip}:{RECORD}"),
+                   git(root, "hash-object", "-w", str(root.parent / "other"))),
+        "tag": ("refs/tags/real", "refs/tags/other"),
+    }[what]
+    git(root, "replace", *pair)
+    finding = merged_change.find_merge(root, delivered.state(SLUG))
+    assert finding is not None and finding.commit == merged, finding
+
+
+@pytest.mark.parametrize("graft", ["{merged}", "{merged} {candidate}", "{tip} {candidate}"])
+def test_a_graft_does_not_hide_or_move_a_merge(delivered: PolicyRepo, graft: str) -> None:
+    root = delivered.root
+    merged = _merge_on_host(delivered)
+    _later_commit(delivered)
+    git(root, "fetch", "-q", "origin")
+    line = graft.format(merged=merged, candidate=_object(root, "candidate"),
+                        tip=_object(root, "origin/main"))
+    (root / ".git/info").mkdir(exist_ok=True)
+    (root / ".git/info/grafts").write_bytes(line.encode("ascii") + b"\n")
+    finding = merged_change.find_merge(root, delivered.state(SLUG))
+    assert finding is not None and finding.commit == merged, finding
+
+
+@pytest.mark.parametrize("detect_first", [False, True])
+def test_detection_shares_no_interpretation_with_the_rest_of_the_operation(
+    delivered: PolicyRepo, detect_first: bool,
+) -> None:
+    """Other readers in the same operation follow replacements, detection does not:
+    neither may hand the other what it read, through the facts kept for the operation or
+    through the one `git cat-file --batch` process."""
+    root = delivered.root
+    merged = _merge_on_host(delivered)
+    git(root, "fetch", "-q", "origin")
+    (root.parent / "other").write_bytes(b"not a record\n")
+    other = git(root, "hash-object", "-w", str(root.parent / "other"))
+    git(root, "replace", _object(root, f"{merged}:{RECORD}"), other)
+    git(root, "replace", _object(root, "candidate^{commit}"), delivered.base)
+    state = delivered.state(SLUG)
+
+    def others() -> tuple[object, ...]:
+        return (regular_blob_text(root, merged, RECORD),
+                tracked_files_at_commit(root, merged),
+                tracked_files_at_commit(root, _object(root, "candidate")),
+                resolve_contract_base_ref(root))
+
+    alone = others()
+    assert alone[0] == "not a record\n" and RECORD not in alone[2]
+    with git_fact_scope() as facts:
+        if detect_first:
+            found = merged_change.find_merge(root, state)
+            assert found is not None and found.commit == merged
+            assert facts._resource is None and len(facts) == 0
+        assert others() == alone
+        found = merged_change.find_merge(root, state)
+        assert found is not None and found.commit == merged
+        assert others() == alone
 
 
 def test_a_settled_answer_is_reused_until_what_it_depends_on_changes(
@@ -474,9 +577,7 @@ def test_a_settled_answer_is_reused_until_what_it_depends_on_changes(
         assert commit() == merged and len(looked) == before + 1, damaged
     before = len(looked)
     git(delivered.root, "replace", merged, "origin/main")  # ids no longer have a fixed meaning
-    for _ in range(2):
-        commit()
-    assert len(looked) == before + 2
+    assert [commit(), commit()] == [merged, merged] and len(looked) == before + 2
     git(delivered.root, "replace", "-d", merged)
     state.completion_event_id = "another-completion"
     assert commit() is None

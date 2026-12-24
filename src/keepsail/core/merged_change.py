@@ -11,7 +11,9 @@ about the completion in force here, named by its ``implementation_complete`` eve
 record of an earlier completion is not this delivery, even of the same content. The
 commit is the newest one on the target branch's own first-parent history that changed
 the record: the merge commit, or the squash commit. Branch names, commit messages and
-the network play no part; a partial clone is told not to fetch what it lacks.
+the network play no part; a partial clone is told not to fetch what it lacks. Objects are
+read as they are stored, so a local replace ref (``git replace``) or graft plays no part
+either.
 
 The answer is settled for one target commit and one completion, so a caller may pass a
 MEMORY that keeps it; a new target commit or completion asks Git again.
@@ -60,19 +62,23 @@ class MergeFinding:
 
 
 @contextmanager
-def _only_local_objects() -> Iterator[None]:
-    """Every Git command started meanwhile, by whichever module, reads only what this
-    repository already has: a partial clone does not fetch what it lacks."""
-    name = "GIT_NO_LAZY_FETCH"
-    before = os.environ.get(name)
-    os.environ[name] = "1"
+def _git_told(**settings: str) -> Iterator[None]:
+    """Every Git command started meanwhile, by whichever module, gets SETTINGS."""
+    before = {name: os.environ.get(name) for name in settings}
+    os.environ.update(settings)
     try:
         yield
     finally:
-        if before is None:
-            del os.environ[name]
-        else:
-            os.environ[name] = before
+        for name, value in before.items():
+            if value is None:
+                del os.environ[name]
+            else:
+                os.environ[name] = value
+
+
+# Read the objects this repository has, as they are: a partial clone does not fetch what
+# it lacks, and no replace ref puts another object in the place of the one asked for.
+_ONLY_STORED_OBJECTS = {"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
 
 
 def find_merge(root: Path, state: ChangeState, memory: Memory | None = None
@@ -85,7 +91,7 @@ def find_merge(root: Path, state: ChangeState, memory: Memory | None = None
     if state.completion_event_id is None or state.current_code_subject is None:
         return None  # completed without a frozen subject: it cannot have a delivery record
     try:
-        with _only_local_objects():
+        with _git_told(**_ONLY_STORED_OBJECTS):
             return _find(root, state, state.completion_event_id, memory)
     except Exception as exc:  # a hint must not fail the command or the gate that shows it
         return MergeFinding(state.change_id, reason=str(exc) or type(exc).__name__)
@@ -98,8 +104,9 @@ def _find(root: Path, state: ChangeState, completion: str, memory: Memory | None
 
     ref, tip = resolve_contract_base_ref(root)
     subject = {"target_commit": tip, "completion": completion, "rule": RULE}
-    # In a shallow clone, or with replaced objects, the same commit can come to mean
-    # another history: nothing is settled there.
+    # In a shallow clone the same commit can come to mean another history: nothing is
+    # settled there. The same check also passes over a repository with replace refs or
+    # grafts, which cannot change this answer; there it is only found again.
     settled = memory if object_interpretation_stable(root) else None
     known = settled.recall(root, state.change_id, subject) if settled else None
     if known is None:
@@ -120,15 +127,17 @@ def _look(root: Path, change_id: str, completion: str, tip: str) -> str | None:
     if blob is None:
         return None
     # A process of its own: the shared batch reader may have been started before, without
-    # the restriction to local objects, or would keep it for what is read afterwards.
+    # the restriction to stored objects, or would keep it for what is read afterwards.
     record = parse_v4_line(_git_bytes(root, "cat-file", "blob", blob))
     delivered = [event["source_event_id"] for event in record["lifecycle"]["lifecycle"]
                  if event["type"] == "implementation_complete"]
     if delivered != [completion]:
         return None
-    commit = _git_bytes(root, "rev-list", "--first-parent", "-1", tip, "--", path)
-    merged = commit.decode("ascii").strip()
-    if _history_is_cut_at(root, merged):
+    with _git_told(GIT_GRAFT_FILE=os.devnull):  # the parents the commits themselves name
+        commit = _git_bytes(root, "rev-list", "--first-parent", "-1", tip, "--", path)
+        merged = commit.decode("ascii").strip()
+        cut = _history_is_cut_at(root, merged)
+    if cut:
         raise GitScopeError(
             "the delivery record is on the target branch, but this shallow clone lacks the "
             "history that tells which commit merged it; run `git fetch --unshallow`")
