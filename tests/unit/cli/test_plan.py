@@ -90,7 +90,7 @@ def test_ready_records_scope_files_in_payload(tmp_path: Path) -> None:
 def test_ready_scope_at_file_reads_from_disk(tmp_path: Path) -> None:
     _seed(tmp_path, "c", "intent_declared")
     scope_file = tmp_path / "scope.yaml"
-    scope_file.write_text("- src/x.py\n- src/y.py\n")
+    scope_file.write_text("- src/x.py\n- src/y.py\n", encoding="utf-8")
     r = CliRunner().invoke(
         main,
         ["--workspace", str(tmp_path), "plan", "ready", "c", "--scope", f"@{scope_file}"],

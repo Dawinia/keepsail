@@ -72,7 +72,7 @@ def _seed_intent_declared(root: Path, change_id: str) -> Path:
 def _lines_for(events_file: Path, change_id: str) -> list[dict]:
     return [
         obj
-        for line in events_file.read_text().splitlines()
+        for line in events_file.read_text(encoding="utf-8").splitlines()
         if line.strip()
         for obj in (json.loads(line),)
         if obj["change_id"] == change_id
@@ -225,7 +225,7 @@ def test_process_race_single_slot_stays_ordered(tmp_path):
     events_file = _seed_intent_declared(tmp_path, change_id)
 
     worker_script = tmp_path / "race_worker.py"
-    worker_script.write_text(_WORKER_SRC)
+    worker_script.write_text(_WORKER_SRC, encoding="utf-8")
     ready_dir = tmp_path / "ready"
     ready_dir.mkdir()
 

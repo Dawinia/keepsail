@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from keepsail.core.git_paths import nul_paths
+from keepsail.core.program_output import run_text
 
 
 class GitScopeError(RuntimeError):
@@ -37,15 +38,8 @@ def _git_bytes(root: Path, *args: str) -> bytes:
 
 def _git(root: Path, *args: str) -> str:
     try:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=True,
-        )
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        proc = run_text(["git", *args], cwd=root, check=True)
+    except (subprocess.CalledProcessError, FileNotFoundError, UnicodeDecodeError) as e:
         raise GitScopeError(f"`git {' '.join(args)}` failed: {type(e).__name__}: {e}") from e
     return proc.stdout
 

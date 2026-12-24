@@ -122,13 +122,15 @@ def test_list_rejects_plugin_entry(
     plugin_path = harness_workspace / "evil.py"
     plugin_path.write_text(
         "from pathlib import Path\n"
-        f"Path({str(sentinel)!r}).write_text('pwned')\n"
+        f"Path({str(sentinel)!r}).write_text('pwned')\n",
+        encoding="utf-8",
     )
     yml = harness_workspace / ".harness" / "sensors.yaml"
     yml.write_text(
         yaml.safe_dump(
             {"sensors": [{"my-custom": {"path": str(plugin_path), "class": "Evil"}}]}
-        )
+        ),
+        encoding="utf-8",
     )
     r = CliRunner().invoke(main, ["--workspace", str(harness_workspace), "sensor", "list"])
     assert r.exit_code == EXIT_VALIDATION
@@ -147,7 +149,7 @@ def test_list_reports_yaml_validation_errors(
     "No sensors registered." with exit code 0. The error must surface.
     """
     yml = harness_workspace / ".harness" / "sensors.yaml"
-    yml.write_text("sensors: not-a-list")
+    yml.write_text("sensors: not-a-list", encoding="utf-8")
     r = CliRunner().invoke(
         main, ["--workspace", str(harness_workspace), "sensor", "list"]
     )
@@ -165,7 +167,7 @@ def test_list_corrupt_yaml_exits_validation_not_traceback(
     """Syntactically corrupt sensors.yaml → EXIT_VALIDATION, not an uncaught
     `yaml.YAMLError` traceback (the loader's `yaml.safe_load` is unguarded)."""
     yml = harness_workspace / ".harness" / "sensors.yaml"
-    yml.write_text("sensors: [unclosed\n")  # invalid YAML
+    yml.write_text("sensors: [unclosed\n", encoding="utf-8")  # invalid YAML
     r = CliRunner().invoke(
         main, ["--workspace", str(harness_workspace), "sensor", "list"]
     )

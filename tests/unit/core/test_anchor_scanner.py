@@ -10,23 +10,27 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from keepsail.core.anchor_scanner import scan_sentinel_locations, scan_sentinels
+from keepsail.core.git_paths import NameNotUtf8
 
 
 def test_scan_finds_capability_sentinels(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "foo.py").write_text("# @capability:cap-foo\nprint('hi')\n")
-    (tmp_path / "src" / "bar.ts").write_text("// @capability:cap-bar\n")
-    (tmp_path / "docs.md").write_text("@capability:cap-docs in prose")
+    (tmp_path / "src" / "foo.py").write_text("# @capability:cap-foo\nprint('hi')\n",
+                                             encoding="utf-8")
+    (tmp_path / "src" / "bar.ts").write_text("// @capability:cap-bar\n", encoding="utf-8")
+    (tmp_path / "docs.md").write_text("@capability:cap-docs in prose", encoding="utf-8")
     found = scan_sentinels(tmp_path, file_globs=["**/*"], keyword="@capability:")
     assert found == {"cap-foo", "cap-bar", "cap-docs"}
 
 
 def test_scan_respects_gitignore(tmp_path: Path) -> None:
-    (tmp_path / ".gitignore").write_text("excluded/\n")
+    (tmp_path / ".gitignore").write_text("excluded/\n", encoding="utf-8")
     (tmp_path / "excluded").mkdir()
-    (tmp_path / "excluded" / "x.py").write_text("@capability:cap-hidden\n")
-    (tmp_path / "kept.py").write_text("@capability:cap-kept\n")
+    (tmp_path / "excluded" / "x.py").write_text("@capability:cap-hidden\n", encoding="utf-8")
+    (tmp_path / "kept.py").write_text("@capability:cap-kept\n", encoding="utf-8")
     # v0.1: use `git ls-files` when in a git repo
     subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
@@ -37,8 +41,9 @@ def test_scan_respects_gitignore(tmp_path: Path) -> None:
 
 def test_scan_works_outside_git_repo(tmp_path: Path) -> None:
     """Fallback to filesystem walk excludes dot-prefixed paths."""
-    (tmp_path / "code.py").write_text("# @capability:cap-no-git\n")
-    (tmp_path / ".hidden").write_text("@capability:cap-hidden\n")  # dotfile -> skipped
+    (tmp_path / "code.py").write_text("# @capability:cap-no-git\n", encoding="utf-8")
+    (tmp_path / ".hidden").write_text("@capability:cap-hidden\n",
+                                      encoding="utf-8")  # dotfile -> skipped
     found = scan_sentinels(tmp_path, keyword="@capability:")
     assert "cap-no-git" in found
     assert "cap-hidden" not in found  # dot-prefixed path excluded by fallback walk
@@ -47,7 +52,7 @@ def test_scan_works_outside_git_repo(tmp_path: Path) -> None:
 def test_scan_skips_binary_files(tmp_path: Path) -> None:
     """Binary content (UTF-8 decode failure) must not crash the scanner."""
     (tmp_path / "binary.dat").write_bytes(b"\xff\xfe@capability:cap-binary\n")
-    (tmp_path / "text.py").write_text("@capability:cap-text\n")
+    (tmp_path / "text.py").write_text("@capability:cap-text\n", encoding="utf-8")
     found = scan_sentinels(tmp_path, keyword="@capability:")
     # The text file must be picked up; the binary file is silently skipped
     # (UnicodeDecodeError swallowed). The point: no crash, and text wins.
@@ -57,8 +62,8 @@ def test_scan_skips_binary_files(tmp_path: Path) -> None:
 
 def test_scan_honors_specific_glob_filter(tmp_path: Path) -> None:
     """A specific glob (e.g. `*.py`) restricts which files contribute sentinels."""
-    (tmp_path / "keep.py").write_text("@capability:cap-py\n")
-    (tmp_path / "skip.md").write_text("@capability:cap-md\n")
+    (tmp_path / "keep.py").write_text("@capability:cap-py\n", encoding="utf-8")
+    (tmp_path / "skip.md").write_text("@capability:cap-md\n", encoding="utf-8")
     found = scan_sentinels(tmp_path, file_globs=["*.py"], keyword="@capability:")
     assert "cap-py" in found
     assert "cap-md" not in found
@@ -72,8 +77,10 @@ def test_scan_honors_specific_glob_filter(tmp_path: Path) -> None:
 def test_locations_returns_file_and_1based_line(tmp_path: Path) -> None:
     """Reports the exact file (repo-relative) and 1-based line for each match."""
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "foo.py").write_text("# @capability:cap-foo\nprint('hi')\n")
-    (tmp_path / "src" / "bar.ts").write_text("\n// @capability:cap-bar\nexport {};\n")
+    (tmp_path / "src" / "foo.py").write_text("# @capability:cap-foo\nprint('hi')\n",
+                                             encoding="utf-8")
+    (tmp_path / "src" / "bar.ts").write_text("\n// @capability:cap-bar\nexport {};\n",
+                                             encoding="utf-8")
     locs = scan_sentinel_locations(tmp_path, keyword="@capability:")
     assert ("src/foo.py", 1) in locs["cap-foo"]
     assert ("src/bar.ts", 2) in locs["cap-bar"]
@@ -82,7 +89,7 @@ def test_locations_returns_file_and_1based_line(tmp_path: Path) -> None:
 def test_locations_skips_binary_files(tmp_path: Path) -> None:
     """Binary / non-UTF-8 files are silently skipped — no crash."""
     (tmp_path / "binary.dat").write_bytes(b"\xff\xfe@capability:cap-binary\n")
-    (tmp_path / "text.py").write_text("@capability:cap-text\n")
+    (tmp_path / "text.py").write_text("@capability:cap-text\n", encoding="utf-8")
     locs = scan_sentinel_locations(tmp_path, keyword="@capability:")
     assert "cap-text" in locs
     assert "cap-binary" not in locs
@@ -96,8 +103,9 @@ def test_locations_empty_repo_returns_empty_dict(tmp_path: Path) -> None:
 
 def test_locations_same_anchor_aggregates_across_files_and_lines(tmp_path: Path) -> None:
     """Same anchor ID on multiple lines / files → all locations aggregated."""
-    (tmp_path / "a.py").write_text("# @capability:shared\npass\n# @capability:shared\n")
-    (tmp_path / "b.py").write_text("# @capability:shared\n")
+    (tmp_path / "a.py").write_text("# @capability:shared\npass\n# @capability:shared\n",
+                                   encoding="utf-8")
+    (tmp_path / "b.py").write_text("# @capability:shared\n", encoding="utf-8")
     locs = scan_sentinel_locations(tmp_path, keyword="@capability:")
     shared = locs["shared"]
     assert ("a.py", 1) in shared
@@ -146,3 +154,19 @@ def test_uppercase_anchor_is_captured(tmp_path: Path) -> None:
     # fail-open guard: an uppercase id must still be SEEN (so it can dangle-up).
     _w(tmp_path / "src/a.py", "# @knowledge:d-Foo\n")
     assert scan_sentinels(tmp_path, keyword="@knowledge:") == {"d-Foo"}
+
+
+def test_a_tracked_name_that_is_not_utf8_is_refused_by_name(tmp_path: Path) -> None:
+    def git(*args: str, data: bytes | None = None) -> bytes:
+        return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True,
+                              input=data).stdout.strip()
+
+    git("init", "-q")
+    git("config", "core.protectNTFS", "false")
+    (tmp_path / "a.py").write_text("# @knowledge:d-one\n", encoding="utf-8")
+    git("add", "a.py")
+    blob = git("hash-object", "-w", "--stdin", data=b"x\n")
+    git("update-index", "-z", "--index-info", data=b"100644 " + blob + b"\tbad\xff.py\x00")
+    with pytest.raises(NameNotUtf8, match=r"bad\\xff\.py"):
+        scan_sentinel_locations(tmp_path, keyword="@knowledge:")
+

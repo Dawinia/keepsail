@@ -42,7 +42,7 @@ def _settings(ws: Path) -> Path:
 
 def _pre_tool_use_commands(ws: Path) -> list[str]:
     """Collect every PreToolUse hook command string from settings.local.json."""
-    data = json.loads(_settings(ws).read_text())
+    data = json.loads(_settings(ws).read_text(encoding="utf-8"))
     commands: list[str] = []
     for entry in data["hooks"]["PreToolUse"]:
         for hook in entry["hooks"]:

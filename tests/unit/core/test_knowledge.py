@@ -54,7 +54,7 @@ def check(root: Path, change: str, **kwargs) -> dict:
 
 
 def git(root: Path, *args: str) -> str:
-    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+    return subprocess.check_output(["git", *args], cwd=root, text=True, encoding="utf-8").strip()
 
 
 def policy() -> dict:

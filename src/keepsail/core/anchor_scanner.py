@@ -46,6 +46,8 @@ import subprocess
 from fnmatch import fnmatch
 from pathlib import Path
 
+from keepsail.core.git_paths import utf8_paths
+
 # Glob patterns that we treat as "match every file" (avoids `**` quirks in
 # fnmatch / PurePath.match on Python 3.10-3.13).
 _MATCH_ALL_GLOBS = frozenset({"**/*", "**"})
@@ -80,7 +82,7 @@ def _list_files(root: Path) -> list[Path]:
             capture_output=True,
             check=True,
         )
-        return [root / name for name in out.stdout.decode("utf-8").split("\0") if name]
+        return [root / name for name in utf8_paths(out.stdout)]
     except (subprocess.CalledProcessError, FileNotFoundError):
         # Not a git repo (or git not installed): walk visible files only.
         # Skip any path containing a dot-prefixed segment so `.git/`, `.venv/`,

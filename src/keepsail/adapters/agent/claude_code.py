@@ -212,7 +212,7 @@ def probe_claude_code_version(
         raise _host_error("The Claude Code CLI (`claude`) was not found on PATH.")
     try:
         result = subprocess.run(
-            [resolved, "--version"], capture_output=True, text=True,
+            [resolved, "--version"], capture_output=True, encoding="utf-8", errors="replace",
             timeout=_VERSION_TIMEOUT_SECONDS, check=False,
         )
     except subprocess.TimeoutExpired:
@@ -403,7 +403,6 @@ class ClaudeCodeAdapter(AgentAdapter):
         result = subprocess.run(
             [_CLI_BINARY, "change", "resume", change_id],
             capture_output=True,
-            text=True,
             encoding="utf-8",
             errors="replace",
             check=False,

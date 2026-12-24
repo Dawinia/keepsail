@@ -187,7 +187,7 @@ def test_a_default_branch_name_is_read_whole(
     _git(tmp_path, "symbolic-ref", "refs/remotes/origin/HEAD", target)
     _git(tmp_path, "branch", "-m", "main", "work")
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True,
-                          capture_output=True, text=True).stdout.strip()
+                          capture_output=True, text=True, encoding="utf-8").stdout.strip()
     read: list[list[str]] = []
 
     def recorded(text: str) -> list[str]:

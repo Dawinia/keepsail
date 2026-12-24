@@ -34,8 +34,8 @@ LIST_WITH = {
 }
 TEXT_MODE = {"text", "universal_newlines", "encoding", "errors", None}  # None: `**options`
 RUNNERS = {"run", "Popen", "call", "check_call", "check_output", "getoutput",
-           "getstatusoutput", "system", "popen", "run_command", "run_shell"}
-ALWAYS_TEXT = {"getoutput", "getstatusoutput", "popen", "run_command", "run_shell"}
+           "getstatusoutput", "system", "popen", "run_command", "run_shell", "run_text"}
+ALWAYS_TEXT = {"getoutput", "getstatusoutput", "popen", "run_command", "run_shell", "run_text"}
 
 # (file, subcommand) -> (uses allowed, why the output is not read as paths).
 ALLOWED = {

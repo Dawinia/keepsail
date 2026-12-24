@@ -44,7 +44,7 @@ VERIFICATION = {"layers": {"baseline": {"enabled": False},
 
 
 def git(root: Path, *args: str) -> str:
-    return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+    return subprocess.check_output(["git", *args], cwd=root, text=True, encoding="utf-8").strip()
 
 
 def checks_digest(verification: dict[str, Any]) -> str:
@@ -292,6 +292,7 @@ def verify_with_installed_base(root: Path, base: str, head: str, *,
          "import hashlib,pathlib,keepsail.cli.attest as m; "
          "p=pathlib.Path(m.__file__).resolve(); print(p); "
          "print(hashlib.sha256(p.read_bytes()).hexdigest())"], text=True,
+        encoding="utf-8",
     ).splitlines()
     assert "site-packages" in probe[0]
     committed = subprocess.check_output(
@@ -324,6 +325,7 @@ def verify_with_installed_base(root: Path, base: str, head: str, *,
     help_text = subprocess.check_output(
         [str(env_python), "-I", "-c", "from keepsail.cli import main; main()", "attest", "verify",
          "--help"], cwd=checkout, text=True,
+        encoding="utf-8",
     )
     args = [str(env_python), "-I", "-c", program, "--workspace", str(checkout), "--json",
             "attest", "verify", "--base", base, "--head", head]
@@ -346,6 +348,7 @@ def verify_with_installed_base(root: Path, base: str, head: str, *,
         args, cwd=checkout, capture_output=True, text=True,
         env={**os.environ, "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0"},
         timeout=300,
+        encoding="utf-8",
     )
 
 

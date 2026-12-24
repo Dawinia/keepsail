@@ -295,6 +295,17 @@ def require_matching_acceptance(
             f"`keepsail policy accept {change_id}` again")
 
 
+def acceptance_matches(boundary: RiskBoundary, acceptance: object, *, change_id: str,
+                       plan_subject_id: str) -> bool:
+    """The same judgement for display: whether `require_matching_acceptance` passes."""
+    try:
+        require_matching_acceptance(boundary, acceptance, change_id=change_id,
+                                    plan_subject_id=plan_subject_id)
+    except ApprovalError:
+        return False
+    return True
+
+
 def legacy_trust_notice(root: Path) -> str | None:
     """One line naming legacy signed-trust files that are now ignored."""
     from keepsail.core.paths import legacy_trust_files

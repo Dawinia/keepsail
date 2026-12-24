@@ -25,13 +25,13 @@ def _make_change(
     change_dir = base / slug
     change_dir.mkdir(parents=True, exist_ok=True)
     if proposal is not None:
-        (change_dir / "proposal.md").write_text(proposal)
+        (change_dir / "proposal.md").write_text(proposal, encoding="utf-8")
     if tasks is not None:
-        (change_dir / "tasks.md").write_text(tasks)
+        (change_dir / "tasks.md").write_text(tasks, encoding="utf-8")
     if specs_delta:
         deltas = change_dir / "specs" / "some-cap"
         deltas.mkdir(parents=True, exist_ok=True)
-        (deltas / "spec.md").write_text("## ADDED Requirements\n")
+        (deltas / "spec.md").write_text("## ADDED Requirements\n", encoding="utf-8")
     return change_dir
 
 
@@ -57,7 +57,7 @@ def test_detect_returns_false_when_both_missing(tmp_path: Path) -> None:
 
 def test_detect_returns_false_when_changes_is_a_file(tmp_path: Path) -> None:
     (tmp_path / "openspec").mkdir(parents=True)
-    (tmp_path / "openspec" / "changes").write_text("not a dir")
+    (tmp_path / "openspec" / "changes").write_text("not a dir", encoding="utf-8")
     (tmp_path / "openspec" / "specs").mkdir()
     assert OpenSpecAdapter().detect(tmp_path) is False
 
@@ -65,7 +65,7 @@ def test_detect_returns_false_when_changes_is_a_file(tmp_path: Path) -> None:
 def test_detect_returns_false_when_specs_is_a_file(tmp_path: Path) -> None:
     (tmp_path / "openspec").mkdir(parents=True)
     (tmp_path / "openspec" / "changes").mkdir()
-    (tmp_path / "openspec" / "specs").write_text("not a dir")
+    (tmp_path / "openspec" / "specs").write_text("not a dir", encoding="utf-8")
     assert OpenSpecAdapter().detect(tmp_path) is False
 
 
@@ -146,7 +146,7 @@ def test_scan_changes_skips_the_archive_dir_itself(tmp_path: Path) -> None:
     # This test exercises that guard directly — removing it causes a failure.
     archive_dir = tmp_path / "openspec" / "changes" / "archive"
     archive_dir.mkdir(parents=True)
-    (archive_dir / "proposal.md").write_text("# Stray proposal\n")
+    (archive_dir / "proposal.md").write_text("# Stray proposal\n", encoding="utf-8")
     events = scan_changes(tmp_path, seen=set())
     assert not any(e.change_id == "archive" for e in events)
 
@@ -235,7 +235,7 @@ def test_observe_dedups_against_events_file(tmp_path: Path) -> None:
     )
     log = change_log(tmp_path, "add-widget")
     log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text(serialize_event(prior) + "\n")
+    log.write_text(serialize_event(prior) + "\n", encoding="utf-8")
     events = list(OpenSpecAdapter().observe(tmp_path))
     assert [e.type for e in events] == ["plan_ready"]
 
@@ -247,7 +247,7 @@ def test_observe_tolerates_malformed_events_line(tmp_path: Path) -> None:
     harness.mkdir()
     log = change_log(tmp_path, "add-widget")
     log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text("not json\n{bad\n")
+    log.write_text("not json\n{bad\n", encoding="utf-8")
     # Malformed lines are skipped (warn+skip, reducer policy) -> seen stays empty.
     events = list(OpenSpecAdapter().observe(tmp_path))
     assert [e.type for e in events] == ["intent_declared"]

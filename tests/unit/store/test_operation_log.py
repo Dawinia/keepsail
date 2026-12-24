@@ -25,7 +25,7 @@ def test_write_operation_log_creates_subdir_and_file(tmp_path: Path) -> None:
     assert subdir.is_dir()
     files = list(subdir.glob("*.log"))
     assert len(files) == 1
-    assert files[0].read_text() == body
+    assert files[0].read_text(encoding="utf-8") == body
 
 
 def test_write_operation_log_sanitizes_colons_in_filename(tmp_path: Path) -> None:
@@ -41,7 +41,7 @@ def test_write_operation_log_sanitizes_colons_in_filename(tmp_path: Path) -> Non
 
     file = harness / "operation-logs" / "sub" / "2026-05-30T12-34-56Z.log"
     assert file.exists()
-    assert file.read_text() == "body"
+    assert file.read_text(encoding="utf-8") == "body"
 
 
 def test_write_operation_log_swallows_oserror(tmp_path: Path) -> None:
@@ -49,7 +49,7 @@ def test_write_operation_log_swallows_oserror(tmp_path: Path) -> None:
     harness = tmp_path / ".harness"
     harness.mkdir()
     # Block subdir creation: put a regular file at the operation-logs dir path.
-    (harness / "operation-logs").write_text("not a directory")
+    (harness / "operation-logs").write_text("not a directory", encoding="utf-8")
 
     # Must not raise.
     write_operation_log(tmp_path, "sub", "body")

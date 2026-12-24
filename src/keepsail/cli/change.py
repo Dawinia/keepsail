@@ -467,9 +467,6 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
             )
         )
     else:
-        # An agent's session-start hook reads this as UTF-8 whatever the code page is.
-        if hasattr(sys.stdout, "reconfigure") and not sys.stdout.isatty():
-            sys.stdout.reconfigure(encoding="utf-8")
         text = _render_resume_markdown(cs, recent, _merge_lines([own, *others]))
         if knowledge["coverage"] != "not_recorded":
             from keepsail.core.knowledge import render_knowledge

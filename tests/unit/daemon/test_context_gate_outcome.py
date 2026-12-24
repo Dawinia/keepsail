@@ -128,7 +128,8 @@ def test_a_binding_that_cannot_be_read_blocks(
     mode, run = bound
     seed(tmp_path, "draft", "INTENT_DECLARED")
     monkeypatch.setenv("KEEPSAIL_CHANGE_ID", "draft")
-    _context_path(tmp_path, "sessions", digest_record(SESSION) + ".json").write_text("{")
+    _context_path(tmp_path, "sessions", digest_record(SESSION) + ".json").write_text("{",
+                                                                                     encoding="utf-8")
     assert _blocked(mode, run(file="docs/plans/draft.md"))
 
 

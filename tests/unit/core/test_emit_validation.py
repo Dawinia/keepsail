@@ -8,6 +8,7 @@ from keepsail.core.emit_validation import (
     find_ordering_violations,
 )
 from keepsail.core.events import Actor, Event, serialize_event
+from keepsail.core.reducer import derive_state
 from keepsail.core.ulid import new_event_id
 from keepsail.store import changes
 from tests.change_logs import as_log, log
@@ -60,7 +61,7 @@ def test_emit_implementation_complete_needs_no_prior_verification(tmp_path: Path
     for t in ("intent_declared", "plan_ready", "plan_approved", "implementation_started",
               "implementation_complete"):
         changes.emit(tmp_path, _make_event("c1", t))
-    assert log(tmp_path, "c1").read_text().count("\n") == 5
+    assert log(tmp_path, "c1").read_text(encoding="utf-8").count("\n") == 5
 
 
 def test_emit_code_review_not_required_still_needs_completion(tmp_path: Path):
@@ -80,7 +81,33 @@ def test_emit_valid_path_succeeds(tmp_path: Path):
         "implementation_complete",
     ]:
         changes.emit(tmp_path, _make_event("c1", t))
-    assert log(tmp_path, "c1").read_text().count("\n") == 6
+    assert log(tmp_path, "c1").read_text(encoding="utf-8").count("\n") == 6
+
+
+@pytest.mark.parametrize("conclusion", ["plan_approved", "plan_rejected"])
+def test_old_contract_plan_conclusion_needs_a_revision_in_plan_approved(tmp_path, conclusion):
+    for t in ("intent_declared", "plan_ready", "plan_approved"):
+        changes.emit(tmp_path, _make_event("c1", t))
+    before = log(tmp_path, "c1").read_bytes()
+    with pytest.raises(EmitPreconditionError, match="no submitted revision") as exc:
+        changes.emit(tmp_path, _make_event("c1", conclusion))
+    assert "plan redeclare --plan" in str(exc.value)
+    assert log(tmp_path, "c1").read_bytes() == before
+
+
+@pytest.mark.parametrize("prior,conclusion,expected", [
+    (("intent_declared", "plan_ready"), "plan_approved", "PLAN_APPROVED"),
+    (("intent_declared", "plan_ready"), "plan_rejected", "PLAN_REJECTED"),
+    (("intent_declared", "plan_ready", "plan_approved", "implementation_started"),
+     "plan_approved", "IMPLEMENTATION_IN_PROGRESS"),
+    (("intent_declared", "plan_ready", "plan_approved", "implementation_started"),
+     "plan_rejected", "IMPLEMENTATION_IN_PROGRESS"),
+])
+def test_old_contract_plan_conclusions_in_other_states(tmp_path, prior, conclusion, expected):
+    for t in (*prior, conclusion):
+        changes.emit(tmp_path, _make_event("c1", t))
+    state = derive_state(changes.read(tmp_path, "c1"))["c1"]
+    assert (state.current_state, state.last_event_type) == (expected, conclusion)
 
 
 # --------------------------------------------------------------------------- #
@@ -165,7 +192,7 @@ def test_find_ordering_violations_preserves_state_after_bad_event(tmp_path: Path
 def test_find_ordering_violations_tolerates_malformed_line(tmp_path: Path):
     _seed_raw(tmp_path, "c1", ["intent_declared", "plan_ready"])
     # Inject a truncated/garbage line — must be skipped, not crash.
-    with open(log(tmp_path, "c1"), "a") as fp:
+    with open(log(tmp_path, "c1"), "a", encoding="utf-8") as fp:
         fp.write('{"event_id":"ev_bad","type":"plan_re')  # no newline, truncated
     assert find_ordering_violations(changes.read(tmp_path, "c1"), "c1") == []
 

@@ -281,7 +281,8 @@ def test_frontmatter_additions_do_not_change_body_hash():
 
 def test_authoring_time_parsed_and_roundtrips(tmp_path: Path):
     p = tmp_path / "d-x.md"
-    p.write_text("---\nid: d-x\nstatus: ratified\nauthoring_time: true\n---\nbody\n")
+    p.write_text("---\nid: d-x\nstatus: ratified\nauthoring_time: true\n---\nbody\n",
+                 encoding="utf-8")
     d = parse_decision_file(p)
     assert d.authoring_time is True
     assert "authoring_time" in serialize_decision(d)
@@ -289,7 +290,7 @@ def test_authoring_time_parsed_and_roundtrips(tmp_path: Path):
 
 def test_authoring_time_absent_defaults_false(tmp_path: Path):
     p = tmp_path / "d-y.md"
-    p.write_text("---\nid: d-y\nstatus: ratified\n---\nbody\n")
+    p.write_text("---\nid: d-y\nstatus: ratified\n---\nbody\n", encoding="utf-8")
     assert parse_decision_file(p).authoring_time is False
 
 
@@ -299,5 +300,6 @@ def test_authoring_time_quoted_string_is_not_opt_in(tmp_path: Path):
     # the interactive loop. (Bare `yes`/`true` are genuine YAML booleans → opt in.)
     for val in ('"false"', '"0"', '"true"', '"yes"'):
         p = tmp_path / "d-q.md"
-        p.write_text(f"---\nid: d-q\nstatus: ratified\nauthoring_time: {val}\n---\nbody\n")
+        p.write_text(f"---\nid: d-q\nstatus: ratified\nauthoring_time: {val}\n---\nbody\n",
+                     encoding="utf-8")
         assert parse_decision_file(p).authoring_time is False, val

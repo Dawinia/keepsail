@@ -106,8 +106,8 @@ def test_state_verify_detects_malformed_json(tmp_path: Path) -> None:
     good_event = _make_event("c1")
     changes.emit(tmp_path, good_event)
     # Prepend the bad line so it occupies line 1.
-    original = events_file.read_text()
-    events_file.write_text(bad_line + "\n" + original)
+    original = events_file.read_text(encoding="utf-8")
+    events_file.write_text(bad_line + "\n" + original, encoding="utf-8")
 
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "state", "verify"])
     assert r.exit_code == EXIT_VALIDATION
@@ -144,7 +144,7 @@ def test_state_verify_detects_illegal_transition(tmp_path: Path) -> None:
         "framework": "plain",
         "payload": {},
     }
-    with events_file.open("a") as f:
+    with events_file.open("a", encoding="utf-8") as f:
         f.write(json.dumps(illegal_event) + "\n")
 
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "state", "verify"])

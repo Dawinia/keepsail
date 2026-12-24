@@ -14,6 +14,7 @@ from keepsail.cli.group_options import (
     GroupAwareGroup,
     rewrap_subtree,
 )
+from keepsail.core.streams import prepare_output
 
 if TYPE_CHECKING:
     from click.formatting import HelpFormatter
@@ -73,6 +74,11 @@ class LazyGroup(GroupAwareGroup):
         self.commands = _LazyCommandMapping(self)
         for name, command in registered_commands.items():
             self.commands[name] = command
+
+    def main(self, *args: Any, **kwargs: Any) -> Any:
+        """The console script's entry: settle the output streams before anything prints."""
+        prepare_output()
+        return super().main(*args, **kwargs)
 
     def list_commands(self, ctx: click.Context) -> list[str]:
         return sorted(self._command_order)

@@ -19,6 +19,7 @@ from keepsail.core.decision_check import ANCHOR_KEYWORD, always_exclude, run_che
 from keepsail.core.decisions import load_decisions
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
+from keepsail.core.git_paths import NameNotUtf8
 from keepsail.core.knowledge import (
     CONCLUSION_EVENT,
     NOTE_EVENT,
@@ -43,6 +44,7 @@ from keepsail.core.knowledge import (
 )
 from keepsail.core.paths import HarnessNotInitialized, find_harness_root
 from keepsail.core.source_scope import load_source_scope
+from keepsail.core.streams import is_terminal
 from keepsail.core.ulid import new_event_id
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 from keepsail.store import changes
@@ -746,7 +748,7 @@ def recognize(ctx: click.Context, record_ids: tuple[str, ...], decision: str, is
                         "by": conclusion["issuer"], "at": at,
                         "statement": json.dumps(auth, ensure_ascii=False, sort_keys=True)}
         else:
-            if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            if not (is_terminal(sys.stdin) and is_terminal(sys.stdout)):
                 raise KnowledgeError("recognize needs an interactive terminal (a person confirms "
                                      "it) or --evidence from a recognized process", exit_code=2)
             for record in changed:
@@ -844,7 +846,11 @@ def check_records(ctx: click.Context, change: str | None, paths: tuple[str, ...]
     if paths and change is None:
         raise click.UsageError("--paths needs --change")
     root = _resolve_root(ctx, "knowledge check")
-    result = run_check(root)                       # pure layer, unchanged
+    try:
+        result = run_check(root)                   # pure layer, unchanged
+    except NameNotUtf8 as exc:  # a file that cannot be read by its name is not passed over
+        click.echo(format_error(subcommand="knowledge check", message=str(exc)), err=True)
+        sys.exit(EXIT_VALIDATION)
 
     decisions, _ = load_decisions(root)
     violated = {v.id for v in result.integrity_violations}

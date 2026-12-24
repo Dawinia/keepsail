@@ -13,6 +13,9 @@ from keepsail.core.transitions import INVALID, compute_target_state
         ("AWAITING_PLAN_REVIEW", "plan_approved", "PLAN_APPROVED"),
         ("AWAITING_PLAN_REVIEW", "plan_rejected", "PLAN_REJECTED"),
         ("PLAN_REJECTED", "plan_ready", "AWAITING_PLAN_REVIEW"),  # revise
+        # Conclusions on a revision submitted before implementation starts.
+        ("PLAN_APPROVED", "plan_approved", "PLAN_APPROVED"),
+        ("PLAN_APPROVED", "plan_rejected", "PLAN_APPROVED"),
         ("PLAN_APPROVED", "implementation_started", "IMPLEMENTATION_IN_PROGRESS"),
         ("IMPLEMENTATION_IN_PROGRESS", "implementation_complete", "AWAITING_CODE_REVIEW"),
         ("AWAITING_CODE_REVIEW", "code_review_passed", "READY_TO_MERGE"),

@@ -57,7 +57,8 @@ def test_full_openspec_claude_lifecycle(demo_repo: Path, mock_gh: MockGh) -> Non
         env=fake_claude_cli_env(demo_repo.parent / "fake-claude-bin"),
     )
     assert (demo_repo / ".harness" / "events.jsonl").exists()
-    settings = json.loads((demo_repo / ".claude" / "settings.local.json").read_text())
+    settings = json.loads(
+        (demo_repo / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
     pre_tool = settings["hooks"]["PreToolUse"]
     # The adapter writes an exec-form handler: the **absolute** path of the hook
     # binary in `command` (resolved with `shutil.which("keepsail-hook")`) and the
@@ -115,9 +116,10 @@ def test_full_openspec_claude_lifecycle(demo_repo: Path, mock_gh: MockGh) -> Non
     # === Phase E — proposal + tasks + scan-once → plan_ready ============
     proposal_dir = demo_repo / "openspec" / "changes" / "demo-feature"
     proposal_dir.mkdir(parents=True, exist_ok=True)
-    (proposal_dir / "proposal.md").write_text("# Demo feature\n")
+    (proposal_dir / "proposal.md").write_text("# Demo feature\n", encoding="utf-8")
     (proposal_dir / "tasks.md").write_text(
-        "scope:\n  files: [src/hello.py]\n"
+        "scope:\n  files: [src/hello.py]\n",
+        encoding="utf-8",
     )
     _run(["keepsail", "adapter", "scan-once", "openspec"], cwd=demo_repo)
     assert _last_event_type(demo_repo) == "plan_ready"
@@ -153,7 +155,7 @@ def test_full_openspec_claude_lifecycle(demo_repo: Path, mock_gh: MockGh) -> Non
     # === Phase H — real local git commit (no mock) ======================
     src = demo_repo / "src"
     src.mkdir(exist_ok=True)
-    (src / "hello.py").write_text("print('hi')\n")
+    (src / "hello.py").write_text("print('hi')\n", encoding="utf-8")
     git_env = {
         **os.environ,
         "GIT_AUTHOR_NAME": "t",
@@ -176,6 +178,7 @@ def test_full_openspec_claude_lifecycle(demo_repo: Path, mock_gh: MockGh) -> Non
         capture_output=True,
         text=True,
         check=True,
+        encoding="utf-8",
     ).stdout.strip()
 
     # === Phase I — seed verification.yaml, run `done` ===================
@@ -191,12 +194,12 @@ def test_full_openspec_claude_lifecycle(demo_repo: Path, mock_gh: MockGh) -> Non
     # `keepsail init` reformats verification.yaml from the inline
     # template style to multi-line block style on write.
     vfile = demo_repo / ".harness" / "verification.yaml"
-    vdata = yaml.safe_load(vfile.read_text())
+    vdata = yaml.safe_load(vfile.read_text(encoding="utf-8"))
     vdata["layers"]["framework_adapter"]["enabled"] = False
     vdata["checks"] = [
         {"id": "e2e-noop", "command": [sys.executable, "-c", "pass"], "must_pass": True},
     ]
-    vfile.write_text(yaml.safe_dump(vdata, sort_keys=False))
+    vfile.write_text(yaml.safe_dump(vdata, sort_keys=False), encoding="utf-8")
     r2 = subprocess.run(
         ["keepsail", "done", "demo-feature"],
         cwd=str(demo_repo),

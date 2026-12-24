@@ -34,7 +34,7 @@ from keepsail.store import _layout, changes
 def _read_events(events_file: Path) -> list[str]:
     if not events_file.exists():
         return []
-    return [line for line in events_file.read_text().splitlines() if line.strip()]
+    return [line for line in events_file.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def _mk_event(etype: str = "plan_ready", change_id: str = "c1") -> Event:

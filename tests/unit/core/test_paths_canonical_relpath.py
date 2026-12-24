@@ -18,7 +18,7 @@ from keepsail.core.paths import canonical_relpath
 def test_absolute_under_root(tmp_path: Path) -> None:
     (tmp_path / "docs/plans").mkdir(parents=True)
     f = tmp_path / "docs/plans/c.md"
-    f.write_text("x")
+    f.write_text("x", encoding="utf-8")
     assert canonical_relpath(tmp_path, str(f)) == "docs/plans/c.md"
 
 
@@ -53,7 +53,7 @@ def test_empty_input(tmp_path: Path) -> None:
 def test_symlink_resolved_to_target(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "docs/plans").mkdir(parents=True)
-    (tmp_path / "src/x.py").write_text("x")
+    (tmp_path / "src/x.py").write_text("x", encoding="utf-8")
     link = tmp_path / "docs/plans/c.md"
     link.symlink_to(tmp_path / "src/x.py")
     # canonical form FOLLOWS the symlink to its target — this is exactly why the

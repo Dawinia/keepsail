@@ -250,6 +250,22 @@ def test_verify_refuses_a_dirty_worktree(tmp_path):
     assert states(repo, "feature")["fixture"] == "not checked"
 
 
+def shown_acceptance(repo: PolicyRepo, change: str) -> list[bool]:
+    """Whether the recorded acceptance matches, as each display says: status of one Change
+    (from its log), status of all (from the summaries) and report."""
+    named = json.loads(repo.ok("--json", "status", change).output)["data"]["changes"]
+    listed = json.loads(repo.ok("--json", "status", "--all").output)["data"]["changes"]
+    report = json.loads(repo.ok("--json", "report").output)["data"]
+    text = repo.ok("status", change).output
+    matches = [
+        next(row for row in named if row["change_id"] == change)["risk_boundary"],
+        next(row for row in listed if row["change_id"] == change)["risk_boundary"],
+        next(row for row in report["current_risk_boundary_changes"]
+             if row["change_id"] == change)]
+    assert ("STALE" in text) is not matches[0]["acceptance"]["matches"]
+    return [row["acceptance"]["matches"] for row in matches]
+
+
 @pytest.mark.parametrize("accepted", [False, True])
 def test_a_changed_workflow_needs_the_owners_explicit_acceptance(tmp_path, monkeypatch, accepted):
     policy = v2_policy(plan=OWNER_PROCESS, code_review="off", verification=CI_VERIFICATION)
@@ -267,17 +283,35 @@ def test_a_changed_workflow_needs_the_owners_explicit_acceptance(tmp_path, monke
     payload = json.loads(repo.ok(*args).output)["data"]
     assert any(row["object"] == "workflows" for row in payload["acceptance"]["obligation_changes"])
     assert payload["acceptance"]["candidate_workflows_accepted"] is accepted
+    assert shown_acceptance(repo, "workflow") == [True] * 3
     repo.ok("done", "workflow")
+    assert shown_acceptance(repo, "workflow") == [True] * 3
     fake_github(monkeypatch, head, "success")
     repo.ok("checks", "import", "workflow")
     if not accepted:
         repo.ok("verify", "workflow")
         refused = repo.cli("attest", "write", "workflow")
         assert refused.exit_code != 0 and "accept-candidate-workflows" in refused.output
-        return
-    repo.attest("workflow")
+    else:
+        repo.attest("workflow")
+        gate = repo.verify(repo.base)
+        assert gate.exit_code == 0, gate.output
+    # A further workflow change makes either acceptance stale, for every reader of it.
+    repo.ok("implementation", "reopen", "workflow", "--reason", "change the workflow again")
+    (repo.root / WORKFLOW).write_text("on: workflow_dispatch\n", encoding="utf-8")
+    repo.commit("change the CI workflow again")
+    repo.record("workflow", [WORKFLOW])
+    assert shown_acceptance(repo, "workflow") == [False] * 3
+    stale = repo.cli("done", "workflow")
+    assert stale.exit_code == 2 and "does not match the recomputed change" in stale.output
+    # Without `done` there is nothing to deliver; that a record carrying a mismatched
+    # acceptance is refused is shown below and in test_attestation_v4.py.
+    stale = repo.cli("attest", "write", "workflow")
+    assert stale.exit_code != 0 and "requires a completed Change" in stale.output, stale.output
     gate = repo.verify(repo.base)
-    assert gate.exit_code == 0, gate.output
+    assert gate.exit_code == 2, gate.output
+    if accepted:  # the record delivered above carries the acceptance that is now stale
+        assert "does not match the recomputed change" in gate.output
 
 
 def test_a_verification_yaml_change_outside_the_contract_needs_the_owners_acceptance(

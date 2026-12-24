@@ -124,7 +124,9 @@ def main() -> None:  # console_script entry
     # One hook invocation is one operation: reuse immutable Git facts within it,
     # exactly as every CLI subcommand does (``cli.__init__``).
     from keepsail.core.git_facts import git_fact_scope
+    from keepsail.core.streams import prepare_output
 
+    prepare_output()
     with git_fact_scope():
         _main()
 
@@ -140,10 +142,6 @@ def _main() -> None:
         argv = argv[:i] + argv[i + 2 :]
     if argv[:1] == ["--agent"]:
         agent = argv[1] if len(argv) > 1 else ""
-        # Agents read UTF-8 whatever the system code page is; a message may name a path.
-        for stream in (sys.stdout, sys.stderr):
-            if hasattr(stream, "reconfigure"):
-                stream.reconfigure(encoding="utf-8")
         if agent == "claude-code":
             if event == "stop":
                 from keepsail.adapters.agent.claude_code import ClaudeCodeAdapter

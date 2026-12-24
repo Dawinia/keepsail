@@ -148,10 +148,12 @@ def _conclusions(**fields: object) -> dict:
 _CLAIM = {"current_state": "IMPLEMENTATION_IN_PROGRESS"}
 SUMMARY_FAULTS: dict[str, Callable[[Path], object]] = {
     "missing": lambda root: _layout.change_summary(root, "c1").unlink(),
-    "truncated": lambda root: _layout.change_summary(root, "c1").write_text('{"version": "ch'),
+    "truncated": lambda root: _layout.change_summary(root, "c1").write_text('{"version": "ch',
+                                                                            encoding="utf-8"),
     "not utf-8": lambda root: _layout.change_summary(root, "c1").write_bytes(b"\xff\xfe{}"),
     "not a mapping": lambda root: _write_summary(root, ["c1"]),
-    "deeply nested": lambda root: _layout.change_summary(root, "c1").write_text("[" * 100_000),
+    "deeply nested": lambda root: _layout.change_summary(root, "c1").write_text("[" * 100_000,
+                                                                                encoding="utf-8"),
     "a directory": lambda root: (_layout.change_summary(root, "c1").unlink(),
                                  _layout.change_summary(root, "c1").mkdir()),
     "another version": _edit(lambda s: (s["state"].update(_CLAIM),
@@ -179,11 +181,12 @@ SUMMARY_FAULTS: dict[str, Callable[[Path], object]] = {
 LIST_FAULTS: dict[str, Callable[[Path], object]] = {
     "intact": lambda root: None,
     "missing": lambda root: _layout.finished_changes(root).unlink(),
-    "truncated": lambda root: _layout.finished_changes(root).write_text('{"version": "fin'),
+    "truncated": lambda root: _layout.finished_changes(root).write_text('{"version": "fin',
+                                                                        encoding="utf-8"),
     "another version": lambda root: _layout.finished_changes(root).write_text(
-        '{"version": "v0", "changes": ["c1"]}'),
+        '{"version": "v0", "changes": ["c1"]}', encoding="utf-8"),
     "wrong item type": lambda root: _layout.finished_changes(root).write_text(
-        '{"version": "finished-changes/v1", "changes": ["c1", 1]}'),
+        '{"version": "finished-changes/v1", "changes": ["c1", 1]}', encoding="utf-8"),
 }
 
 
@@ -674,7 +677,7 @@ def test_answers_while_the_caches_are_rebuilt(tmp_path: Path) -> None:
     def rebuild() -> None:
         for _ in range(20):
             for cid in ("c1", "done"):
-                _layout.change_summary(tmp_path, cid).write_text("{")
+                _layout.change_summary(tmp_path, cid).write_text("{", encoding="utf-8")
             changes.refresh(tmp_path)
 
     def ask() -> set[tuple[str, str]]:

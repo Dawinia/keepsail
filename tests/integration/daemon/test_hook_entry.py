@@ -16,6 +16,7 @@ def _run(root: Path, *args: str, stdin: str | None = None) -> subprocess.Complet
     return subprocess.run(
         ["keepsail-hook", *args], cwd=str(root), input=stdin,
         capture_output=True, text=True,
+        encoding="utf-8",
     )
 
 
@@ -111,9 +112,9 @@ def test_decide_allows_recorded_plan_artifact_in_rejected(tmp_path: Path, monkey
 
     _init(tmp_path, "c1", "PLAN_REJECTED", plan_artifacts=["docs/plans/c.md"])
     (tmp_path / "docs/plans").mkdir(parents=True)
-    (tmp_path / "docs/plans/c.md").write_text("---\nchange: c1\n---\n")
+    (tmp_path / "docs/plans/c.md").write_text("---\nchange: c1\n---\n", encoding="utf-8")
     (tmp_path / "src").mkdir()
-    (tmp_path / "src/x.py").write_text("x = 1\n")
+    (tmp_path / "src/x.py").write_text("x = 1\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 
     assert hook_entry._decide("Write", str(tmp_path / "docs/plans/c.md")).decision == "allow"

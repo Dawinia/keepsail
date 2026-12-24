@@ -233,5 +233,5 @@ def test_the_install_setting_reaches_pipx_as_one_argument(package: str) -> None:
                  if "install" in step.get("run", "")}
     result = subprocess.run(
         [_bash(), "-c", 'pipx() { printf "%s|" "$@"; }\n' + install], capture_output=True,
-        text=True, env={**os.environ, "KEEPSAIL_PACKAGE": package}, check=True)
+        text=True, encoding="utf-8", env={**os.environ, "KEEPSAIL_PACKAGE": package}, check=True)
     assert result.stdout == f"install|{package}|"

@@ -19,6 +19,20 @@ def nul_paths(output: bytes) -> list[str]:
             for name in output.split(b"\0") if name]
 
 
+class NameNotUtf8(ValueError):
+    """A listing holds a name that is not UTF-8, which keepsail does not support."""
+
+
+def utf8_paths(output: bytes) -> list[str]:
+    """`nul_paths` for a reader that must not pass over a file: refuses the listing,
+    naming the files, when a name in it is not UTF-8."""
+    paths = nul_paths(output)
+    if unsupported := not_utf8(paths):
+        raise NameNotUtf8("file names that are not UTF-8 are not supported: "
+                          + ", ".join(unsupported))
+    return paths
+
+
 def not_utf8(paths: list[str]) -> list[str]:
     """Those of PATHS (from `nul_paths`) whose name is not UTF-8, as text that can be
     shown: each invalid byte as `\\xNN`."""

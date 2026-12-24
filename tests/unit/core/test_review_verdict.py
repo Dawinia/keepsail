@@ -30,7 +30,7 @@ findings: []
 
 def _write(tmp_path: Path, text: str) -> Path:
     p = tmp_path / "v.yaml"
-    p.write_text(text)
+    p.write_text(text, encoding="utf-8")
     return p
 
 
@@ -122,7 +122,8 @@ def test_read_change_events_filters_and_tolerates(tmp_path: Path) -> None:
         '"actor":{"type":"human","identifier":"t"},"framework":"plain","payload":{}}\n'
         '{"event_id":"e3","type":"code_review_failed","change_id":"c",'
         '"timestamp":"2026-06-23T00:00:02Z",'
-        '"actor":{"type":"human","identifier":"t"},"framework":"plain","payload":{}}\n'
+        '"actor":{"type":"human","identifier":"t"},"framework":"plain","payload":{}}\n',
+        encoding="utf-8",
     )
     evs = read_change_events(as_log(f), "c")
     assert [e.event_id for e in evs] == ["e1", "e3"]  # malformed skipped, "other" filtered

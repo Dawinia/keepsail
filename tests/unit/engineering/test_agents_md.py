@@ -66,14 +66,14 @@ _NO_AGENT = "<!-- keepsail no-agent-adapter-installed -->"
 def test_inject_section_absent_file_writes_content(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
     inject_section(path, "SECTION-A")
-    assert path.read_text() == "SECTION-A\n"
+    assert path.read_text(encoding="utf-8") == "SECTION-A\n"
 
 
 def test_inject_section_no_existing_block_appends(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
-    path.write_text("# My project\n\nUser prose.\n")
+    path.write_text("# My project\n\nUser prose.\n", encoding="utf-8")
     inject_section(path, "SECTION-A")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     # User content preserved verbatim, section appended after a blank line.
     assert text == "# My project\n\nUser prose.\n\nSECTION-A\n"
 
@@ -85,14 +85,14 @@ def test_inject_section_single_block_is_replaced(tmp_path: Path) -> None:
         "old body\n"
         "<!-- keepsail section end -->"
     )
-    path.write_text(f"# Top\n\n{old}\n\nUser tail.\n")
+    path.write_text(f"# Top\n\n{old}\n\nUser tail.\n", encoding="utf-8")
     new = (
         "<!-- keepsail section begin · v0.1.0 -->\n"
         "new body\n"
         "<!-- keepsail section end -->"
     )
     inject_section(path, new)
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "old body" not in text
     assert "new body" in text
     # Surrounding user content untouched.
@@ -107,11 +107,11 @@ def test_inject_section_multiple_blocks_raises(tmp_path: Path) -> None:
         "body\n"
         "<!-- keepsail section end -->"
     )
-    path.write_text(f"{block}\n\n{block}\n")
+    path.write_text(f"{block}\n\n{block}\n", encoding="utf-8")
     with pytest.raises(AgentsMdInjectionError):
         inject_section(path, "whatever")
     # File left untouched on raise (still 2 blocks).
-    assert path.read_text().count("keepsail section begin") == 2
+    assert path.read_text(encoding="utf-8").count("keepsail section begin") == 2
 
 
 # --------------------------------------------------------------------------- #
@@ -121,9 +121,9 @@ def test_inject_section_multiple_blocks_raises(tmp_path: Path) -> None:
 
 def test_inject_framework_placeholder_branch(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
-    path.write_text(_SEED_WITH_PLACEHOLDERS)
+    path.write_text(_SEED_WITH_PLACEHOLDERS, encoding="utf-8")
     inject_framework_subsection(path, "plain", _fw_block("plain"))
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "[FRAMEWORK_SECTION_AUTO_INSERTED]" not in text
     assert _fw_block("plain") in text
     # Agent placeholder untouched.
@@ -132,10 +132,10 @@ def test_inject_framework_placeholder_branch(tmp_path: Path) -> None:
 
 def test_inject_framework_replace_by_name(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
-    path.write_text(_SEED_WITH_PLACEHOLDERS)
+    path.write_text(_SEED_WITH_PLACEHOLDERS, encoding="utf-8")
     inject_framework_subsection(path, "plain", _fw_block("plain", "v1"))
     inject_framework_subsection(path, "plain", _fw_block("plain", "v2"))
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "v1" not in text
     assert "v2" in text
     # Exactly one plain block (replaced, not duplicated).
@@ -144,11 +144,11 @@ def test_inject_framework_replace_by_name(tmp_path: Path) -> None:
 
 def test_inject_framework_append_after_last(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
-    path.write_text(_SEED_WITH_PLACEHOLDERS)
+    path.write_text(_SEED_WITH_PLACEHOLDERS, encoding="utf-8")
     inject_framework_subsection(path, "plain", _fw_block("plain"))
     # Placeholder gone; a *different* framework must append after the last block.
     inject_framework_subsection(path, "openspec", _fw_block("openspec"))
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert text.count("<!-- keepsail framework: plain -->") == 1
     assert text.count("<!-- keepsail framework: openspec -->") == 1
     # openspec appended AFTER plain.
@@ -162,9 +162,9 @@ def test_inject_framework_append_after_last(tmp_path: Path) -> None:
 
 def test_inject_agent_placeholder_branch(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
-    path.write_text(_SEED_WITH_PLACEHOLDERS)
+    path.write_text(_SEED_WITH_PLACEHOLDERS, encoding="utf-8")
     inject_agent_subsection(path, "claude-code", _agent_block("claude-code"))
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "[AGENT_SECTION_AUTO_INSERTED]" not in text
     assert _agent_block("claude-code") in text
 
@@ -175,9 +175,9 @@ def test_inject_agent_first_install_replaces_no_agent_placeholder(tmp_path: Path
     path = tmp_path / "AGENTS.md"
     # Simulate post-init state: agent placeholder already turned into no-agent.
     seed = _SEED_WITH_PLACEHOLDERS.replace("[AGENT_SECTION_AUTO_INSERTED]", _NO_AGENT)
-    path.write_text(seed)
+    path.write_text(seed, encoding="utf-8")
     inject_agent_subsection(path, "claude-code", _agent_block("claude-code"))
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert _NO_AGENT not in text
     assert _agent_block("claude-code") in text
     assert "[AGENT_SECTION_AUTO_INSERTED]" not in text
@@ -186,10 +186,10 @@ def test_inject_agent_first_install_replaces_no_agent_placeholder(tmp_path: Path
 def test_inject_agent_replace_by_name(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
     seed = _SEED_WITH_PLACEHOLDERS.replace("[AGENT_SECTION_AUTO_INSERTED]", _NO_AGENT)
-    path.write_text(seed)
+    path.write_text(seed, encoding="utf-8")
     inject_agent_subsection(path, "claude-code", _agent_block("claude-code", "v1"))
     inject_agent_subsection(path, "claude-code", _agent_block("claude-code", "v2"))
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "v1" not in text
     assert "v2" in text
     assert text.count("<!-- keepsail agent: claude-code -->") == 1
@@ -198,10 +198,10 @@ def test_inject_agent_replace_by_name(tmp_path: Path) -> None:
 def test_inject_agent_append_after_last(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
     seed = _SEED_WITH_PLACEHOLDERS.replace("[AGENT_SECTION_AUTO_INSERTED]", _NO_AGENT)
-    path.write_text(seed)
+    path.write_text(seed, encoding="utf-8")
     inject_agent_subsection(path, "claude-code", _agent_block("claude-code"))
     inject_agent_subsection(path, "cursor", _agent_block("cursor"))
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert text.count("<!-- keepsail agent: claude-code -->") == 1
     assert text.count("<!-- keepsail agent: cursor -->") == 1
     assert text.index("agent: claude-code") < text.index("agent: cursor")
@@ -221,9 +221,9 @@ def test_remove_framework_removes_named_block_preserves_others(tmp_path: Path) -
         + _fw_block("openspec")
         + "\nUser tail.\n"
     )
-    path.write_text(body)
+    path.write_text(body, encoding="utf-8")
     remove_subsection(path, "framework", "plain")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "framework: plain" not in text
     assert "framework: openspec" in text
     assert text.startswith("# Top\n")
@@ -234,9 +234,9 @@ def test_remove_framework_removes_named_block_preserves_others(tmp_path: Path) -
 
 def test_remove_framework_no_placeholder_restored(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
-    path.write_text("# Top\n\n" + _fw_block("plain"))
+    path.write_text("# Top\n\n" + _fw_block("plain"), encoding="utf-8")
     remove_subsection(path, "framework", "plain")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "framework: plain" not in text
     # Framework NEVER restores any placeholder.
     assert "[FRAMEWORK_SECTION_AUTO_INSERTED]" not in text
@@ -245,9 +245,9 @@ def test_remove_framework_no_placeholder_restored(tmp_path: Path) -> None:
 
 def test_remove_last_agent_restores_no_agent_placeholder(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
-    path.write_text("# Top\n\n" + _agent_block("claude-code") + "\nUser tail.\n")
+    path.write_text("# Top\n\n" + _agent_block("claude-code") + "\nUser tail.\n", encoding="utf-8")
     remove_subsection(path, "agent", "claude-code")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "agent: claude-code" not in text
     # Last agent removed -> no-agent placeholder restored as the anchor.
     assert _NO_AGENT in text
@@ -257,9 +257,10 @@ def test_remove_last_agent_restores_no_agent_placeholder(tmp_path: Path) -> None
 
 def test_remove_agent_with_remaining_does_not_restore_placeholder(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
-    path.write_text("# Top\n\n" + _agent_block("claude-code") + "\n" + _agent_block("cursor"))
+    path.write_text("# Top\n\n" + _agent_block("claude-code") + "\n" + _agent_block("cursor"),
+                    encoding="utf-8")
     remove_subsection(path, "agent", "claude-code")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "agent: claude-code" not in text
     assert "agent: cursor" in text
     # Agents still remain -> no placeholder.
@@ -284,9 +285,9 @@ def test_remove_absent_file_is_noop(tmp_path: Path) -> None:
 def test_remove_absent_block_is_noop(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
     original = "# Top\n\n" + _fw_block("openspec")
-    path.write_text(original)
+    path.write_text(original, encoding="utf-8")
     remove_subsection(path, "framework", "plain")
-    assert path.read_text() == original
+    assert path.read_text(encoding="utf-8") == original
 
 
 # --------------------------------------------------------------------------- #
@@ -367,14 +368,14 @@ def test_section_present_absent_file_is_false(tmp_path: Path) -> None:
 def test_section_present_file_with_section_is_true(tmp_path: Path) -> None:
     """A file carrying an outer keepsail section block → True."""
     path = tmp_path / "AGENTS.md"
-    path.write_text(_SEED_WITH_PLACEHOLDERS)
+    path.write_text(_SEED_WITH_PLACEHOLDERS, encoding="utf-8")
     assert section_present(path) is True
 
 
 def test_section_present_file_without_section_is_false(tmp_path: Path) -> None:
     """A file with only user content (no keepsail markers) → False."""
     path = tmp_path / "AGENTS.md"
-    path.write_text("# My project\n\nJust user prose, no markers.\n")
+    path.write_text("# My project\n\nJust user prose, no markers.\n", encoding="utf-8")
     assert section_present(path) is False
 
 
@@ -392,20 +393,20 @@ def test_inject_section_orphan_begin_marker_raises(tmp_path: Path) -> None:
         "<!-- keepsail section begin · v0.0.1 · DO NOT EDIT MANUALLY -->\n"
         "user notes that must survive\n"
     )
-    path.write_text(original)
+    path.write_text(original, encoding="utf-8")
     with pytest.raises(AgentsMdInjectionError, match="unbalanced"):
         inject_section(path, "whatever")
-    assert path.read_text() == original  # untouched on raise
+    assert path.read_text(encoding="utf-8") == original  # untouched on raise
 
 
 def test_inject_section_orphan_end_marker_raises(tmp_path: Path) -> None:
     """A lone `section end` with no matching begin is equally ambiguous → raise."""
     path = tmp_path / "AGENTS.md"
     original = "# My project\n\n<!-- keepsail section end -->\nstuff\n"
-    path.write_text(original)
+    path.write_text(original, encoding="utf-8")
     with pytest.raises(AgentsMdInjectionError, match="unbalanced"):
         inject_section(path, "whatever")
-    assert path.read_text() == original
+    assert path.read_text(encoding="utf-8") == original
 
 
 def test_inject_section_non_utf8_raises_domain_error(tmp_path: Path) -> None:
@@ -437,18 +438,18 @@ def test_roundtrip_inject_remove_reinject_agent(tmp_path: Path) -> None:
     path = tmp_path / "AGENTS.md"
     # init-like seed: placeholder already consumed into the no-agent marker.
     seed = _SEED_WITH_PLACEHOLDERS.replace("[AGENT_SECTION_AUTO_INSERTED]", _NO_AGENT)
-    path.write_text(seed)
+    path.write_text(seed, encoding="utf-8")
 
     inject_agent_subsection(path, "claude-code", _agent_block("claude-code"))
-    assert "agent: claude-code" in path.read_text()
+    assert "agent: claude-code" in path.read_text(encoding="utf-8")
 
     remove_subsection(path, "agent", "claude-code")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     assert "agent: claude-code" not in text
     assert _NO_AGENT in text  # anchor restored
 
     # Re-install must succeed (branch (2) anchors on the restored placeholder).
     inject_agent_subsection(path, "claude-code", _agent_block("claude-code"))
-    final = path.read_text()
+    final = path.read_text(encoding="utf-8")
     assert final.count("<!-- keepsail agent: claude-code -->") == 1
     assert _NO_AGENT not in final

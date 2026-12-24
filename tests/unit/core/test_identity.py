@@ -50,7 +50,7 @@ def test_git_seam_swallows_nonzero(monkeypatch):
         stderr = "not a git repo"
 
     monkeypatch.setattr(
-        "keepsail.core.identity.subprocess.run", lambda *a, **k: _P()
+        "keepsail.core.program_output.subprocess.run", lambda *a, **k: _P()
     )
     assert _git_config_email(Path(".")) is None
 
@@ -59,7 +59,7 @@ def test_git_seam_swallows_missing_binary(monkeypatch):
     def _boom(*a, **k):
         raise FileNotFoundError("git")
 
-    monkeypatch.setattr("keepsail.core.identity.subprocess.run", _boom)
+    monkeypatch.setattr("keepsail.core.program_output.subprocess.run", _boom)
     assert _git_config_email(Path(".")) is None
 
 
@@ -70,7 +70,7 @@ def test_git_seam_strips_and_blank_is_none(monkeypatch):
         stderr = ""
 
     monkeypatch.setattr(
-        "keepsail.core.identity.subprocess.run", lambda *a, **k: _P()
+        "keepsail.core.program_output.subprocess.run", lambda *a, **k: _P()
     )
     assert _git_config_email(Path(".")) is None
 
@@ -82,6 +82,6 @@ def test_git_seam_returns_stripped_email(monkeypatch):
         stderr = ""
 
     monkeypatch.setattr(
-        "keepsail.core.identity.subprocess.run", lambda *a, **k: _P()
+        "keepsail.core.program_output.subprocess.run", lambda *a, **k: _P()
     )
     assert _git_config_email(Path(".")) == "dev@example.com"

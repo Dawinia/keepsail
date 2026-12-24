@@ -100,7 +100,7 @@ def _agents_md(ws: Path) -> Path:
 
 def _hook_commands(ws: Path, event: str) -> list[str]:
     """Every hook command string registered under ``hooks.<event>``."""
-    data = json.loads(_settings_path(ws).read_text())
+    data = json.loads(_settings_path(ws).read_text(encoding="utf-8"))
     commands: list[str] = []
     for entry in data.get("hooks", {}).get(event, []):
         for hook in entry.get("hooks", []):
@@ -117,7 +117,7 @@ def _prepopulate_settings(ws: Path) -> None:
     """Write a user's existing `.claude/settings.local.json` BEFORE init/install."""
     path = _settings_path(ws)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(_USER_SETTINGS, indent=2) + "\n")
+    path.write_text(json.dumps(_USER_SETTINGS, indent=2) + "\n", encoding="utf-8")
 
 
 def _init(ws: Path):
@@ -154,7 +154,7 @@ def test_init_then_install_lands_hooks_backup_and_agents_md(tmp_path: Path) -> N
     #    section + plain framework block + the no-agent anchor).
     init_result = _init(tmp_path)
     assert init_result.exit_code == 0, init_result.output
-    agents_after_init = _agents_md(tmp_path).read_text()
+    agents_after_init = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert _NO_AGENT_ANCHOR in agents_after_init
     assert "keepsail section begin" in agents_after_init
     assert "keepsail framework: plain" in agents_after_init
@@ -174,7 +174,7 @@ def test_init_then_install_lands_hooks_backup_and_agents_md(tmp_path: Path) -> N
     assert expected_pre_tool_use in pre_tool_use
     assert expected_session_start in session_start
     # The SessionStart entry carries no tool matcher (fires on all session sources).
-    settings = json.loads(_settings_path(tmp_path).read_text())
+    settings = json.loads(_settings_path(tmp_path).read_text(encoding="utf-8"))
     assert "matcher" not in settings["hooks"]["SessionStart"][0]
 
     # 4a (cont). The user's pre-existing hook + unrelated top-level key survive.
@@ -185,12 +185,12 @@ def test_init_then_install_lands_hooks_backup_and_agents_md(tmp_path: Path) -> N
     #     integration layer) — and it captures the pristine user file.
     backups = _backups(tmp_path)
     assert backups, "expected a settings.local.json.keepsail-backup.* on prepopulated install"
-    earliest = json.loads(backups[0].read_text())
+    earliest = json.loads(backups[0].read_text(encoding="utf-8"))
     assert earliest == _USER_SETTINGS, "earliest backup must be the pristine user settings"
 
     # 4c. AGENTS.md: the no-agent anchor is consumed by the real claude-code block;
     #     no [AGENT_SECTION_AUTO_INSERTED] literal anywhere; outer + framework kept.
-    agents = _agents_md(tmp_path).read_text()
+    agents = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert _CLAUDE_BEGIN in agents
     assert _CLAUDE_END in agents
     assert _NO_AGENT_ANCHOR not in agents
@@ -205,7 +205,7 @@ def test_init_then_install_lands_hooks_backup_and_agents_md(tmp_path: Path) -> N
     assert _hook_commands(tmp_path, "SessionStart").count(expected_session_start) == 1
     # The user's hook is still the only OTHER PreToolUse command (not duplicated).
     assert _hook_commands(tmp_path, "PreToolUse").count(_USER_HOOK_COMMAND) == 1
-    agents_again = _agents_md(tmp_path).read_text()
+    agents_again = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert agents_again.count(_CLAUDE_BEGIN) == 1
     assert agents_again.count(_CLAUDE_END) == 1
 
@@ -233,11 +233,11 @@ def test_init_install_uninstall_restores_pristine_settings_and_anchor(
 
     # settings.local.json restored to the exact pristine user state (both hooks gone,
     # user hook + unrelated key intact).
-    restored = json.loads(_settings_path(tmp_path).read_text())
+    restored = json.loads(_settings_path(tmp_path).read_text(encoding="utf-8"))
     assert restored == _USER_SETTINGS
 
     # AGENTS.md: claude-code block removed, no-agent anchor restored, framework kept.
-    agents = _agents_md(tmp_path).read_text()
+    agents = _agents_md(tmp_path).read_text(encoding="utf-8")
     assert _CLAUDE_BEGIN not in agents
     assert _CLAUDE_END not in agents
     assert _NO_AGENT_ANCHOR in agents

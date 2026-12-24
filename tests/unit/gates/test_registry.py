@@ -57,7 +57,7 @@ def test_load_returns_empty_when_yaml_missing(tmp_path: Path) -> None:
 
 def test_register_builtin_then_load(tmp_path: Path) -> None:
     yml = tmp_path / "gates.yaml"
-    yml.write_text(yaml.safe_dump({"gates": ["stub-gate"]}))
+    yml.write_text(yaml.safe_dump({"gates": ["stub-gate"]}), encoding="utf-8")
     gates = load_gates(yml)
     assert len(gates) == 1
     assert isinstance(gates[0], _StubGate)
@@ -67,7 +67,7 @@ def test_load_skips_unknown_builtin_with_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     yml = tmp_path / "gates.yaml"
-    yml.write_text(yaml.safe_dump({"gates": ["typo-gate"]}))
+    yml.write_text(yaml.safe_dump({"gates": ["typo-gate"]}), encoding="utf-8")
     with caplog.at_level(logging.WARNING):
         gates = load_gates(yml)
     assert gates == []
@@ -105,7 +105,7 @@ def test_plugin_entry_is_rejected_without_executing(tmp_path: Path) -> None:
 
 def test_load_rejects_non_list_entries(tmp_path: Path) -> None:
     yml = tmp_path / "gates.yaml"
-    yml.write_text(yaml.safe_dump({"gates": 42}))
+    yml.write_text(yaml.safe_dump({"gates": 42}), encoding="utf-8")
     with pytest.raises(ValueError, match="must be a list"):
         load_gates(yml)
 
@@ -114,7 +114,7 @@ def test_load_rejects_non_mapping_top_level(tmp_path: Path) -> None:
     """A valid-but-non-mapping top level (bare list/scalar) → ValueError, not a
     leaked AttributeError from `cfg.get(...)`."""
     yml = tmp_path / "gates.yaml"
-    yml.write_text("- a\n- b\n")
+    yml.write_text("- a\n- b\n", encoding="utf-8")
     with pytest.raises(ValueError, match="top level must be a mapping"):
         load_gates(yml)
 

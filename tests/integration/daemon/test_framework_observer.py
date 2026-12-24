@@ -41,7 +41,7 @@ def _events(ws: Path) -> list[dict[str, Any]]:
     """Every event in the per-Change logs (.harness/changes/<id>/events.jsonl)."""
     return [json.loads(line)
             for path in sorted((ws / ".harness" / "changes").glob("*/events.jsonl"))
-            for line in path.read_text().splitlines() if line.strip()]
+            for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def _make_openspec_workspace(ws: Path) -> None:

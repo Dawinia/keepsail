@@ -236,7 +236,7 @@ class TestEditPrBody:
             # Read the file before it gets deleted
             body_file_idx = args.index("--body-file")
             path = args[body_file_idx + 1]
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 written_content.append(f.read())
             return _completed()
 

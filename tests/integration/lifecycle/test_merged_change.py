@@ -214,6 +214,7 @@ def _bash() -> str:
 
 def _run_as_printed(command: str, cwd: Path, shell: list[str]) -> None:
     result = subprocess.run([*shell, command], cwd=cwd, capture_output=True, text=True,
+                            encoding="utf-8",
                             env={**os.environ, "PATH": _path_without_keepsail()})
     assert result.returncode == 0, (command, result.stdout, result.stderr)
 

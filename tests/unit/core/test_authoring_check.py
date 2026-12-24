@@ -26,7 +26,8 @@ def _write_decision(root: Path, id: str, check: str, authoring: bool):
     (d / f"{id}.md").write_text(
         f"---\nid: {id}\nstatus: ratified\n{at}---\n"
         f"body\n```check\n{check}\n```\n"
-        f"```counterexample path=src/_ce.py\nx = 1\n```\n"
+        f"```counterexample path=src/_ce.py\nx = 1\n```\n",
+        encoding="utf-8",
     )
 
 
@@ -51,7 +52,8 @@ def test_not_opted_in_is_skipped(tmp_path: Path):
 def test_superseded_opted_in_check_is_skipped(tmp_path: Path):
     _write_decision(tmp_path, "d-old", check="false", authoring=True)
     path = tmp_path / "docs" / "knowledge" / "d-old.md"
-    path.write_text(path.read_text().replace("status: ratified", "status: superseded"))
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("status: ratified", "status: superseded"), encoding="utf-8")
     assert run_authoring_check(tmp_path).violations == []
 
 
@@ -80,7 +82,8 @@ def test_integrity_violated_decision_is_skipped(tmp_path: Path):
         ```counterexample path=src/_ce.py
         x = 1
         ```
-        """)
+        """),
+        encoding="utf-8",
     )
     assert run_authoring_check(tmp_path).violations == []
 
@@ -88,7 +91,7 @@ def test_integrity_violated_decision_is_skipped(tmp_path: Path):
 def test_core_module_is_adapter_free():
     import keepsail.core.authoring_check as m
 
-    src = Path(m.__file__).read_text()
+    src = Path(m.__file__).read_text(encoding="utf-8")
     assert "adapters" not in src  # core must not import the adapter layer (core-is-base)
 
 

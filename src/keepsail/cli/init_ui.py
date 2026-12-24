@@ -27,6 +27,7 @@ from keepsail.cli.init_plan import (
     ReviewWrite,
     build_init_plan,
 )
+from keepsail.core.streams import is_terminal
 
 TextInput = Callable[[str], str]
 TextOutput = Callable[[str], None]
@@ -51,13 +52,6 @@ def _supports_unicode(encoding: str | None) -> bool:
     except (LookupError, UnicodeEncodeError):
         return False
     return True
-
-
-def _safe_isatty(stream: IO[str]) -> bool:
-    try:
-        return bool(stream.isatty())
-    except Exception:
-        return False
 
 
 def _safe_encoding(stream: IO[str]) -> str | None:
@@ -107,8 +101,8 @@ def detect_runtime_terminal_capabilities(
     """Capture real streams/environment once while remaining directly injectable."""
 
     return detect_terminal_capabilities(
-        stdin_tty=_safe_isatty(stdin),
-        stdout_tty=_safe_isatty(stdout),
+        stdin_tty=is_terminal(stdin),
+        stdout_tty=is_terminal(stdout),
         term=environ.get("TERM"),
         no_color="NO_COLOR" in environ,
         encoding=_safe_encoding(stdout),

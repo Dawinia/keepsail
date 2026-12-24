@@ -50,7 +50,8 @@ def test_automatic_coverage_tracks_git_and_workspace_without_unrelated_untracked
     from keepsail.core.approval import implementation_coverage, validate_generated_coverage
 
     def git(*args):
-        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True,
+                                       encoding="utf-8").strip()
 
     git("init", "-q", "-b", "main")
     git("config", "user.email", "test@example.com")
@@ -76,8 +77,8 @@ def test_automatic_coverage_tracks_git_and_workspace_without_unrelated_untracked
         (tmp_path / name).write_text("new\n", encoding="utf-8")
     attestations = tmp_path / ".harness/attestations"
     attestations.mkdir(parents=True)
-    (attestations / "a.jsonl").write_text("{}\n")
-    (attestations / "tool.py").write_text("pass\n")
+    (attestations / "a.jsonl").write_text("{}\n", encoding="utf-8")
+    (attestations / "tool.py").write_text("pass\n", encoding="utf-8")
     git("add", "staged.py", ".harness/attestations")
     coverage, basis = implementation_coverage(tmp_path, include_paths=["include me.py"])
     assert {row["path"] for row in coverage} == {
@@ -131,7 +132,8 @@ def test_recognition_can_be_loaded_from_a_trusted_git_ref(tmp_path: Path) -> Non
     )
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-qm", "recognition"], cwd=tmp_path, check=True)
-    ref = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    ref = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True,
+                                  encoding="utf-8").strip()
 
     (harness / "review-recognition.yaml").write_text(
         policy["version"] + "\nenabled: false\n", encoding="utf-8"
@@ -249,7 +251,8 @@ def test_code_subject_contains_rename_mode_and_blob_identity(tmp_path: Path) -> 
     old.write_text("x = 1\n", encoding="utf-8")
     subprocess.run(["git", "add", "old.py"], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-qm", "base"], cwd=tmp_path, check=True)
-    base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+    base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True,
+                                   encoding="utf-8").strip()
     old.rename(tmp_path / "new.py")
     (tmp_path / "new.py").write_text("x = 1\n", encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
@@ -282,14 +285,16 @@ def test_code_subject_uses_merge_base_when_target_branch_advances(tmp_path: Path
     subprocess.run(["git", "add", "shared.py"], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-qm", "candidate change"], cwd=tmp_path, check=True)
     candidate_head = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True,
+        encoding="utf-8",
     ).strip()
     subprocess.run(["git", "checkout", "main", "-q"], cwd=tmp_path, check=True)
     (tmp_path / "target-only.py").write_text("target = True\n", encoding="utf-8")
     subprocess.run(["git", "add", "target-only.py"], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-qm", "target branch advanced"], cwd=tmp_path, check=True)
     advanced_base = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True,
+        encoding="utf-8",
     ).strip()
     subprocess.run(["git", "checkout", "candidate", "-q"], cwd=tmp_path, check=True)
 
@@ -303,7 +308,8 @@ def test_code_subject_uses_merge_base_when_target_branch_advances(tmp_path: Path
     )
 
     merge_base = subprocess.check_output(
-        ["git", "merge-base", advanced_base, candidate_head], cwd=tmp_path, text=True
+        ["git", "merge-base", advanced_base, candidate_head], cwd=tmp_path, text=True,
+        encoding="utf-8",
     ).strip()
     assert subject["base"] == merge_base
     assert [row["path"] for row in subject["manifest"]] == ["shared.py"]
@@ -341,7 +347,8 @@ def test_base_lookup_finds_environment_git_dir_after_non_repository(tmp_path, mo
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
     subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
                     "commit", "--allow-empty", "-qm", "base"], cwd=repo, check=True)
-    expected = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    expected = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True,
+                                       encoding="utf-8").strip()
     monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
     assert resolve_contract_base(outside) == expected
     monkeypatch.delenv("GIT_DIR")
@@ -359,7 +366,8 @@ def test_base_lookup_finds_environment_git_dir_after_non_repository(tmp_path, mo
 
 def test_base_lookup_is_bounded_and_tracks_live_ref_priority(tmp_path, monkeypatch):
     def git(*args):
-        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True,
+                                       encoding="utf-8").strip()
 
     git("init", "-q", "-b", "main")
     git("config", "user.email", "test@example.com")
@@ -482,14 +490,16 @@ def test_recognition_contract_uses_default_remote_head_and_skips_disabled_ref(
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-qm", "enabled main"], cwd=tmp_path, check=True)
     main_commit = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True,
+        encoding="utf-8",
     ).strip()
 
     path.write_text("version: review-recognition/v1\nenabled: false\n", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-qm", "disabled remote"], cwd=tmp_path, check=True)
     disabled_commit = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True,
+        encoding="utf-8",
     ).strip()
     subprocess.run(
         ["git", "update-ref", "refs/remotes/origin/main", disabled_commit],
@@ -506,10 +516,11 @@ def test_recognition_contract_uses_default_remote_head_and_skips_disabled_ref(
     assert recognition_contract_active(tmp_path) is True
 
     # Enumeration can fail on a corrupt ref while the trusted main stays readable.
-    (tmp_path / ".git/refs/remotes/origin/HEAD").write_text("f" * 40 + "\n")
+    (tmp_path / ".git/refs/remotes/origin/HEAD").write_text("f" * 40 + "\n", encoding="utf-8")
     assert subprocess.check_output(
         ["git", "rev-parse", "--verify", "refs/heads/main^{commit}"],
         cwd=tmp_path, text=True,
+        encoding="utf-8",
     ).strip() == main_commit
     with pytest.raises(ApprovalError, match="trusted baseline refs"):
         recognition_contract_active(tmp_path)
