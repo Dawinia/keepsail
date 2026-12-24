@@ -124,21 +124,31 @@ def _in_harness(path: str) -> bool:
     return path.startswith(_HARNESS) and "/" not in path[len(_HARNESS):]
 
 
-def _ls_tree(root: Path, commit: str, path: str) -> bytes:
-    """Raw ``ls-tree -z`` output for one path; a ``.harness/`` child uses the subtree listing."""
-    def run(target: str) -> bytes:
-        return subprocess.run(["git", "ls-tree", "-z", commit, "--", target], cwd=root,
-                              capture_output=True, check=True).stdout
+def _run_ls_tree(root: Path, commit: str, target: str) -> bytes:
+    return subprocess.run(["git", "ls-tree", "-z", commit, "--", target], cwd=root,
+                          capture_output=True, check=True).stdout
 
-    cacheable = is_object_id(commit) and active_cache() is not None
-    if cacheable and _in_harness(path):
-        listing = memoized(("harness-tree", root_key(root), commit),
-                           lambda: run(_HARNESS), cacheable=True, root=root)
-        encoded = path.encode("utf-8")
-        return b"".join(entry + b"\0" for entry in listing.split(b"\0")
-                        if entry and entry.split(b"\t", 1)[-1] == encoded)
-    return memoized(("ls-tree", root_key(root), commit, path), lambda: run(path),
-                    cacheable=cacheable, root=root)
+
+def _ls_tree_alone(root: Path, commit: str, path: str) -> bytes:
+    """Raw ``ls-tree -z`` output of a query for this path and nothing else."""
+    return memoized(("ls-tree", root_key(root), commit, path),
+                    partial(_run_ls_tree, root, commit, path),
+                    cacheable=is_object_id(commit), root=root)
+
+
+def _ls_tree(root: Path, commit: str, path: str) -> bytes:
+    """Raw ``ls-tree -z`` output for one path; a ``.harness/`` child uses the subtree listing.
+
+    The subtree listing names every child, so it is searched for PATH: entries for other
+    paths are expected there and say nothing about whether Git answered as asked.
+    """
+    if not (is_object_id(commit) and active_cache() is not None and _in_harness(path)):
+        return _ls_tree_alone(root, commit, path)
+    listing = memoized(("harness-tree", root_key(root), commit),
+                       partial(_run_ls_tree, root, commit, _HARNESS), cacheable=True, root=root)
+    encoded = path.encode("utf-8")
+    return b"".join(entry + b"\0" for entry in listing.split(b"\0")
+                    if entry and entry.split(b"\t", 1)[-1] == encoded)
 
 
 def _queries(paths: list[str]) -> Iterator[tuple[str, ...]]:
@@ -156,12 +166,14 @@ def _queries(paths: list[str]) -> Iterator[tuple[str, ...]]:
         yield tuple(group)
 
 
-def _ls_tree_many(root: Path, commit: str, paths: list[str]) -> dict[str, bytes]:
-    """What ``_ls_tree`` returns for each path, with one Git process per group of paths.
+def _ls_tree_many(root: Path, commit: str, paths: list[str], *,
+                  in_operation: bool) -> dict[str, bytes]:
+    """The ``ls-tree`` output for each path, with one Git process per group of paths.
 
     Git answers a group with the entries asked for and nothing else, so anything else is
     refused.  That holds for plain paths of which none contains another; the few others
     (a directory asked for together with a file inside it) are asked for one by one.
+    The ``.harness/`` subtree listing is used only in an operation, where other reads share it.
     """
     def run(group: tuple[str, ...]) -> bytes:
         done = subprocess.run(["git", "ls-tree", "-z", commit, "--", *group], cwd=root,
@@ -172,9 +184,11 @@ def _ls_tree_many(root: Path, commit: str, paths: list[str]) -> dict[str, bytes]
         return done.stdout
 
     cache = active_cache()
-    shared = cache is not None and is_object_id(commit) and cache.stable(root)
+    shared = (in_operation and cache is not None and is_object_id(commit)
+              and cache.stable(root))
+    one = _ls_tree if in_operation else _ls_tree_alone
     parents = {parent.as_posix() for path in paths for parent in PurePosixPath(path).parents}
-    listed = {path: _ls_tree(root, commit, path) for path in paths
+    listed = {path: one(root, commit, path) for path in paths
               if (shared and _in_harness(path)) or path in parents
               or PurePosixPath(path).as_posix() != path}
     for group in _queries([path for path in paths if path not in listed]):
@@ -271,23 +285,24 @@ def regular_blob_texts(root: Path, commit: str, paths: list[str]) -> dict[str, s
     """Read several committed UTF-8 regular blobs, in the order of PATHS.
 
     The number of Git processes does not grow with the number of paths, except that paths
-    too long for one command line are listed in several queries.  The checks are those of
-    ``regular_blob_text``.
+    too long for one command line are listed in several queries.  Each path is checked as
+    by ``regular_blob_text``; besides, a group's listing may hold only what was asked for,
+    and outside an operation ``cat-file`` must end cleanly.
     """
     if not paths or len(set(paths)) != len(paths):
         raise ApprovalError("committed policy input paths must be non-empty and unique")
     texts: dict[str, str] = {}
-    outside = active_cache() is None
+    in_operation = active_cache() is not None
     with git_fact_scope() as cache:  # the current operation's, or one for this read alone
         with _failing_closed("committed policy inputs"):
-            listed = _ls_tree_many(root, commit, paths)
+            listed = _ls_tree_many(root, commit, paths, in_operation=in_operation)
         for path in paths:
             with _failing_closed(f"committed policy input {path}"):
                 data = _listed_blob(root, path, listed[path])
             if data is None:
                 raise ApprovalError(f"committed policy input is missing: {path}")
             texts[path] = _utf8(path, data)
-        if outside:  # nothing reads after this, so the whole answer can be checked
+        if not in_operation:  # nothing reads after this, so the whole answer can be checked
             reader = cache.resource(root_key(root), lambda: _BatchReader(root))
             if reader is not None:
                 reader.finish()

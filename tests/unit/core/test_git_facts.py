@@ -1,5 +1,6 @@
 """Operation-scoped reuse of immutable Git facts (plan C4)."""
 
+import re
 import subprocess
 import sys
 import threading
@@ -214,6 +215,7 @@ def test_batch_reads_name_what_is_wrong_with_a_path(repo, scoped):
         (["docs"], not_regular + "docs"),
         (["docs", "docs/good.md"], not_regular + "docs"),
         (["docs/good.md", "docs"], not_regular + "docs"),
+        ([".harness/nested/file.txt", ".harness/nested"], not_regular + ".harness/nested"),
         (["docs/good.md", "docs/link.md"], not_regular + "docs/link.md"),
         (["docs/good.md", "docs/bad.md"], "committed policy input is not UTF-8: docs/bad.md"),
         (["docs/good.md", "docs/good.md"], UNIQUE),
@@ -260,18 +262,17 @@ def test_a_batch_longer_than_a_command_line_is_split(repo, monkeypatch, scoped):
     assert 2 < calls.total < len(paths) / 10
 
 
-@pytest.mark.parametrize("scoped", [False, True])
-@pytest.mark.parametrize("spoil", [
-    lambda raw: raw + b"100644 blob " + b"a" * 40 + b"\tdocs/other.md\0",
-    lambda raw: raw + b"100644 blob " + b"a" * 40 + b"\0",
-    lambda raw: raw + raw,
-    lambda raw: raw[:-1],
-])
-def test_a_listing_that_does_not_answer_the_question_is_refused(repo, monkeypatch, scoped,
-                                                                spoil):
+NESTED, DIRECT = ".harness/nested/file.txt", ".harness/verification.yaml"
+CONTENT = {NESTED: "nested\n", DIRECT: "checks: []\n"}
+
+
+def in_operation(scoped):
     import contextlib
 
-    root, first, _ = repo
+    return git_fact_scope() if scoped else contextlib.nullcontext()
+
+
+def spoil_listings(monkeypatch, spoil):
     real = subprocess.run
 
     def run(args, *rest, **options):
@@ -281,29 +282,127 @@ def test_a_listing_that_does_not_answer_the_question_is_refused(repo, monkeypatc
         return done
 
     monkeypatch.setattr(subprocess, "run", run)
-    with git_fact_scope() if scoped else contextlib.nullcontext():
-        with pytest.raises(ApprovalError):
-            regular_blob_texts(root, first, [".harness/nested/file.txt"])
 
 
-@pytest.mark.parametrize("ending", ["print('extra')", "sys.exit(3)"])
-def test_a_read_outside_an_operation_requires_a_clean_end_of_cat_file(repo, monkeypatch,
-                                                                      ending):
-    root, first, _ = repo
-    path = ".harness/nested/file.txt"
-    script = f"import subprocess, sys; subprocess.run(['git', 'cat-file', '--batch']); {ending}"
+def stand_in(monkeypatch, subcommand, script):
+    """Run the Python SCRIPT, with Git's own arguments, in place of one Git subcommand."""
     real = subprocess.Popen
 
     class Popen(real):  # type: ignore[misc, valid-type]
         def __init__(self, args, *rest, **options):
-            if args[:2] == ["git", "cat-file"]:
-                args = [sys.executable, "-c", script]
+            if args[:2] == ["git", subcommand]:
+                args = [sys.executable, "-c", script, *args]
             super().__init__(args, *rest, **options)
 
-    assert regular_blob_texts(root, first, [path]) == {path: "nested\n"}
     monkeypatch.setattr(subprocess, "Popen", Popen)
-    with pytest.raises(ApprovalError):
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("path", [NESTED, DIRECT])
+@pytest.mark.parametrize("spoil", [
+    pytest.param(lambda raw: raw + b"100644 blob " + b"a" * 40 + b"\t.harness/zz.md\0",
+                 id="another entry"),
+    pytest.param(lambda raw: raw + b"100644 blob " + b"a" * 40 + b"\0", id="entry without a name"),
+    pytest.param(lambda raw: raw + b"junk\0", id="junk"),
+    pytest.param(lambda raw: raw[:-1], id="no final NUL"),
+])
+def test_a_listing_with_more_or_less_than_asked_is_refused(repo, monkeypatch, scoped, path,
+                                                           spoil):
+    root, first, _ = repo
+    spoil_listings(monkeypatch, spoil)
+    with in_operation(scoped):
+        if scoped and path == DIRECT:
+            # Found in the shared listing of all of .harness/, as before: only the entry
+            # for PATH itself is examined there.
+            assert regular_blob_texts(root, first, [path]) == {path: CONTENT[path]}
+            return
+        with pytest.raises(ApprovalError):
+            regular_blob_texts(root, first, [path])
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("path", [NESTED, DIRECT])
+@pytest.mark.parametrize("spoil", [
+    pytest.param(lambda raw: raw + raw, id="listed twice"),
+    pytest.param(lambda raw: raw.replace(b"100644 ", b"120000 "), id="symlink mode"),
+    pytest.param(lambda raw: raw.replace(b"100644 blob", b"160000 commit"), id="submodule"),
+    pytest.param(lambda raw: raw.replace(b" blob ", b" tree "), id="not a blob"),
+    pytest.param(lambda raw: raw.replace(b" blob ", b" blob x "), id="four fields"),
+    pytest.param(lambda raw: raw.replace(b" blob ", b" "), id="two fields"),
+    pytest.param(lambda raw: raw.replace(b"\t", b" "), id="no tab"),
+    pytest.param(lambda raw: re.sub(rb"blob \w+", b"blob " + b"b" * 40, raw), id="no such object"),
+    pytest.param(lambda raw: re.sub(rb"blob \w+", b"blob HEAD", raw), id="not an object id"),
+])
+def test_a_wrong_entry_for_the_path_is_refused_everywhere(repo, monkeypatch, scoped, path, spoil):
+    root, first, _ = repo
+    spoil_listings(monkeypatch, spoil)
+    with in_operation(scoped), pytest.raises(ApprovalError):
         regular_blob_texts(root, first, [path])
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("path", [NESTED, DIRECT])
+@pytest.mark.parametrize("status", [0, 3])
+def test_a_listing_that_git_ends_with_an_error_is_refused(repo, monkeypatch, scoped, path,
+                                                          status):
+    root, first, _ = repo
+    stand_in(monkeypatch, "ls-tree",
+             f"import subprocess, sys; subprocess.run(sys.argv[1:]); sys.exit({status})")
+    with in_operation(scoped):
+        if status == 0:
+            assert regular_blob_texts(root, first, [path]) == {path: CONTENT[path]}
+            return
+        with pytest.raises(ApprovalError):
+            regular_blob_texts(root, first, [path])
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("answer", [
+    pytest.param("head + b'\\n' + body", id="unchanged"),
+    pytest.param("b''", id="nothing"),
+    pytest.param("head", id="no line end"),
+    pytest.param("oid + b' missing\\n'", id="missing"),
+    pytest.param("b'c' * 40 + b' blob 7\\n' + body", id="another object"),
+    pytest.param("oid + b' tree 7\\n' + body", id="not a blob"),
+    pytest.param("oid + b' blob 7 x\\n' + body", id="four fields"),
+    pytest.param("oid + b' blob x\\n' + body", id="size is no number"),
+    pytest.param("oid + b' blob -1\\n' + body", id="negative size"),
+    pytest.param("oid + b' blob 9\\n' + body", id="size too large"),
+    pytest.param("oid + b' blob 6\\n' + body[:6] + b'x'", id="wrong terminator"),
+])
+def test_a_wrong_answer_from_cat_file_is_refused_everywhere(repo, monkeypatch, scoped, answer):
+    root, first, _ = repo
+    stand_in(monkeypatch, "cat-file", (
+        "import subprocess, sys\n"
+        "line = sys.stdin.buffer.readline()\n"
+        "raw = subprocess.run(sys.argv[1:], input=line, capture_output=True).stdout\n"
+        "head, body = raw.split(b'\\n', 1)\n"
+        "oid = line.strip()\n"
+        f"sys.stdout.buffer.write({answer})\n"))
+    with in_operation(scoped):
+        if answer.startswith("head + "):
+            assert regular_blob_texts(root, first, [NESTED]) == {NESTED: CONTENT[NESTED]}
+            return
+        with pytest.raises(ApprovalError):
+            regular_blob_texts(root, first, [NESTED])
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("path", [NESTED, DIRECT])
+@pytest.mark.parametrize("ending", ["print('extra')", "sys.exit(3)"])
+def test_a_read_outside_an_operation_requires_a_clean_end_of_cat_file(repo, monkeypatch, scoped,
+                                                                      path, ending):
+    root, first, _ = repo
+    stand_in(monkeypatch, "cat-file",
+             f"import subprocess, sys; subprocess.run(sys.argv[1:]); {ending}")
+    with in_operation(scoped):
+        if scoped:
+            # The operation's reader stays open for later reads, as before: each answer is
+            # checked when it is read, and how the process ends is not looked at.
+            assert regular_blob_texts(root, first, [path]) == {path: CONTENT[path]}
+            return
+        with pytest.raises(ApprovalError):
+            regular_blob_texts(root, first, [path])
 
 
 @pytest.mark.parametrize("scoped", [False, True])
