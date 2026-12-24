@@ -40,20 +40,20 @@ stage: plan
 
 ### TERMINAL 只有真终端才算终端
 
-凡是决定"能不能问人"的地方，都用同一个判断；Windows 上的 NUL 等字符设备不算终端。标准输入不是终端时，
+`init`、`policy enable`、`knowledge recognize`、`state switch` 判断能不能问人时，都用同一个判断；Windows 上的 NUL 等字符设备不算终端。标准输入不是终端时，
 `init` 按非交互方式运行；需要人确认的命令（`knowledge recognize`、`state switch`）拒绝执行，不写入。真终端上的行为不变。
 
 ### OUTPUT 管道输出为 UTF-8
 
-keepsail 的标准输出或标准错误不是终端时，写出 UTF-8，所有平台相同（owner 2026-12-24 决定）。用户显式设置的
+`keepsail` 与 `keepsail-hook` 的标准输出或标准错误不是终端时，写出 UTF-8，所有平台相同（owner 2026-12-24 决定）。用户显式设置的
 `PYTHONIOENCODING` 优先；其中只写错误处理方式（如 `:strict`）时，编码仍按这里的规则，标准输出用该处理方式。终端显示仍用终端自己的编码。没有显式设置时，字符编不出来不会使命令失败，改为转义显示。
 文档说明这一点，以及 PowerShell 管道的影响。
 
-### EXPLICIT 现有读写写明编码
+### EXPLICIT 修好找到的编码问题，并防止疏忽
 
-`src`、`tests`、`scripts` 现有的文本文件读写和子进程输出解读都写明编码，不取决于本地编码。外部程序的输出含非 UTF-8 字节时，
-走该调用已有的失败或降级路径，不抛出未处理的异常，Windows 与其他平台相同。
-必需检查里有一项测试，拦住没有写明编码的常见直接写法，用来防止疏忽。它只看代码写法，不保证没有遗漏。
+`src`、`tests`、`scripts` 里，编码测试和 Python 自带的编码警告报告出来的文本读写与子进程输出解读，都写明编码。
+`git`、`gh`、`claude --version` 和两个 adapter 读取的输出含非 UTF-8 字节时，验收第 4 条列出的调用走已有的失败或降级路径，不抛出未处理的异常。
+编码测试进入必需检查，拦住没有写明编码的常见直接写法。它只看代码写法；编码警告只覆盖测试走到的代码。两者都不保证没有遗漏。
 
 ### CI 在非 UTF-8 环境中运行
 
@@ -103,19 +103,20 @@ owner 看过变化后执行 `keepsail policy accept 2026-12-23-status-stdin-enco
 
 1. 改了 workflow 的 Change，带与不带 `--accept-candidate-workflows` 的有效确认各验一遍：`status`（读日志与读 summary 两条路径）和
    `report` 都显示一致，`done` 与 `attest` 对"确认是否一致"的判断也都通过；不带时，合并检查仍因没有接受候选 workflow 而拒绝其 CI 结论，
-   带时不因此拒绝。此后再改 workflow，两种确认在 `status` 和 `report` 都显示 STALE，`done` 拒绝；
-   `attest write` 因此没有可交付的 Change 而拒绝，已有的交付记录带着过期确认时，合并检查拒绝。本 Change 自己的确认用修好的版本显示为 matches。
+   带时不因此拒绝。此后再改 workflow，两种确认在 `status` 和 `report` 都显示 STALE，`done` 拒绝。
+   此时 Change 未完成，`attest write` 也拒绝；对确认本身的判断由合并检查证明：已有的交付记录带着过期确认时，它以"与重算的变化不一致"拒绝。本 Change 自己的确认用修好的版本显示为 matches。
 2. Windows 上标准输入为 NUL、没有设置 `CI` 时，`init`（含 GitHub 文件已存在的情况）不提问并完成，标准输入是一直开着的管道或管道里有内容时也一样；`knowledge recognize` 与 `state switch`
    拒绝且不写入，标准输出为 NUL 时同样拒绝。真终端仍被认作终端：Windows 上用真实控制台、POSIX 上用伪终端各验一次，`init` 在其中仍选择可提问的方式。
    `test_pre_tool_use_blocks_then_allows` 在同样条件下通过。`src` 里除公用判断外没有直接调用 `isatty` 的地方。
 3. 以下在 Windows 与 Ubuntu 的 CI 上都验证。在本地编码为 GBK 和 cp1252 的子进程里，标准输出与标准错误分别验证：含 ✓、→、中文的内容经管道得到正确的 UTF-8，退出码不受影响；
    `PYTHONIOENCODING` 指定编码时两者都按它输出，只写错误处理方式时按 OUTPUT 一节；流是终端时编码不变，编不出的字符转义显示而命令不失败；hook 的阻止消息经管道也是 UTF-8。
    文档已写明管道输出的编码与 PowerShell 的影响。
-4. `edit_pr_body` 交给 `gh` 的文件字节是 UTF-8；`git`、`gh` 输出含非 UTF-8 字节时，各调用走已有的失败或降级路径。
+4. `edit_pr_body` 交给 `gh` 的文件字节是 UTF-8。输出含非 UTF-8 字节时：`on-merge` 读合并提交标题、读取 `git` 用户邮箱得到"没有"；
+   读取某个提交中的文件、`gh` 的查看 PR、版本检查和仓库设置报各自已有的错误；`gh` 建 PR 与 `claude --version` 照常返回，解不开的字节显示为替换字符。
    在本地编码为 GBK 和 cp1252、没有设置 `PYTHONIOENCODING` 时，Claude Code 与 Codex 两个 adapter 的 `inject_context` 经真实的 `keepsail change resume`
    往返，含中文、✓、— 的上下文原样到达；子进程输出解不开时不抛异常，仍按"尽力而为"返回。
 5. 编码测试对它自带的违例样例逐个报告，对合规样例不报告；在 `src` 放入一个违例会失败，移除后通过；当前代码没有违例。
-   另外让 Python 自己报告（`PYTHONWARNDEFAULTENCODING=1`）跑一遍套件，除标准库自身外没有未写明编码的读写。
+   以 `PYTHONWARNDEFAULTENCODING=1` 在本机跑完整套件，除标准库自身外没有编码警告。
 6. 本机（GBK，不设 `PYTHONUTF8`）完整套件通过；PR 上的 `pytest-windows` 日志证明没有启用 UTF-8 模式且通过；
    与 Ubuntu 收集的测试只差原有平台规则排除的那些。
 7. test.yml 的差别只有 CI 一节的两处；push 与 PR 事件的 Ubuntu 版本仍是 3.10 与 3.13。
