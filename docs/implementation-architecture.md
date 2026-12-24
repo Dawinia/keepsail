@@ -131,8 +131,8 @@ Adapters keep the core framework- and agent-agnostic:
   `.harness/review-recognition.yaml` records whether the owner has recognized one
   concrete process, its version, accepted kinds, issuers, and evidence forms. It
   is disabled by default. `.harness/review-governance.yaml` and the gitignored
-  `.harness/review-profiles.local.yaml` remain historical configuration for old
-  streams; new Changes do not load them to choose producers or models. Once an
+  `.harness/review-profiles.local.yaml` are historical files that no command reads;
+  `init` leaves existing ones untouched. Once an
   owner enables a concrete recognition policy, `review import` validates the
   immutable plan/code subject, explicit approve/reject conclusion, and
   provenance. Keeping local locations out of the evidence is guidance; keepsail

@@ -104,8 +104,9 @@ otherwise `done` records the policy-bound no-review decision. An approval
 for an older subject cannot approve the new commit. A rejected plan still requires
 plan revision and recognized plan approval; code recovery cannot bypass it.
 
-`status` shows authority and current evidence. Historical reviewer governance,
-profiles, rounds, failures, skips and authorizations remain readable as history.
+`status` shows authority and current evidence. Events of the retired review rounds
+stay in the Change's log, where `event log` lists them; `status` and `report` show
+nothing from them, except that `report` counts their Change as active.
 Removed execution commands are described as retired in the CLI reference and
 cannot advance a new Change. See [Getting started](getting-started.md) for the
 current workflow and [Report semantics](reporting.md) for observation boundaries.

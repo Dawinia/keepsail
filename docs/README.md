@@ -20,8 +20,8 @@ Start here.
   full version of the README Quickstart).
 - [Concepts](concepts.md) — plan authority, recognized external review evidence,
   and the boundary between keepsail and external execution.
-- [Report semantics](reporting.md) — historical attempts, external conclusions,
-  usage coverage and the limits of finding metrics.
+- [Report semantics](reporting.md) — external review conclusions, usage and cost
+  coverage, and what the numbers do not show.
 - [Knowledge context](knowledge-context.md) — selected Codex revision, task binding,
   bounded retrieval, observable returns, recovery and independent-work checks.
 - [Adopting](adopting.md) — apply it to your own project: discover which

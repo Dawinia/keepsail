@@ -36,9 +36,7 @@ MODULES = ["keepsail.core.reducer", "keepsail.core.emit_validation",
            "keepsail.core.review_verdict", "keepsail.core.knowledge", "keepsail.cli.change",
            "keepsail.store._writer", "keepsail.core.transition_guard", "keepsail.core.events"]
 # Module-level mutable containers before C5 (captured from the pre-change tree).
-BASELINE_GLOBALS = {"keepsail.core.emit_validation": {"_HARD_PREREQ_EVENTS"},
-                    "keepsail.core.review_verdict": {"_DISPOSITIONS", "_SEVERITIES",
-                                                     "_SEVERITY_ORDER", "_STATUSES"}}
+BASELINE_GLOBALS = {"keepsail.core.emit_validation": {"_HARD_PREREQ_EVENTS"}}
 
 
 @pytest.fixture

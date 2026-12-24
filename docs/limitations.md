@@ -218,11 +218,10 @@ imports its retained evidence against the exact plan/code subject. See
 [Concepts](concepts.md).
 
 **Does the report measure all review costs or verification value?**
-No. It distinguishes historical issued runs/failures from imported conclusions;
-external evidence alone does not establish invocation counts. Usage and money
-are recorded subtotals with coverage, and missing values remain unknown.
-Structured historical finding dispositions are a limited metric, not total
-verification/CI value. See [Report semantics](reporting.md).
+No. It counts imported conclusions; external evidence alone does not establish
+invocation counts. Usage and money are recorded subtotals with coverage, and missing
+values remain unknown. None of it measures total verification/CI value. See
+[Report semantics](reporting.md).
 
 **Does it spawn or manage my coding agent?**
 No. Your agent calls keepsail; keepsail gates the agent. See
