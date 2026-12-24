@@ -260,6 +260,65 @@ def test_a_batch_longer_than_a_command_line_is_split(repo, monkeypatch, scoped):
     assert 2 < calls.total < len(paths) / 10
 
 
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("spoil", [
+    lambda raw: raw + b"100644 blob " + b"a" * 40 + b"\tdocs/other.md\0",
+    lambda raw: raw + b"100644 blob " + b"a" * 40 + b"\0",
+    lambda raw: raw + raw,
+    lambda raw: raw[:-1],
+])
+def test_a_listing_that_does_not_answer_the_question_is_refused(repo, monkeypatch, scoped,
+                                                                spoil):
+    import contextlib
+
+    root, first, _ = repo
+    real = subprocess.run
+
+    def run(args, *rest, **options):
+        done = real(args, *rest, **options)
+        if args[1] == "ls-tree":
+            done.stdout = spoil(done.stdout)
+        return done
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with git_fact_scope() if scoped else contextlib.nullcontext():
+        with pytest.raises(ApprovalError):
+            regular_blob_texts(root, first, [".harness/nested/file.txt"])
+
+
+@pytest.mark.parametrize("ending", ["print('extra')", "sys.exit(3)"])
+def test_a_read_outside_an_operation_requires_a_clean_end_of_cat_file(repo, monkeypatch,
+                                                                      ending):
+    root, first, _ = repo
+    path = ".harness/nested/file.txt"
+    script = f"import subprocess, sys; subprocess.run(['git', 'cat-file', '--batch']); {ending}"
+    real = subprocess.Popen
+
+    class Popen(real):  # type: ignore[misc, valid-type]
+        def __init__(self, args, *rest, **options):
+            if args[:2] == ["git", "cat-file"]:
+                args = [sys.executable, "-c", script]
+            super().__init__(args, *rest, **options)
+
+    assert regular_blob_texts(root, first, [path]) == {path: "nested\n"}
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    with pytest.raises(ApprovalError):
+        regular_blob_texts(root, first, [path])
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_a_workspace_below_the_top_of_its_work_tree_is_read_by_its_own_paths(repo, scoped):
+    import contextlib
+
+    root, first, _ = repo
+    names = ["nested/file.txt", "verification.yaml"]
+    with git_fact_scope() if scoped else contextlib.nullcontext():
+        assert regular_blob_texts(root / ".harness", first, names) == {
+            "nested/file.txt": "nested\n", "verification.yaml": "checks: []\n"}
+        with pytest.raises(ApprovalError, match=r"missing: \.harness/verification\.yaml"):
+            regular_blob_texts(root / ".harness", first, [".harness/verification.yaml"])
+
+
 def test_a_repeated_batch_is_not_asked_again(repo, monkeypatch):
     root, first, _ = repo
     nested = ".harness/nested/file.txt"

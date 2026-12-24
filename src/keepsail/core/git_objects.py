@@ -20,7 +20,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import IO, cast
 
 from keepsail.core.approval import ApprovalError
@@ -80,6 +80,21 @@ class _BatchReader:
             if len(data) != size + 1 or data[-1:] != b"\n":
                 raise ApprovalError("git cat-file --batch returned a truncated object")
             return fields[1], data[:size]
+
+    def finish(self) -> None:
+        """End the process and require that it ended cleanly with nothing left to read."""
+        process = self._process
+        with self._lock:
+            try:
+                cast(IO[bytes], process.stdin).close()
+                rest = cast(IO[bytes], process.stdout).read()
+                code = process.wait(timeout=10)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                raise ApprovalError(f"git cat-file --batch failed: {exc}") from exc
+        if rest:
+            raise ApprovalError("unexpected trailing committed blob response")
+        if code != 0:
+            raise ApprovalError(f"git cat-file --batch exited with {code}")
 
     def close(self) -> None:
         process = self._process
@@ -142,10 +157,14 @@ def _queries(paths: list[str]) -> Iterator[tuple[str, ...]]:
 
 
 def _ls_tree_many(root: Path, commit: str, paths: list[str]) -> dict[str, bytes]:
-    """What ``_ls_tree`` returns for each path, with one Git process per group of paths."""
+    """What ``_ls_tree`` returns for each path, with one Git process per group of paths.
+
+    Git answers a group with the entries asked for and nothing else, so anything else is
+    refused.  That holds for plain paths of which none contains another; the few others
+    (a directory asked for together with a file inside it) are asked for one by one.
+    """
     def run(group: tuple[str, ...]) -> bytes:
-        # -t: a directory asked for together with a file inside it is still listed itself.
-        done = subprocess.run(["git", "ls-tree", "-z", "-t", commit, "--", *group], cwd=root,
+        done = subprocess.run(["git", "ls-tree", "-z", commit, "--", *group], cwd=root,
                               capture_output=True)
         if done.returncode != 0:  # not CalledProcessError: it would print every path
             raise ApprovalError(f"cannot read committed policy inputs at {commit}: "
@@ -153,18 +172,24 @@ def _ls_tree_many(root: Path, commit: str, paths: list[str]) -> dict[str, bytes]
         return done.stdout
 
     cache = active_cache()
-    listed: dict[str, bytes] = {}
-    if cache is not None and is_object_id(commit) and cache.stable(root):
-        listed = {path: _ls_tree(root, commit, path) for path in paths if _in_harness(path)}
+    shared = cache is not None and is_object_id(commit) and cache.stable(root)
+    parents = {parent.as_posix() for path in paths for parent in PurePosixPath(path).parents}
+    listed = {path: _ls_tree(root, commit, path) for path in paths
+              if (shared and _in_harness(path)) or path in parents
+              or PurePosixPath(path).as_posix() != path}
     for group in _queries([path for path in paths if path not in listed]):
         raw = memoized(("ls-tree-many", root_key(root), commit, group),
                        partial(run, group), cacheable=is_object_id(commit), root=root)
         asked = {path.encode("utf-8"): path for path in group}
         listed.update(dict.fromkeys(group, b""))
-        for entry in raw.split(b"\0"):
-            path = asked.get(entry.split(b"\t", 1)[-1])
-            if path is not None:
-                listed[path] += entry + b"\0"
+        *entries, end = raw.split(b"\0")
+        for entry in entries:
+            path = asked.get(entry.partition(b"\t")[2])
+            if path is None:
+                raise ApprovalError(f"git ls-tree listed an entry not asked for: {entry!r}")
+            listed[path] += entry + b"\0"
+        if end:
+            raise ApprovalError("git ls-tree ended in the middle of an entry")
     return listed
 
 
@@ -252,7 +277,8 @@ def regular_blob_texts(root: Path, commit: str, paths: list[str]) -> dict[str, s
     if not paths or len(set(paths)) != len(paths):
         raise ApprovalError("committed policy input paths must be non-empty and unique")
     texts: dict[str, str] = {}
-    with git_fact_scope():  # the current operation's, or one that ends with this read
+    outside = active_cache() is None
+    with git_fact_scope() as cache:  # the current operation's, or one for this read alone
         with _failing_closed("committed policy inputs"):
             listed = _ls_tree_many(root, commit, paths)
         for path in paths:
@@ -261,4 +287,8 @@ def regular_blob_texts(root: Path, commit: str, paths: list[str]) -> dict[str, s
             if data is None:
                 raise ApprovalError(f"committed policy input is missing: {path}")
             texts[path] = _utf8(path, data)
+        if outside:  # nothing reads after this, so the whole answer can be checked
+            reader = cache.resource(root_key(root), lambda: _BatchReader(root))
+            if reader is not None:
+                reader.finish()
     return texts
