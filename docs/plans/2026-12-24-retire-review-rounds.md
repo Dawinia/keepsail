@@ -9,7 +9,7 @@ stage: plan
 
 ## 目的
 
-旧评审流程（轮次、评审者配置、授权、预算）的命令在 2026-09-14 移除，读取和展示它的代码还在：`src` 约 1,500 行，测试约 2,900 行。
+旧评审流程（轮次、评审者配置、授权、预算）的命令在 2026-09-14 移除，读取和展示它的代码还在：`src` 约 1,900 行，测试约 2,800 行。
 它们让 `status` 依赖一份已经不起作用的配置文件，让 `report` 列出一批只统计旧评审记录的指标。本 Change 把它们删掉。
 
 本 Change 由负责重构的协调者在 owner 设定的目标（架构合理、性能高）下提出，范围也由协调者确定。
@@ -32,7 +32,7 @@ stage: plan
 ### STATUS 不再读取旧评审配置
 
 `status` 的结果与 `.harness/review-governance.yaml`、`.harness/review-profiles.local.yaml` 是否存在、内容是否正确无关，
-都等于现在没有这两个文件时的结果。`reviewer`、`review_progress` 两个 JSON 字段和对应的文字只在有旧配置文件时出现，今后不再出现。
+都等于没有这两个文件时的结果。`reviewer`、`review_progress` 两个 JSON 字段和对应的文字只在有旧配置文件时出现，今后不再出现。
 
 ### REPORT 只报告仍会产生的记录
 
@@ -45,14 +45,19 @@ stage: plan
 - `authorizations`、`authorizations_total`、`review_skips`
 - `cost_breakdown` 每行的 `round`、`round_id`、`findings_raised`、`started`、`failed`
 
-其余字段的名称和含义不变，只有一处例外：旧评审记录不再计入任何字段。旧评审记录指旧评审事件、`code_review_failed` 中的 findings 和批准事件的 `skipped` 标记。
-日志里若有旧评审事件，现在它们会计入 `cost_breakdown`、`review_records_*`、`review_tokens`、`review_reported_cost_usd` 和 `review_component_subtotals`，今后不再计入；
-只有 `changes_touched` 仍把它们当作该 Change 在那个时间有过活动。日志里没有旧评审记录时，其余字段的值不变。
+其余字段的名称不变，含义只在旧评审记录上有变化。旧评审记录指旧评审事件、`code_review_failed` 中的 findings 和批准事件的 `skipped` 标记。
+
+- 日志里若有旧评审事件，基线把它们计入 `cost_breakdown`、`review_records_*`、`review_tokens`、`review_reported_cost_usd` 和 `review_component_subtotals`，今后不再计入。
+- `changes_touched` 仍把旧评审事件当作该 Change 在那个时间有过活动。同一轮次或同一次运行重复记录时，基线只算第一条的时间，今后每条都按自己的时间算，
+  所以限定时间范围时，这个数可能比基线大。
+
+日志完好且没有旧评审记录时，其余字段的值不变；日志已损坏时的差别见“限制”。
 文字输出和 `--brief` 去掉同一批指标，其余信息保留。文档与输出一致。
 
 ### REMOVED 旧代码真正离开
 
 旧评审的轮次推导、治理与评审者配置读取、评审结论解析，从 `src` 中删除，不留兼容入口。只测试它们的测试一并删除。
+`init` 为了原样保留已有的两个旧配置文件，仍会读它们的字节，但不解析内容；这部分不在删除之列。
 
 ### RESTRICT 不在范围内的部分保持不变
 
@@ -65,9 +70,11 @@ stage: plan
 
 ## 限制
 
-- **`report --json` 减少字段是用户可见的变化**，读取这些字段的脚本需要修改。它由协调者在 owner 设定的重构目标下提出，owner 尚未单独确认。
+- **`report --json` 减少字段是用户可见的变化**，读取这些字段的脚本需要修改。它由协调者在 owner 设定的重构目标下提出，owner 于 2026-12-24 确认删除这些字段。
 - 有旧配置文件的工作区不再能从 `status` 看到配置里的评审者、模型等信息；文件本身还在。
 - Change 日志里若有旧评审记录（现在只可能是手工写入或从别处带来的），其中的用量、费用、findings 和授权在 `status` 与 `report` 中都看不到了；`event log` 仍会列出这些事件。
+- **升级后，每个 Change 的日志会重新读取一次。** 升级前已经损坏、却被旧摘要掩盖的日志会因此显现，结果与基线没有摘要时相同。
+  命令可能以退出码 2 失败。门禁的判断也可能改变：日志不是合法的 UTF-8 时，原来允许的编辑可能被阻止；完成记录那一行的 JSON 损坏时，原来被阻止的编辑可能被允许。
 - 不承诺性能提升。
 
 ## 风险边界
@@ -80,15 +87,15 @@ stage: plan
 
 - 删除：`src/keepsail/engineering/` 的 `review_runs.py`、`review_governance.py`、`review_profiles.py`，以及 `tests/unit/engineering/` 中对应的三个测试文件
 - 修改：`src/keepsail/cli/status.py`、`src/keepsail/cli/report.py`、`src/keepsail/engineering/value_report.py`、`src/keepsail/core/report_facts.py`、`src/keepsail/core/review_verdict.py`
-- 文档：`docs/reporting.md`、`docs/README.md`、`docs/limitations.md`、`docs/implementation-architecture.md`
+- 文档：`docs/reporting.md`、`docs/README.md`、`docs/limitations.md`、`docs/implementation-architecture.md`、`docs/concepts.md`
 - 测试：`tests/integration/cli/test_status.py`、`tests/unit/store/test_index.py`、`tests/unit/cli/test_report.py`、`tests/unit/engineering/test_value_report.py`、
   `tests/unit/engineering/test_review_observations.py`、`tests/unit/core/test_review_verdict.py`、`tests/unit/core/test_ledger_expansion.py`
 
-`status.py` 和其中两份文档与尚未合并的 `2026-12-22-merged-change-hint` 重叠。后合并的一方负责合入另一方，两边的行为都要保留。
+`status.py` 和其中三份文档（`docs/concepts.md`、`docs/limitations.md`、`docs/implementation-architecture.md`）与尚未合并的 `2026-12-22-merged-change-hint` 重叠。后合并的一方负责合入另一方，两边的行为都要保留。
 
 ## 验收
 
-改代码之前先保存基线版本的输出和它写下的摘要，供第 1 至 4 条对比。
+第 1 至 4 条的对比，用基线 2ceb3a1 的源码在同一组日志上产生的输出和它写下的摘要。除第 4 条单独说明的损坏日志外，这些日志都完好。
 
 1. **STATUS**：没有启用认可策略的工作区中，三个 Change 分别处于等待计划评审、等待代码评审、代码评审被拒绝，其中一个的日志含有旧评审事件。
    两个旧配置文件各自分为不存在、内容正确、内容损坏三种情况，共九种组合，各运行 `status`（用 `KEEPSAIL_CHANGE_ID` 依次指定三个 Change）、`status --all`、`status <change>`，
@@ -100,11 +107,15 @@ stage: plan
    文字输出和 `--brief` 与基线逐行对比，差别只来自被删除的指标。
 3. **REPORT，有旧评审记录的日志**：在第 2 条的那组日志里加入旧评审记录，每种旧评审事件至少一条：导入与失败（带用量、费用和 findings）、轮次开始与关闭、授权、预算、结论记录；
    再加上带 findings 的 `code_review_failed` 和带 `skipped` 的批准。新版本的 `report --json` 应当是：
-   - `changes_touched` 等于在所选时间范围内有任何事件的 Change 数，旧评审事件也算。其中一个 Change 在所选范围内只有旧评审事件：范围包含该事件时计入，不包含时不计入。
+   - `changes_touched` 等于在所选时间范围内有事件的 Change 数，旧评审事件也算，重复的旧评审事件按各自的时间算。
+     其他事件的计法与基线相同：重复导入的同一条外部证据只算第一次。其中一个 Change 在所选范围内只有旧评审事件：范围包含该事件时计入，不包含时不计入。
    - 其他每个字段都等于去掉这些旧评审事件、findings 和 `skipped` 标记之后的值。
 
    文字输出和 `--brief` 也与去掉之后的输出相同，只有 Change 数按上面的规则。`event log` 仍列出这些旧评审事件。
-4. 第 2、3 条都在三种时间条件（不限、`--since`、`--until`）下，对沿用基线版本写下的摘要和重新生成摘要两种情况各检查一遍。
+4. 第 2、3 条都在三种时间条件（不限、`--since`、`--until`）下，从两种起始状态各检查一遍：已有基线版本写下的摘要，和没有摘要。
+   两种起始状态的结果相同。
+   另取已经损坏而大小不变的日志（不是合法 UTF-8、完成记录与校验值不符、某一行 JSON 损坏、文件读不出），从已有基线摘要的状态开始，
+   `report`、`status`、`change list` 和门禁的结果都与基线没有摘要时相同。
    `docs/` 中的用户文档不再描述被删除的字段，`docs/reporting.md` 说明旧评审记录只影响 `changes_touched`。
 5. **REMOVED**：三个文件不存在，`src` 中没有对它们的引用；`review_verdict.py` 中每个留下的函数都有 `src` 内的调用方；
    `cli/status.py`、`cli/report.py`、`engineering/value_report.py`、`core/report_facts.py` 中不再出现任何旧评审事件的名称。
