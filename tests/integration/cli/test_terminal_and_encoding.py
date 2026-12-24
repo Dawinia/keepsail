@@ -51,21 +51,37 @@ def test_init_with_null_input_completes_without_asking(tmp_path: Path) -> None:
     assert b"?" not in done.stdout and b"Abort" not in done.stderr
 
 
-def test_init_with_null_input_keeps_existing_github_files(tmp_path: Path) -> None:
-    workflow = tmp_path / ".github/workflows/keepsail.yml"
-    workflow.parent.mkdir(parents=True)
-    workflow.write_text("mine\n", encoding="utf-8")
+@pytest.mark.parametrize("given", ["null", "open pipe", "y", "blank line"])
+def test_init_without_a_terminal_keeps_existing_github_files(tmp_path: Path, given: str) -> None:
+    github = tmp_path / ".github"
+    (github / "workflows").mkdir(parents=True)
+    kept = {github / "workflows/keepsail.yml": "mine\n",
+            github / "pull_request_template.md": "## Mine\n"}
+    for path, text in kept.items():
+        path.write_text(text, encoding="utf-8")
     program = (
         "import keepsail.cli.init as m; "
         "m.check_gh = m.enable_repo_merge_settings = lambda *a, **k: None; "
         "from keepsail.cli import main; main()")
-    done = subprocess.run(
-        [sys.executable, "-c", program, "--workspace", str(tmp_path), "init", "--no-agent",
-         "--setup-github"], stdin=subprocess.DEVNULL, capture_output=True, env=plain_env(),
-        timeout=120)
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert workflow.read_text(encoding="utf-8") == "mine\n"
-    assert b"(non-interactive)" in done.stderr
+    out, err = tmp_path / "out", tmp_path / "err"
+    with out.open("wb") as stdout, err.open("wb") as stderr:
+        process = subprocess.Popen(
+            [sys.executable, "-c", program, "--workspace", str(tmp_path), "init", "--no-agent",
+             "--setup-github"], stdout=stdout, stderr=stderr, env=plain_env(),
+            stdin=subprocess.DEVNULL if given == "null" else subprocess.PIPE)
+        try:
+            if process.stdin is not None and given != "open pipe":
+                process.stdin.write({"y": b"y\ny\n", "blank line": b"\n\n"}[given])
+                process.stdin.flush()
+            code = process.wait(timeout=120)  # the pipe stays open meanwhile
+        finally:
+            process.kill()
+            if process.stdin is not None:
+                process.stdin.close()
+    assert code == 0, out.read_bytes() + err.read_bytes()
+    assert {path: path.read_text(encoding="utf-8") for path in kept} == kept
+    assert err.read_bytes().count(b"(non-interactive)") == 2
+    assert b"?" not in out.read_bytes()
 
 
 def _tree(root: Path) -> dict[str, bytes]:

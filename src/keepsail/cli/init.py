@@ -683,16 +683,7 @@ def _plan_github_setup(
         if quiet:
             decisions[relative] = write_decision
             continue
-        prompt = (
-            f"Append keepsail metadata placeholder to existing {file.path}?"
-            if file.kind is GithubFileKind.PR_TEMPLATE
-            else f"Overwrite existing {file.path}?"
-        )
-        try:
-            proceed = click.confirm(prompt, default=True)
-        except click.Abort:
-            if is_terminal(sys.stdin):
-                raise
+        if not is_terminal(sys.stdin):  # nobody can answer: keep the file, and say so
             decisions[relative] = GithubFileDecision.KEEP
             keep_reasons[relative] = GithubKeepReason.NON_INTERACTIVE
             if file.kind is GithubFileKind.PR_TEMPLATE:
@@ -709,6 +700,12 @@ def _plan_github_setup(
                 err=True,
             )
             continue
+        prompt = (
+            f"Append keepsail metadata placeholder to existing {file.path}?"
+            if file.kind is GithubFileKind.PR_TEMPLATE
+            else f"Overwrite existing {file.path}?"
+        )
+        proceed = click.confirm(prompt, default=True)
         decisions[relative] = write_decision if proceed else GithubFileDecision.KEEP
         if not proceed:
             keep_reasons[relative] = GithubKeepReason.DECLINED

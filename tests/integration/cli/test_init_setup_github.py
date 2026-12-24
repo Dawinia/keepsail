@@ -274,6 +274,7 @@ def test_setup_github_existing_file_decline_overwrite_leaves_untouched(tmp_path:
 
     with (
         patch("keepsail.cli.init.check_gh"),
+        patch("keepsail.cli.init.is_terminal", return_value=True),
         patch("keepsail.cli.init.enable_repo_merge_settings"),
     ):
         r = CliRunner().invoke(
@@ -300,6 +301,7 @@ def test_setup_github_resolves_existing_file_decision_before_any_write(
 
     with (
         patch("keepsail.cli.init.check_gh"),
+        patch("keepsail.cli.init.is_terminal", return_value=True),
         patch("keepsail.cli.init.enable_repo_merge_settings"),
         patch("keepsail.cli.init.click.confirm", side_effect=decline_before_apply),
     ):
@@ -364,8 +366,7 @@ def test_setup_github_existing_no_block_noninteractive_no_quiet_is_nonfatal(tmp_
         patch("keepsail.cli.init.check_gh"),
         patch("keepsail.cli.init.enable_repo_merge_settings"),
     ):
-        # No `input=` → empty/non-interactive stdin → click.confirm raises Abort;
-        # the fix catches it and degrades to "leave untouched, non-fatal".
+        # The runner's stdin is not a terminal, so nothing is asked.
         r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init", "--setup-github"])
     assert r.exit_code == 0, r.output + r.stderr
     assert "Aborted" not in (r.output + r.stderr)
@@ -474,6 +475,7 @@ def test_setup_github_existing_workflow_decline_overwrite_leaves_untouched(tmp_p
 
     with (
         patch("keepsail.cli.init.check_gh"),
+        patch("keepsail.cli.init.is_terminal", return_value=True),
         patch("keepsail.cli.init.enable_repo_merge_settings") as mock_settings,
     ):  # ← name it
         r = CliRunner().invoke(
@@ -508,8 +510,7 @@ def test_setup_github_existing_workflow_noninteractive_no_quiet_is_nonfatal(tmp_
         patch("keepsail.cli.init.check_gh"),
         patch("keepsail.cli.init.enable_repo_merge_settings"),
     ):
-        # No `input=` → empty/non-interactive stdin → click.confirm raises Abort;
-        # the fix catches it and degrades to "leave untouched, non-fatal".
+        # The runner's stdin is not a terminal, so nothing is asked.
         r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init", "--setup-github"])
     assert r.exit_code == 0, r.output + r.stderr
     assert "Aborted" not in (r.output + r.stderr)
@@ -556,8 +557,7 @@ def test_setup_github_existing_workflow_identical_is_noop(tmp_path: Path):
             wraps=_init_mod._write_workflow_file,
         ) as mock_write_wf,
     ):
-        # No input= — if a prompt fires this will fail (non-interactive Abort → nonfatal)
-        # but we want to assert NO prompt fires at all (byte-identical is silent no-op).
+        # A byte-identical file is a silent no-op: no prompt fires.
         r = CliRunner().invoke(main, ["--workspace", str(tmp_path), "init", "--setup-github"])
     assert r.exit_code == 0, r.output + r.stderr
     assert wf.read_text(encoding="utf-8") == bundled
@@ -694,6 +694,7 @@ def test_setup_github_advisory_says_declined_when_user_declines_workflow(tmp_pat
 
     with (
         patch("keepsail.cli.init.check_gh"),
+        patch("keepsail.cli.init.is_terminal", return_value=True),
         patch("keepsail.cli.init.enable_repo_merge_settings"),
     ):
         r = CliRunner().invoke(
@@ -730,41 +731,19 @@ def test_setup_github_advisory_absent_when_settings_fails(tmp_path: Path):
 def test_setup_github_existing_workflow_tty_ctrl_c_exits_1(tmp_path: Path):
     """Existing workflow file + interactive Ctrl-C (TTY=True + Abort) → exit 1.
 
-    Simulates the user pressing Ctrl-C at the overwrite prompt. The isatty()
-    discriminator distinguishes this from the non-TTY EOF case (which would
-    leave the file untouched + exit 0); TTY Ctrl-C re-raises Abort → Click
-    converts to exit 1.
-
-    CliRunner replaces sys.stdin during invoke (its isolation context sets
-    sys.stdin = _NamedTextIOWrapper). We therefore inject the isatty=True
-    patch via a side_effect on click.confirm: the side_effect fires INSIDE
-    the CliRunner context (sys.stdin is already the runner's stdin object),
-    patches .isatty on that live object, then raises Abort — so the
-    isatty() check in the except-Abort handler sees True and re-raises.
+    Simulates the user pressing Ctrl-C at the overwrite prompt: click.confirm raises
+    Abort, which Click converts to exit 1. Without a terminal there is no prompt.
     """
-    import sys as _sys
-
     workflows_dir = tmp_path / ".github" / "workflows"
     workflows_dir.mkdir(parents=True)
     wf = _workflow_path(tmp_path)
     wf.write_text("old workflow content\n", encoding="utf-8")
 
-    def _abort_as_tty(*args: object, **kwargs: object) -> None:
-        # Patch isatty on the live stdin already installed by CliRunner's
-        # isolation context, then raise Abort to simulate Ctrl-C.
-        # Note: cleanup of this isatty mutation relies on CliRunner restoring
-        # sys.stdin on context exit (it replaces the stdin object wholesale).
-        # We do NOT restore .isatty here because the stdin object itself becomes
-        # unreferenced after CliRunner cleanup. If a future Click version stops
-        # fully replacing stdin (only patching some attributes), this test will
-        # need an explicit teardown — currently empirically safe.
-        _sys.stdin.isatty = lambda: True  # type: ignore[method-assign]
-        raise click.Abort()
-
     with (
         patch("keepsail.cli.init.check_gh"),
+        patch("keepsail.cli.init.is_terminal", return_value=True),
         patch("keepsail.cli.init.enable_repo_merge_settings"),
-        patch("keepsail.cli.init.click.confirm", side_effect=_abort_as_tty),
+        patch("keepsail.cli.init.click.confirm", side_effect=click.Abort),
     ):
         r = CliRunner().invoke(
             main,
