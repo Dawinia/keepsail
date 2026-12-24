@@ -16,13 +16,14 @@ stage: plan
 
 ## 依据
 
-- **旧评审事件不再产生。** 写入它们的代码在 86d2d84（2026-09-14）移除。`report` 和 `status` 只读按 Change 分开的日志，这种日志在 2026-12-07 才加入。
+- **旧评审事件不再产生。** 写入它们的代码在 86d2d84（2026-09-14）移除。`status <change>` 读该 Change 的日志；`report` 平时读由这些日志生成的摘要，摘要缺失或过期时才从日志重新生成。
+  每个 Change 一份的日志在 2026-12-07 才加入，之前的旧日志只用于切换判断，两个命令都不从中取内容。
   `src` 里现在没有写入这些事件的代码；本仓库 11 个 Change 的日志里也没有。
 - **`status` 的旧评审展示仍会走到，但没有有用内容。** 条件是：Change 没有新契约的批准、候选计划或评审证据，状态是等待计划评审、等待代码评审或代码评审被拒绝，
   并且存在 `.harness/review-governance.yaml`。这时显示的是配置里的评审者信息和旧评审进度；
   旧评审事件不再产生，所以进度为零（日志里若有这种事件，会显示轮次计数和过期的来源）。配置文件写错时，`status` 以退出码 2 失败。
 - **`report` 的旧评审指标没有新的数据来源。** 除旧评审事件外，它们只统计 `code_review_failed` 中的 findings 和批准事件的 `skipped` 标记，现在的命令都不写这两项。
-  对本仓库 11 个 Change 日志的副本运行基线版本的 `report --json`，REPORT 一节列出的字段都是零、空或固定文字。
+  对本仓库 11 个 Change 日志的副本运行基线版本的 `report --json`，REPORT 一节列出的字段都是零、空、`false` 或固定文字。
 - **评审结论解析没有别的用处。** `core/review_verdict.py` 中除 `read_change_events` 外，只有旧评审代码在用，或者已没有调用方。
 - `docs/product-foundations.md` 的迁移政策：历史事件保留当时的含义，但“保留证据不要求继续支持旧行为”，也不为假设中的外部用户增设兼容层。
 
@@ -56,7 +57,7 @@ stage: plan
 ### RESTRICT 不在范围内的部分保持不变
 
 - 旧日志读取器 `store/_legacy_log.py` 与切换代码 `store/_switch.py` 不在范围内，保持不变。
-- 事件类型表、状态转换表、状态推导，以及写入、读取和检查交付记录的代码不变。旧评审事件的名称仍可识别，
+- 事件类型表、状态转换表、状态推导、`event log`，以及写入、读取和检查交付记录的代码不变。旧评审事件的名称仍可识别，
   `attest verify` 的 `budget_holds` 与 skip 披露也保留。
 - 没有启用认可策略的工作区走的旧契约路径不变。
 - 用户已有的两个旧配置文件不删除、不改写；`init` 对它们的保留方式和 `.gitignore` 条目不变。本仓库自己的 `review-governance.yaml` 也不删除。
@@ -87,21 +88,29 @@ stage: plan
 
 ## 验收
 
-改代码之前先保存基线版本的输出，供第 1、2 条对比。
+改代码之前先保存基线版本的输出和它写下的摘要，供第 1 至 4 条对比。
 
-1. **STATUS**：没有启用认可策略的工作区中，三个 Change 分别处于等待计划评审、等待代码评审、代码评审被拒绝。两个旧配置文件各自分为不存在、内容正确、内容损坏三种情况，共九种组合，
-   各运行 `status`、`status --all`、`status <change>`，文字与 `--json` 各一遍：退出码都是 0，输出都与基线版本在两个文件都不存在时相同。
-   其中一个 Change 的日志含有旧评审事件。
-2. **REPORT**：准备一组日志，包含外部批准与拒绝、有与没有用量和费用的结论、被取代的结论、重新打开、已披露与未披露的绕过、门禁拦截、免评审决定；另用本仓库 11 个 Change 日志的副本。
-   新旧版本的 `report --json` 相比，只少 REPORT 一节列出的字段，其余逐项相等；带 `--since`、`--until` 时也一样；沿用基线版本写下的摘要文件和重新生成摘要两种情况也一样。
-   这些日志不含旧评审记录，基线输出中被删除的字段都是零、空或固定文字。
-   另准备一份加入旧评审记录的日志：带用量和费用的旧评审导入与失败、轮次开始与关闭、授权、预算、带 findings 的 `code_review_failed`、带 `skipped` 的批准。
-   新版本对它的输出与去掉这些记录后的输出相比，只有 `changes_touched` 可以不同；沿用和重新生成摘要两种情况都检查。
-   以上各份日志的文字输出和 `--brief` 与基线逐行对比，差别只来自被删除的指标和旧评审记录。`docs/` 中的用户文档不再描述被删除的字段。
-3. **REMOVED**：三个文件不存在，`src` 中没有对它们的引用；`review_verdict.py` 中每个留下的函数都有 `src` 内的调用方。
+1. **STATUS**：没有启用认可策略的工作区中，三个 Change 分别处于等待计划评审、等待代码评审、代码评审被拒绝，其中一个的日志含有旧评审事件。
+   两个旧配置文件各自分为不存在、内容正确、内容损坏三种情况，共九种组合，各运行 `status`（用 `KEEPSAIL_CHANGE_ID` 依次指定三个 Change）、`status --all`、`status <change>`，
+   文字与 `--json` 各一遍：退出码都是 0，输出都与基线版本在两个文件都不存在时相同，运行前后两个文件的字节不变。
+   启用认可策略、已有批准的 Change 在两个文件不存在和内容损坏时各运行一遍，输出也与基线版本相同。`cli/status.py` 中不再引用这两个文件。
+2. **REPORT，没有旧评审记录的日志**：准备一组日志，包含外部批准与拒绝、有与没有用量和费用的结论（用量既有总数也有只含分项的）、被取代的结论、重新打开、
+   已披露与未披露的绕过、门禁拦截、免评审决定；另用本仓库现有 Change 日志的副本。
+   新旧版本的 `report --json` 相比，恰好少 REPORT 一节列出的字段，其余字段逐项相等；基线输出中被删除的字段都是零、空、`false` 或固定文字。
+   文字输出和 `--brief` 与基线逐行对比，差别只来自被删除的指标。
+3. **REPORT，有旧评审记录的日志**：在第 2 条的那组日志里加入旧评审记录，每种旧评审事件至少一条：导入与失败（带用量、费用和 findings）、轮次开始与关闭、授权、预算、结论记录；
+   再加上带 findings 的 `code_review_failed` 和带 `skipped` 的批准。新版本的 `report --json` 应当是：
+   - `changes_touched` 等于在所选时间范围内有任何事件的 Change 数，旧评审事件也算。其中一个 Change 在所选范围内只有旧评审事件：范围包含该事件时计入，不包含时不计入。
+   - 其他每个字段都等于去掉这些旧评审事件、findings 和 `skipped` 标记之后的值。
+
+   文字输出和 `--brief` 也与去掉之后的输出相同，只有 Change 数按上面的规则。`event log` 仍列出这些旧评审事件。
+4. 第 2、3 条都在三种时间条件（不限、`--since`、`--until`）下，对沿用基线版本写下的摘要和重新生成摘要两种情况各检查一遍。
+   `docs/` 中的用户文档不再描述被删除的字段，`docs/reporting.md` 说明旧评审记录只影响 `changes_touched`。
+5. **REMOVED**：三个文件不存在，`src` 中没有对它们的引用；`review_verdict.py` 中每个留下的函数都有 `src` 内的调用方；
+   `cli/status.py`、`cli/report.py`、`engineering/value_report.py`、`core/report_facts.py` 中不再出现任何旧评审事件的名称。
    被删除的测试逐个列出，并说明它测的是哪段被删代码；同时测试保留行为和被删行为的，只去掉后一部分。其他测试不放宽断言、不新增跳过。
-4. **RESTRICT**：与基线相比，下列文件没有差别：`store/` 整个目录、`core/events.py`、`core/transitions.py`、`core/reducer.py`、`core/emit_validation.py`、`core/attestation_*.py`、
-   `engineering/attestation.py`、`cli/attest.py`、`cli/review.py`、`cli/init*.py`、`core/paths.py`、`engineering/gitignore_injector.py`（以上在 `src/keepsail/` 下）、
-   `docs/state-machine.md`、`.harness/review-governance.yaml`，以及“风险边界”一节列出的四个文件。
-5. 完整套件、`ruff check src tests scripts`、`mypy`、`lint-imports`、`keepsail knowledge check` 与 `keepsail doc check` 通过。
-6. 计划与代码按当前认可流程评审。评审前不 push；本计划不授权推送与合并。
+6. **RESTRICT**：`src/keepsail/` 中只有“文件范围”列出的八个文件（三个删除、五个修改）与基线不同，所以旧日志读取器与切换、事件类型、状态转换与推导、
+   交付记录、旧契约路径、`init` 和已退役的 `review` 子命令的代码都没有改动；它们现有的测试不修改也通过。
+   `docs/state-machine.md`、`.harness/review-governance.yaml`、`.gitignore` 和“风险边界”一节列出的四个文件与基线没有差别。
+7. 完整套件、`ruff check src tests scripts`、`mypy`、`lint-imports`、`keepsail knowledge check` 与 `keepsail doc check` 通过。
+8. 计划与代码按当前认可流程评审。评审前不 push；本计划不授权推送与合并。
