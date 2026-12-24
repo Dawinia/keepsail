@@ -48,6 +48,34 @@ print("中文", file=sys.stderr)
     assert done.stdout.decode("gbk").strip() == done.stderr.decode("gbk").strip() == "中文"
 
 
+@pytest.mark.parametrize(("value", "errors"), [
+    (":strict", "strict"), (":replace", "replace"), (":", "backslashreplace")])
+def test_an_error_handler_alone_is_used_and_leaves_the_encoding(value: str, errors: str) -> None:
+    program = """
+import sys
+from keepsail.core.streams import prepare_output
+prepare_output()
+print(sys.stdout.encoding, sys.stdout.errors, sys.stderr.encoding, sys.stderr.errors)
+"""
+    done = subprocess.run([sys.executable, "-X", "utf8=0", "-c", program], capture_output=True,
+                          env=plain_env(PYTHONIOENCODING=value), check=True)
+    assert done.stdout.decode("ascii").split() == ["utf-8", errors, "utf-8", "backslashreplace"]
+
+
+def test_an_error_handler_alone_applies_to_a_terminal(monkeypatch) -> None:
+    from keepsail.core.streams import prepare_output
+
+    monkeypatch.setenv("PYTHONIOENCODING", ":strict")
+    out, err = _Stream("cp1252", tty=True), _Stream("cp1252", tty=True)
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    prepare_output()
+    with pytest.raises(UnicodeEncodeError):
+        out.write(CHECK)
+    err.write(CHECK)
+    assert err.written() == CHECK_ESCAPED
+
+
 class _Stream(io.TextIOWrapper):
     """A text stream over memory that says whether it is a terminal."""
 

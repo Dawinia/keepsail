@@ -47,16 +47,20 @@ def prepare_output() -> None:
 
     A redirected stream is written in UTF-8, which agents, hooks and CI read. A terminal
     keeps its own encoding. In both, a character that cannot be encoded is escaped: a
-    message must not make a command fail after it did its work. An encoding the user set
-    in PYTHONIOENCODING is left alone.
+    message must not make a command fail after it did its work. What the user set in
+    PYTHONIOENCODING comes first: with an encoding the streams are left alone, and an
+    error handler alone (`:strict`) replaces the escaping on standard output. Python
+    itself always escapes on standard error.
     """
-    if os.environ.get("PYTHONIOENCODING", "").partition(":")[0]:
+    encoding, _, handler = os.environ.get("PYTHONIOENCODING", "").partition(":")
+    if encoding:
         return
-    for stream in (sys.stdout, sys.stderr):
+    for stream, errors in ((sys.stdout, handler or "backslashreplace"),
+                           (sys.stderr, "backslashreplace")):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is None:
             continue
         if is_terminal(stream):
-            reconfigure(errors="backslashreplace")
+            reconfigure(errors=errors)
         else:
-            reconfigure(encoding="utf-8", errors="backslashreplace")
+            reconfigure(encoding="utf-8", errors=errors)

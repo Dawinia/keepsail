@@ -179,7 +179,8 @@ When its output is redirected or piped, keepsail writes UTF-8 on every platform,
 whatever the locale; a terminal keeps its own encoding. A character that cannot be
 encoded is shown as an escape and does not make the command fail. To choose another
 encoding, set `PYTHONIOENCODING`; it is then used as given, and a character it cannot
-encode can make the command fail. PowerShell decodes what a native command pipes to it
+encode can make the command fail. An error handler alone, such as `:strict`, is used
+with the encoding above. PowerShell decodes what a native command pipes to it
 with `[Console]::OutputEncoding`; where that is not UTF-8, set it first or non-ASCII
 text is garbled:
 

@@ -304,8 +304,10 @@ def test_a_changed_workflow_needs_the_owners_explicit_acceptance(tmp_path, monke
     assert shown_acceptance(repo, "workflow") == [False] * 3
     stale = repo.cli("done", "workflow")
     assert stale.exit_code == 2 and "does not match the recomputed change" in stale.output
+    # Without `done` there is nothing to deliver; that a record carrying a mismatched
+    # acceptance is refused is shown below and in test_attestation_v4.py.
     stale = repo.cli("attest", "write", "workflow")
-    assert stale.exit_code != 0, stale.output
+    assert stale.exit_code != 0 and "requires a completed Change" in stale.output, stale.output
     gate = repo.verify(repo.base)
     assert gate.exit_code == 2, gate.output
     if accepted:  # the record delivered above carries the acceptance that is now stale
