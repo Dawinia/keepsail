@@ -10,7 +10,7 @@ stage: plan
 ## 目的
 
 旧评审流程（轮次、评审者配置、授权、预算）的命令在 2026-09-14 移除，读取和展示它的代码还在：`src` 约 1,500 行，测试约 2,900 行。
-它们让 `status` 依赖一份已经不起作用的配置文件，让 `report` 列出一批永远为零的指标。本 Change 把它们删掉。
+它们让 `status` 依赖一份已经不起作用的配置文件，让 `report` 列出一批只统计旧评审记录的指标。本 Change 把它们删掉。
 
 本 Change 由负责重构的协调者在 owner 设定的目标（架构合理、性能高）下提出，范围也由协调者确定。
 
@@ -19,8 +19,9 @@ stage: plan
 - **旧评审事件不再产生。** 写入它们的代码在 86d2d84（2026-09-14）移除。`report` 和 `status` 只读按 Change 分开的日志，这种日志在 2026-12-07 才加入。
   `src` 里现在没有写入这些事件的代码；本仓库 11 个 Change 的日志里也没有。
 - **`status` 的旧评审展示仍会走到，但没有有用内容。** 条件是：Change 没有新契约的批准、候选计划或评审证据，状态是等待计划评审、等待代码评审或代码评审被拒绝，
-  并且存在 `.harness/review-governance.yaml`。这时只会显示配置里的评审者信息和零进度；配置文件写错时，`status` 以退出码 2 失败。
-- **`report` 的旧评审指标恒为零。** `code_review_failed` 事件现在不带 findings，也没有命令再写入 `skipped`。
+  并且存在 `.harness/review-governance.yaml`。这时显示的是配置里的评审者信息和旧评审进度；
+  旧评审事件不再产生，所以进度为零（日志里若有这种事件，会显示轮次计数和过期的来源）。配置文件写错时，`status` 以退出码 2 失败。
+- **`report` 的旧评审指标没有新的数据来源。** 除旧评审事件外，它们只统计 `code_review_failed` 中的 findings 和批准事件的 `skipped` 标记，现在的命令都不写这两项。
   对本仓库 11 个 Change 日志的副本运行基线版本的 `report --json`，REPORT 一节列出的字段都是零、空或固定文字。
 - **评审结论解析没有别的用处。** `core/review_verdict.py` 中除 `read_change_events` 外，只有旧评审代码在用，或者已没有调用方。
 - `docs/product-foundations.md` 的迁移政策：历史事件保留当时的含义，但“保留证据不要求继续支持旧行为”，也不为假设中的外部用户增设兼容层。
@@ -43,7 +44,10 @@ stage: plan
 - `authorizations`、`authorizations_total`、`review_skips`
 - `cost_breakdown` 每行的 `round`、`round_id`、`findings_raised`、`started`、`failed`
 
-其余字段的名称和值不变。文字输出和 `--brief` 去掉同一批指标，其余信息保留。文档与输出一致。
+其余字段的名称和含义不变，只有一处例外：旧评审记录不再计入任何字段。旧评审记录指旧评审事件、`code_review_failed` 中的 findings 和批准事件的 `skipped` 标记。
+日志里若有旧评审事件，现在它们会计入 `cost_breakdown`、`review_records_*`、`review_tokens`、`review_reported_cost_usd` 和 `review_component_subtotals`，今后不再计入；
+只有 `changes_touched` 仍把它们当作该 Change 在那个时间有过活动。日志里没有旧评审记录时，其余字段的值不变。
+文字输出和 `--brief` 去掉同一批指标，其余信息保留。文档与输出一致。
 
 ### REMOVED 旧代码真正离开
 
@@ -62,13 +66,14 @@ stage: plan
 
 - **`report --json` 减少字段是用户可见的变化**，读取这些字段的脚本需要修改。它由协调者在 owner 设定的重构目标下提出，owner 尚未单独确认。
 - 有旧配置文件的工作区不再能从 `status` 看到配置里的评审者、模型等信息；文件本身还在。
-- 手工写进 Change 日志的旧评审事件不再被 `report` 统计。
+- Change 日志里若有旧评审记录（现在只可能是手工写入或从别处带来的），其中的用量、费用、findings 和授权在 `status` 与 `report` 中都看不到了；`event log` 仍会列出这些事件。
 - 不承诺性能提升。
 
 ## 风险边界
 
-不修改 `.harness/review-recognition.yaml`、`.harness/verification.yaml`、`.github/workflows/lint.yml` 和 `.github/workflows/test.yml`，
-所以没有 RISK-BOUNDARY 声明。实施中若需要改动其中任何一个，先停下来修订计划。
+本 Change 不改变已启用的认可策略、必需检查的约定，也不改变提供必需检查的 CI 工作流，所以没有 RISK-BOUNDARY 声明。
+对应的文件是 `.harness/review-recognition.yaml`、`.harness/verification.yaml`、`.github/workflows/lint.yml` 和 `.github/workflows/test.yml`，都不修改。
+实施中若需要改变其中任何一项，先停下来修订计划。
 
 ## 文件范围（估计）
 
@@ -84,11 +89,15 @@ stage: plan
 
 改代码之前先保存基线版本的输出，供第 1、2 条对比。
 
-1. **STATUS**：没有启用认可策略的工作区中，三个 Change 分别处于等待计划评审、等待代码评审、代码评审被拒绝。旧配置文件分为不存在、内容正确、内容损坏三种情况，
-   各运行 `status`、`status --all`、`status <change>`，文字与 `--json` 各一遍：退出码都是 0，输出都与基线版本在文件不存在时相同。
+1. **STATUS**：没有启用认可策略的工作区中，三个 Change 分别处于等待计划评审、等待代码评审、代码评审被拒绝。两个旧配置文件各自分为不存在、内容正确、内容损坏三种情况，共九种组合，
+   各运行 `status`、`status --all`、`status <change>`，文字与 `--json` 各一遍：退出码都是 0，输出都与基线版本在两个文件都不存在时相同。
+   其中一个 Change 的日志含有旧评审事件。
 2. **REPORT**：准备一组日志，包含外部批准与拒绝、有与没有用量和费用的结论、被取代的结论、重新打开、已披露与未披露的绕过、门禁拦截、免评审决定；另用本仓库 11 个 Change 日志的副本。
    新旧版本的 `report --json` 相比，只少 REPORT 一节列出的字段，其余逐项相等；带 `--since`、`--until` 时也一样；沿用基线版本写下的摘要文件和重新生成摘要两种情况也一样。
-   基线输出中被删除的字段都是零、空或固定文字。文字输出和 `--brief` 与基线逐行对比，差别只来自被删除的指标。`docs/` 中的用户文档不再描述被删除的字段。
+   这些日志不含旧评审记录，基线输出中被删除的字段都是零、空或固定文字。
+   另准备一份加入旧评审记录的日志：带用量和费用的旧评审导入与失败、轮次开始与关闭、授权、预算、带 findings 的 `code_review_failed`、带 `skipped` 的批准。
+   新版本对它的输出与去掉这些记录后的输出相比，只有 `changes_touched` 可以不同；沿用和重新生成摘要两种情况都检查。
+   以上各份日志的文字输出和 `--brief` 与基线逐行对比，差别只来自被删除的指标和旧评审记录。`docs/` 中的用户文档不再描述被删除的字段。
 3. **REMOVED**：三个文件不存在，`src` 中没有对它们的引用；`review_verdict.py` 中每个留下的函数都有 `src` 内的调用方。
    被删除的测试逐个列出，并说明它测的是哪段被删代码；同时测试保留行为和被删行为的，只去掉后一部分。其他测试不放宽断言、不新增跳过。
 4. **RESTRICT**：与基线相比，下列文件没有差别：`store/` 整个目录、`core/events.py`、`core/transitions.py`、`core/reducer.py`、`core/emit_validation.py`、`core/attestation_*.py`、
