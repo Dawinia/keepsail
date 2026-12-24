@@ -8,8 +8,7 @@ usage and cost, reopens, bypass/disclosure order and no-review decisions), keyed
 by (change_id, event_id), plus the latest owner acceptance of a risk-boundary
 change. Of every other event only the timestamp is kept. The report rebuilds
 lightweight events from these facts and computes exactly what it computes from the
-full log. A summary written by an earlier version may hold facts of other event
-types; the report reads their timestamps only.
+full log.
 """
 from __future__ import annotations
 
@@ -25,7 +24,8 @@ from keepsail.core.events import (
     parse_event_line,
 )
 
-REPORT_SUMMARY_VERSION = "report-summary/v1"
+# Raised whenever what a report summary holds changes: an older one is folded again.
+REPORT_SUMMARY_VERSION = "report-summary/v2"
 
 _ACCEPTANCE_EVENT = "policy_change_accepted"  # core.risk_boundary.ACCEPTANCE_EVENT
 _EVIDENCE_KEYS = ("evidence_id", "process", "usage", "kind", "decision", "reported_cost_usd",

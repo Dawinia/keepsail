@@ -530,23 +530,39 @@ def test_retired_review_records_count_only_as_activity(tmp_path):
         assert asdict(build_value_report_from_summaries(summaries, **window)) == want, window
 
 
-def test_a_summary_with_facts_of_retired_records_is_still_read(tmp_path):
-    """A summary an earlier version wrote keeps facts of the retired records: they
-    count as activity at their time, and in no other field."""
-    from keepsail.engineering.value_report import build_value_report_from_summaries
+def test_a_summary_of_the_previous_version_is_folded_again(tmp_path):
+    """Version 1 counted a replayed import of a retired run once and dropped the time
+    of the replay. The report must not depend on which version wrote the summary."""
+    import json
 
-    summary = {"version": "report-summary/v1", "other_ts": [], "acceptance": None, "events": [
-        {"id": "r1", "type": "review_result_imported", "ts": "2026-07-20T00:00:00Z",
-         "actor": ["agent", "codex"], "payload": {
-             "reviewer": "code-reviewer", "run_id": "run-1", "round_id": "rd1",
-             "receipt": {"usage": {"total_tokens": 9}, "reported_cost_usd": 2},
-             "verdict": {"findings": [{"id": "F1"}]}}}]}
-    for since, touched in (("2026-07-20", 1), ("2026-07-21", 0)):
+    from keepsail.engineering.value_report import build_value_report_from_summaries
+    from keepsail.store import _layout, _summary
+    from keepsail.store.changes import load_index
+
+    run = {"run_id": "run-1", "receipt": {"run_id": "run-1", "usage": {"total_tokens": 9}}}
+    _files(tmp_path, [
+        _ev("d0", "d", "2026-07-01T00:00:00Z", "intent_declared"),
+        _ev("r1", "d", "2026-07-10T00:00:00Z", "review_result_imported", run),
+        _ev("r2", "d", "2026-07-20T00:00:00Z", "review_result_imported", run),
+    ])
+    load_index(tmp_path)
+    path = _layout.change_summary(tmp_path, "d")
+    current = json.loads(path.read_text(encoding="utf-8"))
+    old = {name: value for name, value in current.items() if name != "checksum"}
+    old["report"] = {
+        "version": "report-summary/v1", "acceptance": None,
+        "other_ts": ["2026-07-01T00:00:00Z"],
+        "events": [{"id": "r1", "type": "review_result_imported", "payload": run,
+                    "ts": "2026-07-10T00:00:00Z", "actor": ["agent", "u"]}]}
+    path.write_text(json.dumps(_summary.sealed(old)), encoding="utf-8")
+
+    _, summaries = load_index(tmp_path)
+    for since, touched in (("2026-07-10", 1), ("2026-07-15", 1), ("2026-07-21", 0)):
         report = build_value_report_from_summaries(
-            {"d": summary}, since=since, until=None, workspace_root=tmp_path)
-        assert report.changes_touched == touched
-        assert report.review_records_total == 0 and report.cost_breakdown == ()
-        assert report.review_tokens is report.review_reported_cost_usd is None
+            summaries, since=since, until=None, workspace_root=tmp_path)
+        assert report.changes_touched == touched, since
+        assert report.review_records_total == 0 and report.review_tokens is None
+    assert json.loads(path.read_text(encoding="utf-8")) == current
 
 
 def test_report_summaries_reproduce_the_report_over_full_logs(tmp_path):
