@@ -17,6 +17,9 @@ from __future__ import annotations
 
 import subprocess
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import IO, cast
 
@@ -33,6 +36,9 @@ __all__ = ["git_fact_scope", "optional_blob_id", "optional_regular_blob_bytes",
            "optional_regular_blob_text",
            "regular_blob_bytes", "regular_blob_text", "regular_blob_texts"]
 _HARNESS = ".harness/"
+# Windows refuses a command line over 32767 characters.  The paths of one query stay under
+# half of that, because quoting can at most double them; counting UTF-8 bytes never undercounts.
+_QUERY_BYTES = 16000
 
 
 class _BatchReader:
@@ -89,6 +95,20 @@ class _BatchReader:
                 process.stdout.close()
 
 
+@contextmanager
+def _failing_closed(what: str) -> Iterator[None]:
+    try:
+        yield
+    except (OSError, subprocess.CalledProcessError, UnicodeError, ValueError) as exc:
+        if isinstance(exc, ApprovalError):
+            raise
+        raise ApprovalError(f"cannot read {what}: {exc}") from exc
+
+
+def _in_harness(path: str) -> bool:
+    return path.startswith(_HARNESS) and "/" not in path[len(_HARNESS):]
+
+
 def _ls_tree(root: Path, commit: str, path: str) -> bytes:
     """Raw ``ls-tree -z`` output for one path; a ``.harness/`` child uses the subtree listing."""
     def run(target: str) -> bytes:
@@ -96,7 +116,7 @@ def _ls_tree(root: Path, commit: str, path: str) -> bytes:
                               capture_output=True, check=True).stdout
 
     cacheable = is_object_id(commit) and active_cache() is not None
-    if cacheable and path.startswith(_HARNESS) and "/" not in path[len(_HARNESS):]:
+    if cacheable and _in_harness(path):
         listing = memoized(("harness-tree", root_key(root), commit),
                            lambda: run(_HARNESS), cacheable=True, root=root)
         encoded = path.encode("utf-8")
@@ -104,6 +124,48 @@ def _ls_tree(root: Path, commit: str, path: str) -> bytes:
                         if entry and entry.split(b"\t", 1)[-1] == encoded)
     return memoized(("ls-tree", root_key(root), commit, path), lambda: run(path),
                     cacheable=cacheable, root=root)
+
+
+def _queries(paths: list[str]) -> Iterator[tuple[str, ...]]:
+    """PATHS in groups that each fit on one command line."""
+    group: list[str] = []
+    size = 0
+    for path in paths:
+        length = len(path.encode("utf-8")) + 3  # the separating space and two quotes
+        if group and size + length > _QUERY_BYTES:
+            yield tuple(group)
+            group, size = [], 0
+        group.append(path)
+        size += length
+    if group:
+        yield tuple(group)
+
+
+def _ls_tree_many(root: Path, commit: str, paths: list[str]) -> dict[str, bytes]:
+    """What ``_ls_tree`` returns for each path, with one Git process per group of paths."""
+    def run(group: tuple[str, ...]) -> bytes:
+        # -t: a directory asked for together with a file inside it is still listed itself.
+        done = subprocess.run(["git", "ls-tree", "-z", "-t", commit, "--", *group], cwd=root,
+                              capture_output=True)
+        if done.returncode != 0:  # not CalledProcessError: it would print every path
+            raise ApprovalError(f"cannot read committed policy inputs at {commit}: "
+                                f"git ls-tree exited with {done.returncode}")
+        return done.stdout
+
+    cache = active_cache()
+    listed: dict[str, bytes] = {}
+    if cache is not None and is_object_id(commit) and cache.stable(root):
+        listed = {path: _ls_tree(root, commit, path) for path in paths if _in_harness(path)}
+    for group in _queries([path for path in paths if path not in listed]):
+        raw = memoized(("ls-tree-many", root_key(root), commit, group),
+                       partial(run, group), cacheable=is_object_id(commit), root=root)
+        asked = {path.encode("utf-8"): path for path in group}
+        listed.update(dict.fromkeys(group, b""))
+        for entry in raw.split(b"\0"):
+            path = asked.get(entry.split(b"\t", 1)[-1])
+            if path is not None:
+                listed[path] += entry + b"\0"
+    return listed
 
 
 def _blob(root: Path, oid: str) -> bytes:
@@ -121,29 +183,36 @@ def _blob(root: Path, oid: str) -> bytes:
     return memoized(("blob", root_key(root), oid), read, cacheable=True, root=root)
 
 
-def optional_regular_blob_bytes(root: Path, commit: str, path: str) -> bytes | None:
+def _listed_blob(root: Path, path: str, listing: bytes) -> bytes | None:
+    """The regular file that LISTING, the ``ls-tree`` output for PATH, names; None if absent."""
+    if not listing:
+        return None
+    entries = listing.split(b"\0")
+    if len(entries) != 2 or entries[1] != b"":
+        raise ApprovalError(f"committed policy input is missing or ambiguous: {path}")
+    header, name = entries[0].split(b"\t", 1)
+    fields = header.split()
+    if (name != path.encode("utf-8") or len(fields) != 3
+            or fields[0] not in {b"100644", b"100755"} or fields[1] != b"blob"):
+        raise ApprovalError(f"committed policy input is not a regular blob: {path}")
+    return _blob(root, fields[2].decode("ascii"))
+
+
+def _utf8(path: str, data: bytes) -> str:
     try:
-        stdout = _ls_tree(root, commit, path)
-        if not stdout:
-            return None
-        entries = stdout.split(b"\0")
-        if len(entries) != 2 or entries[1] != b"":
-            raise ApprovalError(f"committed policy input is missing or ambiguous: {path}")
-        header, name = entries[0].split(b"\t", 1)
-        fields = header.split()
-        if (name != path.encode("utf-8") or len(fields) != 3
-                or fields[0] not in {b"100644", b"100755"} or fields[1] != b"blob"):
-            raise ApprovalError(f"committed policy input is not a regular blob: {path}")
-        return _blob(root, fields[2].decode("ascii"))
-    except (OSError, subprocess.CalledProcessError, UnicodeError, ValueError) as exc:
-        if isinstance(exc, ApprovalError):
-            raise
-        raise ApprovalError(f"cannot read committed policy input {path}: {exc}") from exc
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ApprovalError(f"committed policy input is not UTF-8: {path}") from exc
+
+
+def optional_regular_blob_bytes(root: Path, commit: str, path: str) -> bytes | None:
+    with _failing_closed(f"committed policy input {path}"):
+        return _listed_blob(root, path, _ls_tree(root, commit, path))
 
 
 def optional_blob_id(root: Path, commit: str, path: str) -> str | None:
     """The blob id of a regular file at ``commit``, or ``None`` when the path is absent."""
-    try:
+    with _failing_closed(f"committed file {path}"):
         stdout = _ls_tree(root, commit, path)
         if not stdout:
             return None
@@ -155,20 +224,11 @@ def optional_blob_id(root: Path, commit: str, path: str) -> str | None:
                 or fields[1] != b"blob"):
             raise ApprovalError(f"committed file is not a regular blob: {path}")
         return fields[2].decode("ascii")
-    except (OSError, subprocess.CalledProcessError, UnicodeError, ValueError) as exc:
-        if isinstance(exc, ApprovalError):
-            raise
-        raise ApprovalError(f"cannot read committed file {path}: {exc}") from exc
 
 
 def optional_regular_blob_text(root: Path, commit: str, path: str) -> str | None:
     data = optional_regular_blob_bytes(root, commit, path)
-    if data is None:
-        return None
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ApprovalError(f"committed policy input is not UTF-8: {path}") from exc
+    return None if data is None else _utf8(path, data)
 
 
 def regular_blob_bytes(root: Path, commit: str, path: str) -> bytes:
@@ -179,60 +239,26 @@ def regular_blob_bytes(root: Path, commit: str, path: str) -> bytes:
 
 
 def regular_blob_text(root: Path, commit: str, path: str) -> str:
-    value = optional_regular_blob_text(root, commit, path)
-    if value is None:
-        raise ApprovalError(f"committed policy input is missing: {path}")
-    return value
+    return _utf8(path, regular_blob_bytes(root, commit, path))
 
 
 def regular_blob_texts(root: Path, commit: str, paths: list[str]) -> dict[str, str]:
-    """Read several committed UTF-8 regular blobs with one tree and one blob query.
+    """Read several committed UTF-8 regular blobs, in the order of PATHS.
 
-    Inside a scope the tree listing and persistent batch reader are reused; the
-    structural checks are identical to ``regular_blob_text``.
+    The number of Git processes does not grow with the number of paths, except that paths
+    too long for one command line are listed in several queries.  The checks are those of
+    ``regular_blob_text``.
     """
     if not paths or len(set(paths)) != len(paths):
         raise ApprovalError("committed policy input paths must be non-empty and unique")
-    if active_cache() is not None:
-        return {path: regular_blob_text(root, commit, path) for path in paths}
-    try:
-        tree = subprocess.run(["git", "ls-tree", "-z", commit, "--", *paths], cwd=root,
-                              capture_output=True, check=True).stdout
-        expected = {path.encode("utf-8"): path for path in paths}
-        objects: dict[str, bytes] = {}
-        for entry in tree.split(b"\0"):
-            if not entry:
-                continue
-            header, name = entry.split(b"\t", 1)
-            fields = header.split()
-            if (name not in expected or expected[name] in objects or len(fields) != 3
-                    or fields[0] not in {b"100644", b"100755"} or fields[1] != b"blob"):
-                raise ApprovalError("committed policy inputs are not exact regular blobs")
-            objects[expected[name]] = fields[2]
-        missing = [path for path in paths if path not in objects]
-        if missing:
-            raise ApprovalError(f"committed policy input is missing: {missing[0]}")
-        result = subprocess.run(["git", "cat-file", "--batch"], cwd=root, capture_output=True,
-                                input=b"".join(objects[path] + b"\n" for path in paths),
-                                check=True).stdout
-        contents: dict[str, str] = {}
+    texts: dict[str, str] = {}
+    with git_fact_scope():  # the current operation's, or one that ends with this read
+        with _failing_closed("committed policy inputs"):
+            listed = _ls_tree_many(root, commit, paths)
         for path in paths:
-            header, result = result.split(b"\n", 1)
-            fields = header.split()
-            if len(fields) != 3 or fields[0] != objects[path] or fields[1] != b"blob":
-                raise ApprovalError(f"invalid committed blob response: {path}")
-            size = int(fields[2])
-            if size < 0 or len(result) < size + 1 or result[size:size + 1] != b"\n":
-                raise ApprovalError(f"invalid committed blob response: {path}")
-            try:
-                contents[path] = result[:size].decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise ApprovalError(f"committed policy input is not UTF-8: {path}") from exc
-            result = result[size + 1:]
-        if result:
-            raise ApprovalError("unexpected trailing committed blob response")
-        return contents
-    except (OSError, subprocess.CalledProcessError, UnicodeError, ValueError) as exc:
-        if isinstance(exc, ApprovalError):
-            raise
-        raise ApprovalError(f"cannot read committed policy inputs: {exc}") from exc
+            with _failing_closed(f"committed policy input {path}"):
+                data = _listed_blob(root, path, listed[path])
+            if data is None:
+                raise ApprovalError(f"committed policy input is missing: {path}")
+            texts[path] = _utf8(path, data)
+    return texts

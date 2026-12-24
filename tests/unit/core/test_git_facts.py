@@ -186,6 +186,104 @@ def test_batch_and_persistent_reads_fail_as_before(repo, scoped):
             ".harness/verification.yaml": "checks: []\n"}
 
 
+UNIQUE = "committed policy input paths must be non-empty and unique"
+
+
+def add_symlink(root, path, target):
+    """Commit a symbolic link without needing the right to create one on this system."""
+    blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=root, check=True,
+                          input=target.encode(), capture_output=True).stdout.decode().strip()
+    git(root, "update-index", "--add", "--cacheinfo", f"120000,{blob},{path}")
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_batch_reads_name_what_is_wrong_with_a_path(repo, scoped):
+    import contextlib
+
+    root, _, _ = repo
+    (root / "docs").mkdir()
+    (root / "docs/good.md").write_bytes(b"good\n")
+    (root / "docs/bad.md").write_bytes(b"\xff\xfe")
+    git(root, "add", ".")
+    add_symlink(root, "docs/link.md", "good.md")
+    git(root, "commit", "-qm", "docs")
+    head = git(root, "rev-parse", "HEAD")
+    not_regular = "committed policy input is not a regular blob: "
+    cases = [
+        (["docs/good.md", "docs/absent.md"], "committed policy input is missing: docs/absent.md"),
+        (["docs"], not_regular + "docs"),
+        (["docs", "docs/good.md"], not_regular + "docs"),
+        (["docs/good.md", "docs"], not_regular + "docs"),
+        (["docs/good.md", "docs/link.md"], not_regular + "docs/link.md"),
+        (["docs/good.md", "docs/bad.md"], "committed policy input is not UTF-8: docs/bad.md"),
+        (["docs/good.md", "docs/good.md"], UNIQUE),
+        ([], UNIQUE),
+    ]
+    with git_fact_scope() if scoped else contextlib.nullcontext():
+        for paths, message in cases:
+            with pytest.raises(ApprovalError) as caught:
+                regular_blob_texts(root, head, paths)
+            assert str(caught.value) == message, paths
+        with pytest.raises(ApprovalError):
+            regular_blob_texts(root, "f" * 40, ["docs/good.md"])
+        assert regular_blob_texts(root, head, ["docs/good.md"]) == {"docs/good.md": "good\n"}
+    assert git_facts.active_cache() is None
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_a_batch_longer_than_a_command_line_is_split(repo, monkeypatch, scoped):
+    import contextlib
+
+    root, _, _ = repo
+    # Unusual names Git would quote, escape or treat as an option or a pattern elsewhere.
+    odd = ["-dash.md", "docs/space name.md", "docs/记录 ✓.md", "docs/[a]*.md",
+           'docs/quo"te.md', "docs/tab\tname.md"]
+    paths = odd + [f"docs/{'long-' * 18}{index:04}.md" for index in range(450)]
+    assert sum(map(len, paths)) > 40000
+    lines = []
+    for index in range(len(paths)):
+        blob = f"text {index}\n".encode()
+        lines.append(b"blob\nmark :%d\ndata %d\n%s\n" % (index + 1, len(blob), blob))
+    lines.append(b"commit refs/heads/long\ncommitter f <f@example.invalid> 0 +0000\ndata 0\n")
+    for index, path in enumerate(paths):
+        quoted = path.replace('"', '\\"').replace("\t", "\\t")
+        lines.append(f'M 100644 :{index + 1} "{quoted}"\n'.encode())
+    # protectNTFS: these names are legal in Git, whatever the system running the test allows.
+    subprocess.run(["git", "-c", "core.protectNTFS=false", "fast-import", "--quiet"], cwd=root,
+                   input=b"".join(lines), check=True)
+    head = git(root, "rev-parse", "refs/heads/long")
+    with count_git(monkeypatch) as calls, (
+            git_fact_scope() if scoped else contextlib.nullcontext()):
+        texts = regular_blob_texts(root, head, paths)
+    assert texts == {path: f"text {index}\n" for index, path in enumerate(paths)}
+    assert list(texts) == paths
+    assert 2 < calls.total < len(paths) / 10
+
+
+def test_a_repeated_batch_is_not_asked_again(repo, monkeypatch):
+    root, first, _ = repo
+    nested = ".harness/nested/file.txt"
+    with count_git(monkeypatch) as calls, git_fact_scope():
+        regular_blob_texts(root, first, [nested])
+        once = calls.total
+        assert regular_blob_texts(root, first, [nested]) == {nested: "nested\n"}
+        assert calls.total == once
+
+
+def test_a_replaced_blob_is_read_as_git_shows_it_and_nothing_is_cached(repo, monkeypatch):
+    root, first, _ = repo
+    path = ".harness/nested/file.txt"
+    original = git(root, "rev-parse", f"{first}:{path}")
+    other = git(root, "rev-parse", f"{first}:.harness/verification.yaml")
+    git(root, "replace", original, other)
+    with count_git(monkeypatch) as calls, git_fact_scope() as cache:
+        for _ in range(2):
+            assert regular_blob_texts(root, first, [path]) == {path: "checks: []\n"}
+        assert len(cache) == 0
+    assert calls.named("ls-tree") == 2
+    assert git(root, "show", f"{first}:{path}") == "checks: []"
+
+
 class _FakeProcess:
     def __init__(self, output):
         import io
