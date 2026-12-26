@@ -31,19 +31,17 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import validate_approval
+from keepsail.core.approval import implementation_record_problems, validate_approval
 from keepsail.core.attestation_format import SCHEMA as SNAPSHOT_SCHEMA
-from keepsail.core.attestation_format import expand_snapshot
+from keepsail.core.attestation_format import replay_snapshot
 from keepsail.core.attestation_replay import (
     _knowledge_attestation,
     _new_contract_blockers,
-    _review_reference_blockers,
     check_recognized_attestation,
     code_subject_blockers,
     derive_independence,
     events_from_replay,
     gate_bypass_disclosure,
-    implementation_record_blockers,
 )
 from keepsail.core.canonical_record import ApprovalError, canonical_json, digest_record
 from keepsail.core.change_log import ChangeLog
@@ -53,7 +51,6 @@ from keepsail.core.delivery_policy import verify_v2_review_evidence
 from keepsail.core.git_diff import DiffEntry, parse_name_status_z
 from keepsail.core.git_objects import regular_blob_bytes
 from keepsail.core.recognition import evidence_is_recognized
-from keepsail.core.reducer import derive_state
 from keepsail.core.risk_boundary import (
     PolicySide,
     RiskBoundary,
@@ -301,15 +298,15 @@ def verify_v4_delivery(root: Path, value: object, *, base: str, head: str,
             not required):
         raise ApprovalError("code recognition basis disagrees with the trusted policy")
     # The retained lifecycle snapshot is replayed as a log value; nothing is written.
-    lines = expand_snapshot(snapshot)
+    lines, state, problems = replay_snapshot(snapshot)
     replay = ChangeLog(root, change,
                        ("\n".join(wrap_derived_completion(lines)) + "\n").encode("utf-8"))
-    state = derive_state(replay).get(change)
-    if state is None:
-        raise ApprovalError("the lifecycle snapshot has no matching Change")
     blockers = check_recognized_attestation(
-        replay, change, builtin_version=builtin_version, repository_root=root,
+        replay, state, change, builtin_version=builtin_version, repository_root=root,
         code_review_required=required)
+    # The rules judged each step; what is recorded after the last one must still cover it.
+    blockers += [f"attestation {change}: {problem}"
+                 for problem in problems or implementation_record_problems(state, code)]
     events = events_from_replay(replay, change)
     if side.state == "enabled":
         recognition = side.v1 if side.v1 is not None else (
@@ -325,10 +322,6 @@ def verify_v4_delivery(root: Path, value: object, *, base: str, head: str,
         blockers.extend(code_subject_blockers(
             root, state, change, entries, approval_id=str(approval["approval_id"]),
             base=base_sha, head=head_sha))
-        if isinstance(state.current_code_subject, dict):
-            blockers.extend(implementation_record_blockers(
-                state, change, state.current_code_subject))
-        blockers.extend(_review_reference_blockers(events, change))
     _knowledge_attestation(root, replay, state, base=base_sha, head=head_sha)
     disclosure = gate_bypass_disclosure(events)
     independence = derive_independence(events)

@@ -64,8 +64,6 @@ def test_no_review_replay_checks_retained_failure_for_same_subject(
     monkeypatch.setattr(attestation_replay, "make_code_subject", lambda *args, **kwargs: code)
     monkeypatch.setattr(attestation_replay, "events_from_replay",
                         lambda *args, **kwargs: events)
-    monkeypatch.setattr(attestation_replay, "missing_coverage", lambda *args: [])
-    monkeypatch.setattr(attestation_replay, "_review_reference_blockers", lambda *args: [])
     monkeypatch.setattr(no_review, "verify_no_review_binding", lambda *args: None)
     blockers = attestation_replay._new_contract_blockers(
         tmp_path, state, "delivery", [], recognition=SimpleNamespace(policy_digest=None),
@@ -171,10 +169,10 @@ def test_v1_risk_boundary_delivery_needs_the_matching_owner_acceptance(
     monkeypatch.setattr(replay, "validate_approval", lambda *args, **kwargs: approval)
     monkeypatch.setattr(replay, "validate_code_subject", lambda *args, **kwargs: code)
     monkeypatch.setattr(replay, "_require_committed_record", lambda *args: None)
-    monkeypatch.setattr(replay, "expand_snapshot", lambda *args, **kwargs: [])
+    monkeypatch.setattr(replay, "replay_snapshot", lambda *args, **kwargs: ([], state, []))
+    monkeypatch.setattr(replay, "implementation_record_problems", lambda *args: [])
     monkeypatch.setattr(replay, "wrap_derived_completion", lambda lines: lines)
     monkeypatch.setattr(replay, "check_recognized_attestation", lambda *args, **kwargs: [])
-    monkeypatch.setattr(replay, "derive_state", lambda path: {"delivery": state})
     monkeypatch.setattr(replay, "_new_contract_blockers", lambda *args, **kwargs: [])
     monkeypatch.setattr(replay, "_knowledge_attestation", lambda *args, **kwargs: None)
     monkeypatch.setattr(replay, "events_from_replay", lambda *args, **kwargs: [])

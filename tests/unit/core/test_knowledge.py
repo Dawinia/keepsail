@@ -290,8 +290,8 @@ class Workspace:
 
 
 def test_review_conclusion_is_stored_once_with_exact_preceding_reference(workspace):
-    from keepsail.core.attestation_replay import _review_reference_blockers
     from keepsail.core.canonical_record import ApprovalError
+    from keepsail.core.emit_validation import replay_authority
     from keepsail.core.events import parse_event_line
     from keepsail.core.review_evidence import resolve_review_reference
 
@@ -303,8 +303,11 @@ def test_review_conclusion_is_stored_once_with_exact_preceding_reference(workspa
     assert sum("evidence" in e.payload for e in events) == 1
     assert milestone.payload["review_reference_version"] == "review-reference/v2"
     assert "evidence" not in milestone.payload
-    assert _review_reference_blockers(events, "change-a") == []
-    assert _review_reference_blockers([milestone, imported], "change-a")
+    lines = log_text.splitlines()
+    early = events.index(milestone), events.index(imported)
+    assert replay_authority(lines, "change-a")[1] == []
+    lines[early[0]], lines[early[1]] = lines[early[1]], lines[early[0]]
+    assert replay_authority(lines, "change-a")[1]
     for mutation in ({"evidence_id": "missing"}, {"evidence_digest": "wrong"},
                      {"review_reference_version": "unknown"}, {"evidence": evidence}):
         with pytest.raises(ApprovalError):

@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from keepsail.core.canonical_record import ApprovalError, _pairs
-from keepsail.core.state import TERMINAL_STATES
-from keepsail.core.subjects import PLAN_SUBJECT_VERSION, validate_plan_subject
+from keepsail.core.state import TERMINAL_STATES, ChangeState
+from keepsail.core.subjects import PLAN_SUBJECT_VERSION, missing_coverage, validate_plan_subject
 
 
 def approval_record(
@@ -297,6 +297,27 @@ def validate_implementation_assessment(
     return dict(value)
 
 
+def implementation_record_problems(state: ChangeState, code_subject: object = None) -> list[str]:
+    """What the recorded implementation lacks for a completion under the current approval.
+
+    An assessment belongs to one approval, so one made for an earlier approval does not
+    count. With CODE_SUBJECT, the recorded coverage must also name each of its paths.
+    """
+    approval_id = (state.effective_approval or {}).get("approval_id")
+    problems = []
+    if not any(item.get("approval_id") == approval_id for item in state.implementation_assessments):
+        problems.append("missing implementation assessment for the current plan approval; "
+                        "record it with `keepsail implementation record`")
+    if not state.coverage_manifest:
+        problems.append("implementation coverage omits a changed file "
+                        "(no actual coverage recorded)")
+    elif code_subject is not None:
+        missing = missing_coverage(code_subject, state.coverage_manifest)
+        if missing:
+            problems.append("implementation coverage omits a changed file: " + ", ".join(missing))
+    return problems
+
+
 def plan_approval_is_applicable(
     value: object, *, change_id: str, pending_candidate: object | None = None
 ) -> bool:
@@ -394,6 +415,7 @@ __all__ = [
     "approval_record",
     "authorizing_event",
     "has_unresolved_candidate",
+    "implementation_record_problems",
     "plan_approval_is_applicable",
     "plan_review_standing",
     "validate_approval",

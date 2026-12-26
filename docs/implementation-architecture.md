@@ -248,7 +248,12 @@ trusted base, the base's recognition policy identity (none, `review-recognition/
 `review-recognition/v2`) and recognition bases, the owner's policy acceptance when the
 Change alters obligations, the check conclusions for the delivered product content, and a
 derived lifecycle snapshot (`lifecycle-snapshot/v4`, with a `knowledge-trace/v1`
-reference and the Change's own knowledge events) that the verifier replays. The CI
+reference and the Change's own knowledge events) that the verifier replays. The replay
+judges each step by the rules the strict writer applies to a new event
+(`validate_authority_context` in `core/emit_validation.py`): an assessment belongs to the
+current approval and names its commitments, an approval names the latest conclusion on the
+plan, and a code review follows the completion it concludes on. Whether the trusted base's
+policy recognizes the conclusions in effect is checked separately. The CI
 `attest-verify` job blocks a merge unless every changed file is covered by such a record:
 an applicable plan approval, the recomputed Git code subject, implementation coverage, and
 passing required checks for exactly the merged product content. Code review or a no-review

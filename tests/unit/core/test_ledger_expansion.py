@@ -34,7 +34,8 @@ from tests.integration.lifecycle.policy_repo import (
 
 MODULES = ["keepsail.core.reducer", "keepsail.core.emit_validation",
            "keepsail.core.review_verdict", "keepsail.core.knowledge", "keepsail.cli.change",
-           "keepsail.store._writer", "keepsail.core.transition_guard", "keepsail.core.events"]
+           "keepsail.store._writer", "keepsail.core.transition_guard", "keepsail.core.events",
+           "keepsail.core.effective_events"]
 # Module-level mutable containers before C5 (captured from the pre-change tree).
 BASELINE_GLOBALS = {"keepsail.core.emit_validation": {"_HARD_PREREQ_EVENTS"}}
 

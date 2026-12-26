@@ -18,12 +18,14 @@ from keepsail.core.approval import (
     validate_retained_lineage,
 )
 from keepsail.core.canonical_record import ApprovalError, digest_record
+from keepsail.core.emit_validation import replay_authority
 from keepsail.core.events import Event, parse_event_line, serialize_event
 from keepsail.core.review_evidence import (
     evidence_digest,
     validate_evidence,
     validate_evidence_reuse,
 )
+from keepsail.core.state import ChangeState
 from keepsail.core.subjects import validate_code_subject
 
 SCHEMA = "lifecycle-snapshot/v4"
@@ -195,9 +197,8 @@ def make_snapshot(change: str, inputs: Any, checkpoint: dict[str, Any],
     result = {**record, "digest": digest_record(record)}
     # Round-trip validation includes the unchanged transition table and subject
     # predicates, before a writer can publish the derived artifact.
-    expanded = expand_snapshot(result)
-    from keepsail.core.reducer import derive_state_from_lines
-    restored = derive_state_from_lines(expanded, _effective=True)[change]
+    _, restored, problems = replay_snapshot(result)
+    _require(not problems, "; ".join(problems))
     _require(restored.current_state == state.current_state
              and restored.effective_approval == approval
              and restored.current_code_subject == code
@@ -212,7 +213,14 @@ def inactive_knowledge_checkpoint() -> dict[str, str]:
 
 
 def expand_snapshot(raw: object) -> list[str]:
-    """Reject malformed external records through the domain validation boundary."""
+    """The lifecycle events of a snapshot."""
+    return replay_snapshot(raw)[0]
+
+
+def replay_snapshot(raw: object) -> tuple[list[str], ChangeState, list[str]]:
+    """A snapshot's events, the state they derive and the writer's rules they break.
+
+    Reject malformed external records through the domain validation boundary."""
     if not isinstance(raw, dict):
         raise ApprovalError("lifecycle snapshot must be an object")
     try:
@@ -223,7 +231,7 @@ def expand_snapshot(raw: object) -> list[str]:
         raise ApprovalError("invalid lifecycle snapshot structure") from exc
 
 
-def _expand_snapshot(raw: dict[str, Any]) -> list[str]:
+def _expand_snapshot(raw: dict[str, Any]) -> tuple[list[str], ChangeState, list[str]]:
     _require(set(raw) == {"schema_version", "representation", "change_id", "approval",
                           "code_subject",
                           "authorization_lineage", "lifecycle", "knowledge_checkpoint",
@@ -291,9 +299,8 @@ def _expand_snapshot(raw: dict[str, Any]) -> list[str]:
             "payload": payload,
         }
         result.append(serialize_event(parse_event_line(json.dumps(record))))
-    from keepsail.core.reducer import derive_state_from_lines
-    restored = derive_state_from_lines(result, _effective=True).get(raw["change_id"])
-    _require(restored is not None and restored.current_state == raw["expected_state"]
-             and restored.effective_approval == approval and restored.current_code_subject == code,
-             "lifecycle snapshot expected state or current subject mismatch")
-    return result
+    restored, problems = replay_authority(result, raw["change_id"])
+    if (restored is None or restored.current_state != raw["expected_state"]
+            or restored.effective_approval != approval or restored.current_code_subject != code):
+        raise ApprovalError("lifecycle snapshot expected state or current subject mismatch")
+    return result, restored, problems

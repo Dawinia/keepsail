@@ -23,11 +23,13 @@ Invariants enforced (§3.8.5):
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
 from keepsail.core.approval import validate_approval
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.events import (
     KNOWN_EVENT_TYPES,
+    Event,
     EventSchemaError,
     parse_event_line,
 )
@@ -48,9 +50,13 @@ def derive_state(log: ChangeLog) -> dict[str, ChangeState]:
     return derive_state_from_lines(list(log.effective_lines), _effective=True)
 
 
-def derive_state_from_lines(lines: list[str], *, _effective: bool = False
-                            ) -> dict[str, ChangeState]:
+def derive_state_from_lines(
+    lines: list[str], *, _effective: bool = False,
+    before: Callable[[ChangeState | None, Event], None] | None = None,
+) -> dict[str, ChangeState]:
     """Full-rebuild reducer: replay events.jsonl → per-change state map.
+
+    BEFORE, when given, sees each event with the state that precedes it.
 
     Returns an empty dict for no lines (a Change with no log yet).
 
@@ -80,6 +86,8 @@ def derive_state_from_lines(lines: list[str], *, _effective: bool = False
             log.warning("line %d: malformed event (%s); skipping", line_num, e)
             continue
 
+        if before is not None:
+            before(state.get(ev.change_id), ev)
         cs = state.setdefault(ev.change_id, ChangeState(change_id=ev.change_id))
 
         # clock drift detection (do not reorder; §3.8.3 — append order is causal truth).

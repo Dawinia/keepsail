@@ -1,13 +1,14 @@
 # Architecture-fitness contracts (G-FITNESS).
 #
-# Each contract is the rung-1, executable form of a ratified architecture-class
-# decision. The decision record's tier-1 `check` block runs the matching contract
-# via `lint-imports --contract <id>`; that decision is the human-ratified anchor.
+# Each contract is the executable form of an architecture rule. Only core-is-base is a
+# ratified decision; its record's `check` block runs the contract with
+# `lint-imports --contract core-is-base`. The others are described in
+# docs/implementation-architecture.md §10.
 #
-# - core-is-base  -> docs/knowledge/d-keepsail-core-is-base.md
-# - core-without-store, store-private -> one owner module per runtime store
-#   (docs/implementation-architecture.md §10; knowledge candidate pending)
-# - core-acyclic, daemon-without-cli -> docs/implementation-architecture.md §10
+# - core-is-base -> docs/knowledge/d-keepsail-core-is-base.md
+# - core-without-store, store-private -> §10, one owner module per runtime store
+#   (docs/knowledge/d-runtime-store-single-owner.md is proposed, not ratified)
+# - core-acyclic, daemon-without-cli -> §10, core is the base layer
 #
 # All of them run in pytest: tests/unit/test_import_contracts.py.
 #

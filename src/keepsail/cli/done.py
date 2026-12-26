@@ -73,7 +73,7 @@ import yaml
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.cli.verify_render import render_failure_summary
-from keepsail.core.approval import has_unresolved_candidate
+from keepsail.core.approval import has_unresolved_candidate, implementation_record_problems
 from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.clock import utc_now_iso
@@ -268,22 +268,14 @@ def done_cmd(
             click.echo(format_error(subcommand="done", message=str(exc)), err=True)
             sys.exit(EXIT_VALIDATION)
     if current_change is not None and isinstance(current_change.effective_approval, dict):
-        if not current_change.implementation_assessments:
+        problems = implementation_record_problems(current_change)
+        if problems:
             click.echo(
                 format_error(
                     subcommand="done",
-                    message="implementation assessment is required before completion",
-                    hint="Record the actual reasoning and coverage with `implementation record`.",
-                ),
-                err=True,
-            )
-            sys.exit(EXIT_VALIDATION)
-        if not current_change.coverage_manifest:
-            click.echo(
-                format_error(
-                    subcommand="done",
-                    message="implementation coverage is required before completion",
-                    hint="Record the actual changed paths with `implementation record`.",
+                    message="; ".join(problems),
+                    hint="Record the actual reasoning and changed paths with "
+                         f"`keepsail implementation record {resolved}`, then run `done` again.",
                 ),
                 err=True,
             )
