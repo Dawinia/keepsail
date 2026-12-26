@@ -18,26 +18,6 @@ def _write_events(tmp_path: Path, lines: list[str]) -> Path:
     return f
 
 
-def _code_verdict_event(eid, change, ts, *, findings=(), prior=()):
-    payload = {
-        "reviewer": "code-reviewer",
-        "verdict": {
-            "findings": [
-                {"id": fid, "severity": "major", "file": "x", "summary": "s"}
-                for fid in findings
-            ],
-            "prior_findings": [
-                {"id": pid, "disposition": disp, "note": "n"} for pid, disp in prior
-            ],
-        },
-    }
-    return json.dumps({
-        "event_id": eid, "type": "review_result_imported", "change_id": change,
-        "timestamp": ts, "actor": {"type": "agent", "identifier": "codex"},
-        "framework": "plain", "payload": payload,
-    })
-
-
 def _bypass(eid, change, ts, type_="gate_bypassed"):
     return json.dumps({
         "event_id": eid, "type": type_, "change_id": change, "timestamp": ts,
@@ -46,36 +26,11 @@ def _bypass(eid, change, ts, type_="gate_bypassed"):
     })
 
 
-def _import_with_usage(eid, change, ts, usage):
-    return json.dumps({
-        "event_id": eid, "type": "review_result_imported", "change_id": change,
-        "timestamp": ts, "actor": {"type": "agent", "identifier": "codex"},
-        "framework": "plain",
-        "payload": {"reviewer": "code-reviewer", "receipt": {"usage": usage}, "verdict": {}},
-    })
-
-
-def _import_full(eid, change, ts, *, reviewer, source, round_id, usage=None, findings=()):
-    payload = {
-        "reviewer": reviewer,
-        "source": source,
-        "round_id": round_id,
-        "receipt": {"usage": usage} if usage is not None else {},
-        "verdict": {"findings": [{"id": f} for f in findings]},
-    }
-    return json.dumps({
-        "event_id": eid, "type": "review_result_imported", "change_id": change,
-        "timestamp": ts, "actor": {"type": "agent", "identifier": source},
-        "framework": "plain", "payload": payload,
-    })
-
-
-def _round_closed(eid, change, ts, outcome, round_id="r1"):
-    return json.dumps({
-        "event_id": eid, "type": "review_round_closed", "change_id": change,
-        "timestamp": ts, "actor": {"type": "sensor", "identifier": "review"},
-        "framework": "plain", "payload": {"round_id": round_id, "outcome": outcome},
-    })
+def _evidence(eid, change, ts, *, kind="code", source="codex", decision="approve", **extra):
+    """One imported external conclusion; extra holds usage, reported_cost_usd, supersedes."""
+    return _ev(eid, change, ts, "review_evidence_imported", {"evidence": {
+        "evidence_id": eid, "kind": kind, "decision": decision, "issuer": "owner",
+        "subject_id": f"{kind}:s", "process": {"id": source, "version": "v1"}, **extra}})
 
 
 def _write_blocks(tmp_path: Path, records: list[dict]) -> None:
@@ -102,7 +57,6 @@ def test_empty_stream_yields_zeroed_report(tmp_path):
     )
     assert isinstance(report, ValueReport)
     assert report.changes_touched == 0
-    assert report.findings_resolved == 0
     assert report.undisclosed_bypasses == 0
     assert report.review_tokens is None
 
@@ -117,36 +71,6 @@ def test_changes_touched_counts_distinct_change_ids_in_window(tmp_path):
         as_log(events_file), since="2026-07-01", until=None, workspace_root=tmp_path
     )
     assert report.changes_touched == 2  # c3 (June) excluded
-
-
-# --- Task 2: findings resolved / wontfix / open-undisposed ---
-
-
-def test_findings_resolved_wontfix_open(tmp_path):
-    events_file = _write_events(tmp_path, [
-        _code_verdict_event("e1", "c1", "2026-07-02T00:00:00Z", findings=["F1", "F2", "F3"]),
-        _code_verdict_event(
-            "e2", "c1", "2026-07-03T00:00:00Z", prior=[("F1", "resolved"), ("F2", "wontfix")]
-        ),
-    ])
-    report = build_value_report(
-        as_log(events_file), since=None, until=None, workspace_root=tmp_path
-    )
-    assert report.findings_resolved == 1          # F1
-    assert report.findings_wontfix == 1           # F2
-    assert report.findings_open_undisposed == 1   # F3 raised, never disposed
-
-
-def test_open_finding_not_counted_when_resolved_outside_window(tmp_path):
-    events_file = _write_events(tmp_path, [
-        _code_verdict_event("e1", "c1", "2026-07-02T00:00:00Z", findings=["F1"]),
-        _code_verdict_event("e2", "c1", "2026-07-20T00:00:00Z", prior=[("F1", "resolved")]),
-    ])
-    report = build_value_report(
-        as_log(events_file), since="2026-07-01", until="2026-07-10", workspace_root=tmp_path
-    )
-    assert report.findings_open_undisposed == 0   # disposition seen in full stream
-    assert report.findings_resolved == 0          # disposition event is out of window
 
 
 # --- Task 3: order-aware undisclosed bypasses ---
@@ -166,40 +90,34 @@ def test_undisclosed_bypass_is_order_aware(tmp_path):
     assert report.undisclosed_bypasses == 2  # c1 + c3's post-disclosure bypass
 
 
-# --- Task 4: review cost — tokens, usage coverage, rejected rounds ---
+# --- Task 4: review cost — tokens and usage coverage ---
 
 
-def test_review_tokens_usage_and_rejected_rounds(tmp_path):
+def test_review_tokens_and_usage_coverage(tmp_path):
     events_file = _write_events(tmp_path, [
-        _import_with_usage(
-            "e1", "c1", "2026-07-02T00:00:00Z", {"input_tokens": 100, "output_tokens": 20}
-        ),
-        _import_with_usage("e2", "c1", "2026-07-02T01:00:00Z", {"total_tokens": 300}),
-        _import_with_usage("e3", "c1", "2026-07-02T02:00:00Z", None),   # no usage reported
-        _round_closed("e4", "c1", "2026-07-02T03:00:00Z", "rejected"),  # counts
-        _round_closed("e5", "c1", "2026-07-02T04:00:00Z", "approved"),  # does NOT
-        _round_closed("e6", "c1", "2026-07-02T05:00:00Z", "execution_failed"),  # NOT counted
+        _evidence("e1", "c1", "2026-07-02T00:00:00Z",
+                  usage={"input_tokens": 100, "output_tokens": 20}),
+        _evidence("e2", "c1", "2026-07-02T01:00:00Z", usage={"total_tokens": 300}),
+        _evidence("e3", "c1", "2026-07-02T02:00:00Z"),   # no usage reported
     ])
     report = build_value_report(
         as_log(events_file), since=None, until=None, workspace_root=tmp_path
     )
     assert report.review_tokens == 420          # 120 + 300
-    assert report.review_runs_total == 3
-    assert report.review_runs_with_usage == 2
-    assert report.rejected_rounds == 1          # only e4 (rejected); e6 execution_failed excluded
+    assert report.review_records_total == 3
+    assert report.review_records_with_usage == 2
+    assert report.review_component_subtotals == 1
 
 
-# --- Cost breakdown (role x source x round) ---
+# --- Cost breakdown (role x source) ---
 
 
-def test_cost_breakdown_one_row_per_run(tmp_path):
+def test_cost_breakdown_one_row_per_conclusion(tmp_path):
     events_file = _write_events(tmp_path, [
-        _import_full("e1", "c1", "2026-07-02T00:00:00Z", reviewer="plan-reviewer",
-                     source="codex", round_id="r1", usage={"total_tokens": 620000},
-                     findings=["F1", "F2"]),
-        _import_full("e2", "c1", "2026-07-02T00:01:00Z", reviewer="plan-reviewer",
-                     source="claude", round_id="r1", usage={"total_tokens": 580000},
-                     findings=["F3"]),
+        _evidence("e1", "c1", "2026-07-02T00:00:00Z", kind="plan", source="codex",
+                  decision="reject", usage={"total_tokens": 620000}),
+        _evidence("e2", "c1", "2026-07-02T00:01:00Z", kind="plan", source="claude",
+                  usage={"total_tokens": 580000}),
     ])
     report = build_value_report(
         as_log(events_file), since=None, until=None, workspace_root=tmp_path
@@ -207,87 +125,44 @@ def test_cost_breakdown_one_row_per_run(tmp_path):
     rows = report.cost_breakdown
     assert len(rows) == 2
     codex = next(r for r in rows if r.source == "codex")
-    assert codex.role == "plan-reviewer"
+    assert codex.role == "plan"
     assert codex.change_id == "c1"
-    assert codex.round_id == "r1"
+    assert codex.record_id == "e1"
     assert codex.tokens == 620000
-    assert codex.findings_raised == 2
-    assert codex.outcome == "open"          # no review_round_closed seeded
+    assert codex.outcome == "reject"
 
 
 def test_cost_breakdown_missing_usage_is_none_not_zero(tmp_path):
-    events_file = _write_events(tmp_path, [
-        _import_full("e1", "c1", "2026-07-02T00:00:00Z", reviewer="code-reviewer",
-                     source="claude", round_id="r1", usage=None, findings=[]),
-    ])
+    events_file = _write_events(tmp_path, [_evidence("e1", "c1", "2026-07-02T00:00:00Z")])
     report = build_value_report(
         as_log(events_file), since=None, until=None, workspace_root=tmp_path
     )
     assert report.cost_breakdown[0].tokens is None      # NOT 0 — usage not captured
-    assert report.cost_breakdown[0].findings_raised == 0
 
 
-def test_cost_breakdown_tolerates_missing_source_and_round(tmp_path):
-    # legacy/minimal import event (mirrors _import_with_usage: no source/round_id)
+def test_cost_breakdown_tolerates_a_minimal_conclusion(tmp_path):
     events_file = _write_events(tmp_path, [
-        _import_with_usage("e1", "c1", "2026-07-02T00:00:00Z", {"total_tokens": 100}),
+        _ev("e1", "c1", "2026-07-02T00:00:00Z", "review_evidence_imported",
+            {"evidence": {"usage": {"total_tokens": 100}}}),
     ])
     report = build_value_report(
         as_log(events_file), since=None, until=None, workspace_root=tmp_path
     )
     row = report.cost_breakdown[0]
     assert row.source == "unknown"
-    assert row.round_id == ""
-    assert row.round == 0
+    assert row.record_id == "e1"
     assert row.tokens == 100
-
-
-def test_cost_breakdown_assigns_round_ordinals_per_change_and_role(tmp_path):
-    events_file = _write_events(tmp_path, [
-        _import_full("e1", "c1", "2026-07-02T00:00:00Z", reviewer="plan-reviewer",
-                     source="codex", round_id="rA", usage={"total_tokens": 1}),
-        _import_full("e2", "c1", "2026-07-02T01:00:00Z", reviewer="plan-reviewer",
-                     source="codex", round_id="rB", usage={"total_tokens": 1}),
-        # different role, first round -> ordinal restarts at 1
-        _import_full("e3", "c1", "2026-07-02T02:00:00Z", reviewer="code-reviewer",
-                     source="codex", round_id="rC", usage={"total_tokens": 1}),
-        # different change, same round_id-space -> ordinal restarts at 1
-        _import_full("e4", "c2", "2026-07-02T03:00:00Z", reviewer="plan-reviewer",
-                     source="codex", round_id="rD", usage={"total_tokens": 1}),
-    ])
-    rows = build_value_report(
-        as_log(events_file), since=None, until=None, workspace_root=tmp_path
-    ).cost_breakdown
-    by_rid = {r.round_id: r.round for r in rows}
-    assert by_rid["rA"] == 1
-    assert by_rid["rB"] == 2          # 2nd plan round in c1
-    assert by_rid["rC"] == 1          # code-reviewer restarts
-    assert by_rid["rD"] == 1          # c2 restarts
-
-
-def test_cost_breakdown_row_carries_round_outcome(tmp_path):
-    events_file = _write_events(tmp_path, [
-        _import_full("e1", "c1", "2026-07-02T00:00:00Z", reviewer="plan-reviewer",
-                     source="codex", round_id="r1", usage={"total_tokens": 1}, findings=[]),
-        _round_closed("e2", "c1", "2026-07-02T00:05:00Z", "rejected", round_id="r1"),
-    ])
-    rows = build_value_report(
-        as_log(events_file), since=None, until=None, workspace_root=tmp_path
-    ).cost_breakdown
-    assert rows[0].outcome == "rejected"
 
 
 def test_cost_breakdown_respects_window(tmp_path):
     events_file = _write_events(tmp_path, [
-        _import_full("e1", "c1", "2026-06-01T00:00:00Z", reviewer="plan-reviewer",
-                     source="codex", round_id="r1", usage={"total_tokens": 1}),
-        _import_full("e2", "c1", "2026-07-05T00:00:00Z", reviewer="plan-reviewer",
-                     source="codex", round_id="r2", usage={"total_tokens": 1}),
+        _evidence("e1", "c1", "2026-06-01T00:00:00Z", usage={"total_tokens": 1}),
+        _evidence("e2", "c1", "2026-07-05T00:00:00Z", usage={"total_tokens": 1}),
     ])
     rows = build_value_report(
         as_log(events_file), since="2026-07-01", until=None, workspace_root=tmp_path
     ).cost_breakdown
-    assert [r.round_id for r in rows] == ["r2"]   # June run excluded from breakdown too
+    assert [r.record_id for r in rows] == ["e2"]   # June record excluded from breakdown too
 
 
 # --- Task 5: armed decisions (footnote) ---
@@ -310,49 +185,28 @@ def test_armed_decisions_counts_ratified_with_check(tmp_path):
 # --- Code-review regressions ---
 
 
-def test_finding_ids_are_scoped_per_change(tmp_path):
-    # CODX-007: the same short id "F1" on two changes must not collide — disposing
-    # c1's F1 must NOT clear c2's F1 (legacy code_review_failed ids are short).
-    events_file = _write_events(tmp_path, [
-        _code_verdict_event("e1", "c1", "2026-07-02T00:00:00Z", findings=["F1"]),
-        _code_verdict_event("e2", "c2", "2026-07-02T00:00:00Z", findings=["F1"]),
-        _code_verdict_event("e3", "c1", "2026-07-03T00:00:00Z", prior=[("F1", "resolved")]),
-    ])
-    report = build_value_report(
-        as_log(events_file), since=None, until=None, workspace_root=tmp_path
-    )
-    assert report.findings_resolved == 1          # c1's F1
-    assert report.findings_open_undisposed == 1   # c2's F1 still open (not cleared by c1)
-
-
 def test_date_only_until_includes_the_whole_day(tmp_path):
     # CODX-008: a same-day event later than midnight must be included by a
     # date-only --until (parse_ts gives midnight; the bound extends to end-of-day).
-    events_file = _write_events(tmp_path, [
-        _code_verdict_event("e1", "c1", "2026-07-10T15:00:00Z", findings=["F1"]),
-    ])
+    events_file = _write_events(tmp_path, [_evidence("e1", "c1", "2026-07-10T15:00:00Z")])
     report = build_value_report(
         as_log(events_file), since=None, until="2026-07-10", workspace_root=tmp_path
     )
     assert report.changes_touched == 1            # not dropped by the midnight boundary
-    assert report.findings_open_undisposed == 1
+    assert report.external_conclusions_imported == 1
 
 
-def test_non_dict_verdict_does_not_crash(tmp_path):
-    # CLDX-001: a parseable event with a non-dict verdict must not crash the report.
+def test_non_dict_evidence_does_not_crash(tmp_path):
+    # CLDX-001: a parseable event with a malformed payload must not crash the report.
     events_file = _write_events(tmp_path, [
-        json.dumps({
-            "event_id": "e1", "type": "review_result_imported", "change_id": "c1",
-            "timestamp": "2026-07-02T00:00:00Z",
-            "actor": {"type": "agent", "identifier": "x"}, "framework": "plain",
-            "payload": {"reviewer": "code-reviewer", "verdict": "oops-not-a-dict"},
-        }),
+        _ev("e1", "c1", "2026-07-02T00:00:00Z", "review_evidence_imported",
+            {"evidence": "oops-not-a-dict"}),
     ])
     report = build_value_report(
         as_log(events_file), since=None, until=None, workspace_root=tmp_path
     )
-    assert report.findings_resolved == 0
-    assert report.findings_open_undisposed == 0
+    assert report.review_records_total == 1
+    assert report.review_tokens is None
 
 
 # --- Stage 2: gate-blocked edit targets (distinct floor) ---
@@ -447,245 +301,92 @@ def test_usage_tokens_never_raises_on_junk_values():
     assert usage_tokens({"input_tokens": True, "output_tokens": 5}) == 5
 
 
-def _import_with_cost(eid, change, ts, *, usage, cost):
-    receipt = {"usage": usage}
-    if cost is not None:
-        receipt["reported_cost_usd"] = cost
-    return json.dumps({
-        "event_id": eid, "type": "review_result_imported", "change_id": change,
-        "timestamp": ts, "actor": {"type": "agent", "identifier": "claude"},
-        "framework": "plain",
-        "payload": {"reviewer": "code-reviewer", "source": "claude", "round_id": "r1",
-                    "receipt": receipt, "verdict": {"findings": []}},
-    })
-
-
 def test_report_sums_producer_reported_cost(tmp_path):
     """The producers state their own cost; the report adds those up and says so.
     It does not price tokens itself."""
     events_file = _write_events(tmp_path, [
-        _import_with_cost("e1", "c1", "2026-07-02T00:00:00Z",
-                          usage={"input_tokens": 10, "output_tokens": 5}, cost=1.340269),
-        _import_with_cost("e2", "c1", "2026-07-02T01:00:00Z",
-                          usage={"input_tokens": 10, "output_tokens": 5}, cost=0.659731),
+        _evidence("e1", "c1", "2026-07-02T00:00:00Z", reported_cost_usd=1.340269),
+        _evidence("e2", "c1", "2026-07-02T01:00:00Z", reported_cost_usd=0.659731),
     ])
     report = build_value_report(
         as_log(events_file), since=None, until=None, workspace_root=tmp_path
     )
     assert report.review_reported_cost_usd == 2.0
-    assert report.review_runs_with_reported_cost == 2
+    assert report.review_records_with_reported_cost == 2
 
 
-def test_report_reported_cost_is_none_when_no_run_reported_one(tmp_path):
+def test_report_reported_cost_is_none_when_no_record_reported_one(tmp_path):
     """None, not 0.0 — a report that shows $0.00 for uncaptured cost is lying."""
     events_file = _write_events(tmp_path, [
-        _import_with_cost("e1", "c1", "2026-07-02T00:00:00Z",
-                          usage={"input_tokens": 10, "output_tokens": 5}, cost=None),
+        _evidence("e1", "c1", "2026-07-02T00:00:00Z",
+                  usage={"input_tokens": 10, "output_tokens": 5}),
     ])
     report = build_value_report(
         as_log(events_file), since=None, until=None, workspace_root=tmp_path
     )
     assert report.review_reported_cost_usd is None
-    assert report.review_runs_with_reported_cost == 0
+    assert report.review_records_with_reported_cost == 0
 
 
 def test_report_reported_cost_ignores_junk_values(tmp_path):
     events_file = _write_events(tmp_path, [
-        _import_with_cost("e1", "c1", "2026-07-02T00:00:00Z",
-                          usage={"input_tokens": 1}, cost="1.34"),
-        _import_with_cost("e2", "c1", "2026-07-02T01:00:00Z",
-                          usage={"input_tokens": 1}, cost=True),
-        _import_with_cost("e3", "c1", "2026-07-02T02:00:00Z",
-                          usage={"input_tokens": 1}, cost=0.5),
+        _evidence("e1", "c1", "2026-07-02T00:00:00Z", reported_cost_usd="1.34"),
+        _evidence("e2", "c1", "2026-07-02T01:00:00Z", reported_cost_usd=True),
+        _evidence("e3", "c1", "2026-07-02T02:00:00Z", reported_cost_usd=0.5),
     ])
     report = build_value_report(
         as_log(events_file), since=None, until=None, workspace_root=tmp_path
     )
     assert report.review_reported_cost_usd == 0.5
-    assert report.review_runs_with_reported_cost == 1
+    assert report.review_records_with_reported_cost == 1
 
 
-def _budget_exceeded(eid, change, ts, *, reviewer="plan-reviewer", attempted=7):
-    return json.dumps({
-        "event_id": eid, "type": "review_budget_exceeded", "change_id": change,
-        "timestamp": ts, "actor": {"type": "agent", "identifier": "review-protocol"},
-        "framework": "plain",
-        "payload": {"reviewer": reviewer, "attempted_round": attempted,
-                    "started_rounds": attempted - 1, "max_automatic_rounds": 6},
-    })
+def _reopen(eid, change, ts, *, reason="why", payload=None):
+    return _ev(eid, change, ts, "implementation_invalidated",
+               {"reason": reason} if payload is None else payload)
 
 
-def test_report_counts_budget_hits(tmp_path):
-    """Surfaced whether or not the agent relayed the block — advisory text alone is
-    not enough."""
+def test_reopens_are_not_deduped(tmp_path):
+    """Every reopen counts separately even when two are identical in every field but
+    their id: folding them together would report `1` for a human who acted twice."""
     events_file = _write_events(tmp_path, [
-        _budget_exceeded("e1", "c1", "2026-08-06T00:00:00Z", attempted=7),
-        _budget_exceeded("e2", "c1", "2026-08-06T01:00:00Z", attempted=8),
-        _budget_exceeded("e3", "c2", "2026-08-06T02:00:00Z", attempted=3,
-                         reviewer="code-reviewer"),
+        _reopen("e1", "c1", "2026-08-09T10:00:00Z", reason="same words"),
+        _reopen("e2", "c1", "2026-08-09T10:00:00Z", reason="same words"),
     ])
     report = build_value_report(
         as_log(events_file), since=None, until=None, workspace_root=tmp_path
     )
-    assert report.review_budget_hits == 3
+    assert report.reopens_total == 2
 
 
-def test_report_budget_hits_is_zero_when_the_brake_never_fired(tmp_path):
-    events_file = _write_events(tmp_path, [])
-    report = build_value_report(
-        as_log(events_file), since=None, until=None, workspace_root=tmp_path
-    )
-    assert report.review_budget_hits == 0
-
-
-def test_report_budget_hits_counts_distinct_rounds_not_retries(tmp_path):
-    """An agent that retries a blocked `review begin` — the behaviour the block forbids
-    and cannot prevent — must not be able to inflate a number presented as rounds."""
+def test_reopen_with_no_recorded_reason_reads_as_absent_not_empty(tmp_path):
+    """A malformed or reason-less payload must never render as an empty explanation.
+    `None` is distinguishable downstream; `""` is not."""
     events_file = _write_events(tmp_path, [
-        _budget_exceeded("e1", "c1", "2026-08-06T00:00:00Z", attempted=7),
-        _budget_exceeded("e2", "c1", "2026-08-06T00:01:00Z", attempted=7),  # retry
-        _budget_exceeded("e3", "c1", "2026-08-06T00:02:00Z", attempted=7),  # retry
-        _budget_exceeded("e4", "c1", "2026-08-06T01:00:00Z", attempted=8),
+        _reopen("e1", "c1", "2026-08-09T10:00:00Z", payload={"other": "x"}),
+        _reopen("e2", "c1", "2026-08-09T11:00:00Z", payload={"reason": 17}),
+        _reopen("e3", "c1", "2026-08-09T12:00:00Z", payload=["not", "a", "dict"]),
     ])
     report = build_value_report(
         as_log(events_file), since=None, until=None, workspace_root=tmp_path
     )
-    assert report.review_budget_hits == 2
+    assert report.reopens_total == 3
+    assert [r.reason for r in report.reopens] == [None, None, None]
 
 
-def test_report_budget_hits_separates_the_two_roles(tmp_path):
-    events_file = _write_events(tmp_path, [
-        _budget_exceeded("e1", "c1", "2026-08-06T00:00:00Z", attempted=7),
-        _budget_exceeded("e2", "c1", "2026-08-06T01:00:00Z", attempted=7,
-                         reviewer="code-reviewer"),
-    ])
-    report = build_value_report(
-        as_log(events_file), since=None, until=None, workspace_root=tmp_path
-    )
-    assert report.review_budget_hits == 2
-
-
-def test_budget_hits_do_not_collapse_across_changes(tmp_path):
-    """f-01. `report` is repo-wide, and with the shipped plan budget of 6 EVERY change's
-    first block is attempted_round=7 — so a dedupe key without change_id collapses them
-    all into one and systematically undercounts the brake it exists to make visible.
-
-    Finding identity in this module is per-change everywhere else for the same reason
-    (`_edits_blocked` keys on (change_id, file, state); `_dispositions` on
-    (change_id, id), with a comment explaining that ids recur across changes)."""
-    events_file = _write_events(tmp_path, [
-        _budget_exceeded("e1", "c1", "2026-08-06T00:00:00Z", attempted=7),
-        _budget_exceeded("e2", "c2", "2026-08-06T01:00:00Z", attempted=7),
-        _budget_exceeded("e3", "c3", "2026-08-06T02:00:00Z", attempted=7),
-    ])
-    report = build_value_report(
-        as_log(events_file), since=None, until=None, workspace_root=tmp_path
-    )
-    assert report.review_budget_hits == 3
-
-
-def test_budget_hits_still_dedupe_retries_within_one_change(tmp_path):
-    """The retry-proofing must survive the per-change fix."""
-    events_file = _write_events(tmp_path, [
-        _budget_exceeded("e1", "c1", "2026-08-06T00:00:00Z", attempted=7),
-        _budget_exceeded("e2", "c1", "2026-08-06T00:01:00Z", attempted=7),
-        _budget_exceeded("e3", "c2", "2026-08-06T00:02:00Z", attempted=7),
-    ])
-    report = build_value_report(
-        as_log(events_file), since=None, until=None, workspace_root=tmp_path
-    )
-    assert report.review_budget_hits == 2
-
-
-# --- 2026-08-09-authorization-channel: the count that replaced the TTY gate ---
-
-
-def _authorized(eid, change, ts, *, reviewer="code-reviewer", reason="why", payload=None):
-    return json.dumps({
-        "event_id": eid, "type": "review_round_authorized", "change_id": change,
-        "timestamp": ts, "actor": {"type": "human", "identifier": "someone@example.test"},
-        "framework": "plain",
-        "payload": {"reviewer": reviewer, "reason": reason} if payload is None else payload,
-    })
-
-
-def test_authorizations_carry_the_count_and_every_recorded_reason(tmp_path):
-    """The falsifiable core of the cut: with the TTY gate gone, the count is the whole
-    mechanism — a human who remembers authorizing twice can read `5` and know
-    something is wrong. That check needs BOTH the number and the words, so the
-    derivation keeps one record per authorization rather than a bare integer.
-    """
-    events_file = _write_events(tmp_path, [
-        _authorized("e1", "c1", "2026-08-09T10:00:00Z", reason="expensive profile, my call"),
-        _authorized("e2", "c1", "2026-08-09T11:00:00Z", reviewer="plan-reviewer",
-                    reason="one more plan round"),
-        _authorized("e3", "c2", "2026-08-09T12:00:00Z", reason="unrelated change"),
-    ])
-    report = build_value_report(
-        as_log(events_file), since=None, until=None, workspace_root=tmp_path
-    )
-    assert report.authorizations_total == 3
-    assert [a.reason for a in report.authorizations] == [
-        "expensive profile, my call", "one more plan round", "unrelated change",
-    ]
-    assert [a.change_id for a in report.authorizations] == ["c1", "c1", "c2"]
-    assert [a.reviewer for a in report.authorizations] == [
-        "code-reviewer", "plan-reviewer", "code-reviewer",
-    ]
-    assert report.authorizations[0].actor == "someone@example.test"
-
-
-def test_authorizations_are_not_deduped(tmp_path):
-    """Unlike `review_budget_hits`, every authorization counts separately even when
-    two are identical in every field but their id.
-
-    The brake's block is emitted by the harness once per refused invocation, so a
-    retrying agent inflates it and it must dedupe. An authorization is emitted once
-    per deliberate act; folding two identical ones together would report `1` for a
-    human who acted twice, which understates in the direction that hides the abuse.
-    """
-    events_file = _write_events(tmp_path, [
-        _authorized("e1", "c1", "2026-08-09T10:00:00Z", reason="same words"),
-        _authorized("e2", "c1", "2026-08-09T10:00:00Z", reason="same words"),
-    ])
-    report = build_value_report(
-        as_log(events_file), since=None, until=None, workspace_root=tmp_path
-    )
-    assert report.authorizations_total == 2
-
-
-def test_authorization_with_no_recorded_reason_reads_as_absent_not_empty(tmp_path):
-    """A malformed or reason-less payload must never render as an approved-with-no-
-    objection blank. `None` is distinguishable downstream; `""` is not.
-    """
-    events_file = _write_events(tmp_path, [
-        _authorized("e1", "c1", "2026-08-09T10:00:00Z", payload={"reviewer": "code-reviewer"}),
-        _authorized("e2", "c1", "2026-08-09T11:00:00Z", payload={"reason": 17}),
-        _authorized("e3", "c1", "2026-08-09T12:00:00Z", payload=["not", "a", "dict"]),
-    ])
-    report = build_value_report(
-        as_log(events_file), since=None, until=None, workspace_root=tmp_path
-    )
-    assert report.authorizations_total == 3
-    assert [a.reason for a in report.authorizations] == [None, None, None]
-    assert [a.reviewer for a in report.authorizations] == [
-        "code-reviewer", "unknown", "unknown",
-    ]
-
-
-def test_authorizations_respect_the_window(tmp_path):
-    """Windowed like every other band: a `--since` that excludes an authorization must
+def test_reopens_respect_the_window(tmp_path):
+    """Windowed like every other band: a `--since` that excludes a reopen must
     exclude it from the count too, or the number stops matching the window it is
     printed under."""
     events_file = _write_events(tmp_path, [
-        _authorized("e1", "c1", "2026-07-01T10:00:00Z", reason="old"),
-        _authorized("e2", "c1", "2026-08-09T10:00:00Z", reason="new"),
+        _reopen("e1", "c1", "2026-07-01T10:00:00Z", reason="old"),
+        _reopen("e2", "c1", "2026-08-09T10:00:00Z", reason="new"),
     ])
     report = build_value_report(
         as_log(events_file), since="2026-08-01", until=None, workspace_root=tmp_path
     )
-    assert report.authorizations_total == 1
-    assert [a.reason for a in report.authorizations] == ["new"]
+    assert report.reopens_total == 1
+    assert [r.reason for r in report.reopens] == ["new"]
 
 
 def test_logs_of_different_changes_may_reuse_an_event_id(tmp_path):
@@ -740,27 +441,36 @@ def test_bypass_window_membership_is_keyed_by_change_and_event_id(tmp_path):
     assert report.undisclosed_bypasses == 1
 
 
-def _rich_lines() -> list[str]:
+def _retired_lines() -> list[str]:
+    """One record of each kind the retired review rounds wrote, on Changes a and d."""
     usage = {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 3}
+    receipt = {"run_id": "run-1", "usage": usage, "reported_cost_usd": 0.25}
+    verdict = {"findings": [{"id": "F1"}], "prior_findings": [{"id": "F0",
+                                                               "disposition": "resolved"}]}
+    return [
+        _ev("s1", "a", "2026-07-02T00:00:00Z", "review_round_started",
+            {"round_id": "rd1", "reviewer": "plan-reviewer",
+             "runs": [{"run_id": "run-1", "source": "claude", "usage": usage}]}),
+        _ev("r1", "a", "2026-07-02T01:00:00Z", "review_result_imported",
+            {"round_id": "rd1", "reviewer": "code-reviewer", "run_id": "run-1",
+             "receipt": receipt, "verdict": verdict}),
+        _ev("f1", "a", "2026-07-02T02:00:00Z", "review_run_failed",
+            {"round_id": "rd1", "run_id": "run-2", "receipt": receipt}),
+        _ev("c1", "a", "2026-07-02T03:00:00Z", "review_round_closed",
+            {"round_id": "rd1", "outcome": "rejected"}),
+        _ev("b1", "a", "2026-07-02T04:00:00Z", "review_budget_exceeded",
+            {"reviewer": "plan-reviewer", "attempted_round": 7}),
+        _ev("au1", "a", "2026-07-02T05:00:00Z", "review_round_authorized", {"reason": "more"}),
+        _ev("w1", "a", "2026-07-02T06:00:00Z", "review_verdict_recorded", {"outcome": "approved"}),
+        _ev("d1", "d", "2026-07-20T00:00:00Z", "review_result_imported",
+            {"round_id": "rd9", "reviewer": "code-reviewer", "run_id": "run-9",
+             "receipt": receipt, "verdict": verdict}),
+    ]
+
+
+def _rich_lines() -> list[str]:
     return [
         _ev("i1", "a", "2026-07-01T00:00:00Z", "intent_declared", {"description": "a"}),
-        _import_full("r1", "a", "2026-07-02T00:00:00Z", reviewer="code-reviewer",
-                     source="codex", round_id="rd1", usage=usage, findings=("F1", "F2")),
-        _code_verdict_event("r2", "a", "2026-07-03T00:00:00Z", findings=("F3",),
-                            prior=(("F1", "resolved"), ("F2", "wontfix"))),
-        _round_closed("c1", "a", "2026-07-03T01:00:00Z", "rejected", round_id="rd1"),
-        _ev("s1", "a", "2026-07-04T00:00:00Z", "review_round_started",
-            {"round_id": "rd2", "reviewer": "plan-reviewer", "runs": [
-                {"run_id": "run-1", "source": "claude", "usage": {"total_tokens": 99},
-                 "receipt": {"reported_cost_usd": 0.25, "extra": "x" * 50}},
-                {"run_id": 7}, "junk"]}),
-        _ev("f1", "a", "2026-07-04T01:00:00Z", "review_run_failed",
-            {"round_id": "rd2", "reviewer": "plan-reviewer", "run_id": "run-1",
-             "receipt": {"usage": usage}}),
-        _ev("x1", "a", "2026-07-04T02:00:00Z", "code_review_failed",
-            {"verdict": {"findings": [{"id": "F9"}, "odd"], "prior_findings": "bad"}}),
-        _ev("x2", "a", "2026-07-04T03:00:00Z", "review_result_imported",
-            {"reviewer": "code-reviewer", "verdict": "not-a-dict", "receipt": "nope"}),
         _bypass("g1", "a", "2026-07-05T00:00:00Z"),
         _bypass("g2", "a", "2026-07-05T01:00:00Z", type_="gate_bypass_disclosed"),
         _bypass("g3", "a", "2026-07-06T00:00:00Z"),
@@ -774,10 +484,6 @@ def _rich_lines() -> list[str]:
                 "original_evidence": {"text": "y" * 200}}}),
         _ev("v2", "b", "2026-07-03T00:00:00Z", "review_evidence_imported",
             {"evidence": {"evidence_id": "ev-1", "decision": "reject"}}),  # replay
-        _budget_exceeded("b1", "b", "2026-07-04T00:00:00Z"),
-        _budget_exceeded("b2", "b", "2026-07-04T00:00:01Z"),
-        _ev("b3", "b", "2026-07-04T00:00:02Z", "review_budget_exceeded", {"reviewer": 5}),
-        _authorized("au1", "b", "2026-07-05T00:00:00Z", reason=""),
         _ev("ro1", "b", "2026-07-05T01:00:00Z", "implementation_invalidated",
             {"reason": "why"}, actor=("human", "owner")),
         _ev("p1", "b", "2026-07-05T02:00:00Z", "plan_approved", {"skipped": True}),
@@ -785,6 +491,55 @@ def _rich_lines() -> list[str]:
         _ev("t1", "c", "2026-08-01T00:00:00Z", "intent_declared"),
         _ev("t2", "c", "not-a-time", "plan_ready"),
     ]
+
+
+def _files(root: Path, lines: list[str]) -> list:
+    """The per-Change log values of these lines."""
+    from keepsail.store import changes
+    from tests.change_logs import write_lines
+
+    (root / ".harness").mkdir(parents=True)
+    write_lines(root, lines)
+    return changes.read_all(root)
+
+
+def test_retired_review_records_do_not_stop_the_report(tmp_path):
+    """No promise about the numbers of such a log; the report still reads it, and a
+    summary an earlier version wrote, which also has facts of these records."""
+    from keepsail.engineering.value_report import build_value_report_from_summaries
+    from keepsail.store.changes import load_index
+
+    logs = _files(tmp_path, [*_rich_lines(), *_retired_lines()])
+    _, summaries = load_index(tmp_path)
+    earlier = {**summaries["a"], "events": [*summaries["a"]["events"], {
+        "id": "r1", "type": "review_result_imported", "ts": "2026-07-02T01:00:00Z",
+        "actor": ["agent", "codex"], "payload": {
+            "reviewer": "code-reviewer", "run_id": "run-1", "round_id": "rd1",
+            "receipt": {"usage": {"total_tokens": 9}, "reported_cost_usd": 2},
+            "verdict": {"findings": [{"id": "F1"}]}}}]}
+    window = {"since": None, "until": None, "workspace_root": tmp_path}
+    for report in (build_value_report(logs, **window),
+                   build_value_report_from_summaries(summaries, **window),
+                   build_value_report_from_summaries({**summaries, "a": earlier}, **window)):
+        assert [row.record_id for row in report.cost_breakdown] == ["ev-1"]
+        assert report.undisclosed_bypasses == 1
+
+
+def test_a_rejected_code_review_folds_to_the_same_facts_as_before(tmp_path):
+    """The report summary keeps its version, so what a log without records of the
+    retired review rounds folds to must stay what it was."""
+    from keepsail.store.changes import load_index
+
+    _files(tmp_path, [
+        _ev("i1", "a", "2026-07-01T00:00:00Z", "intent_declared"),
+        _ev("p1", "a", "2026-07-02T00:00:00Z", "plan_approved", {"evidence_id": "ev-1"}),
+        _ev("f1", "a", "2026-07-03T00:00:00Z", "code_review_failed", {"evidence_id": "ev-2"}),
+    ])
+    assert load_index(tmp_path)[1]["a"] == {
+        "version": "report-summary/v1", "acceptance": None,
+        "other_ts": ["2026-07-01T00:00:00Z", "2026-07-02T00:00:00Z"],
+        "events": [{"id": "f1", "type": "code_review_failed", "payload": {},
+                    "ts": "2026-07-03T00:00:00Z", "actor": ["human", "u"]}]}
 
 
 def test_report_summaries_reproduce_the_report_over_full_logs(tmp_path):
@@ -821,10 +576,10 @@ def test_report_summaries_reproduce_the_report_over_full_logs(tmp_path):
                                                     workspace_root=tmp_path)
         assert asdict(compact) == asdict(full), (since, until)
         if since is None and until is None:  # the fixture exercises every fact
-            assert full.no_review_decisions and full.authorizations and full.reopens
-            assert full.review_records_total >= 4 and full.review_budget_hits == 2
-            assert full.findings_resolved == 1 and full.undisclosed_bypasses == 1
-            assert full.review_skips == 1 and full.external_approvals == 1
+            assert full.no_review_decisions and full.reopens
+            assert full.review_records_total == 1 and full.review_component_subtotals == 1
+            assert full.review_tokens == 4 and full.review_reported_cost_usd == 1.5
+            assert full.undisclosed_bypasses == 1 and full.external_approvals == 1
     assert full.changes_touched == 0
     assert build_value_report_from_summaries(
         summaries, since=None, until=None, workspace_root=tmp_path).changes_touched == 3

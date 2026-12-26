@@ -78,7 +78,10 @@ state × event transition table is generated into
 
 The lifecycle is **plain-mode complete via the CLI** (`change start`, `plan ready`,
 `review import`, `implementation start|record`, `done`, `attest write`, and
-`on-merge`). Review execution is outside the core: an owner-recognized external
+`on-merge`). `on-merge` is run by a person, after `git fetch`, in the workspace that holds
+the Change log: it archives each `READY_TO_MERGE` Change whose latest completion has its
+delivery record on the target branch (the trusted base). No other command looks for a merge.
+Review execution is outside the core: an owner-recognized external
 process produces a structured conclusion, and keepsail imports the exact
 subject, conclusion, and provenance; no retained original is required. There is no active
 producer, model profile, round, retry, or TTY reviewer executor. A skipped
@@ -106,7 +109,8 @@ Two enforcement paths, sorted by how hard they are:
   eight jobs — `pr-decorate`, `pr-validate`, `verification`, `attest-verify`,
   `candidate-acceptance`, `on-merge`, `decision-check` and `doc-check`. The gates
   that actually guard `main` are `pr-validate`, `verification`, `attest-verify`,
-  `candidate-acceptance`, `decision-check` and `doc-check`.
+  `candidate-acceptance`, `decision-check` and `doc-check`. The `on-merge` job cannot
+  archive a Change, because its checkout has no Change log.
   Because branch protection makes these required, the hard guarantees live here. The
   hot-path is the cooperative-agent early-warning; CI is the floor.
 
@@ -131,9 +135,9 @@ Adapters keep the core framework- and agent-agnostic:
   `.harness/review-recognition.yaml` records whether the owner has recognized one
   concrete process, its version, accepted kinds, issuers, and evidence forms. It
   is disabled by default. `.harness/review-governance.yaml` and the gitignored
-  `.harness/review-profiles.local.yaml` remain historical configuration for old
-  streams; new Changes do not load them to choose producers or models. Once an
-  owner enables a concrete recognition policy, `review import` validates the
+  `.harness/review-profiles.local.yaml` are historical files whose content no command
+  uses; `init` leaves existing ones untouched. Once an owner enables a concrete
+  recognition policy, `review import` validates the
   immutable plan/code subject, explicit approve/reject conclusion, and
   provenance. Keeping local locations out of the evidence is guidance; keepsail
   does not check it. Failed, empty, stale, or unrecognized output cannot become

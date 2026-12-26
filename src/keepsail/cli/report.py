@@ -19,7 +19,6 @@ from keepsail.core.parse_ts import parse_ts
 from keepsail.core.paths import HarnessNotInitialized, find_harness_root
 from keepsail.engineering.delivery_policy import delivery_details, risk_boundary_details
 from keepsail.engineering.value_report import (
-    AuthorizationRecord,
     CostBreakdownRow,
     ValueReport,
     build_value_report_from_summaries,
@@ -37,11 +36,9 @@ def _fmt_tokens_cell(n: int | None) -> str:
 
 
 def _breakdown_lines(r: ValueReport) -> list[str]:
-    """Aggregate the per-run breakdown to one row per (role, source) for the
-    human view — typically <=4 (2 roles x 2 sources), but legacy/malformed runs
-    (``unknown`` bucket) or custom governance sources add rows; every group is
-    shown, never capped (per-round detail stays in --json). Unknown tokens
-    render '—', never 0."""
+    """Aggregate the per-record breakdown to one row per (role, source) for the
+    human view; every group is shown, never capped (per-record detail stays in
+    --json). Unknown tokens render '—', never 0."""
     if not r.cost_breakdown:
         return []
     groups: dict[tuple[str, str], list[CostBreakdownRow]] = {}
@@ -50,32 +47,21 @@ def _breakdown_lines(r: ValueReport) -> list[str]:
     lines = [
         "",
         "Review cost breakdown (review-side only, self-reported, partial)",
-        "  role/source                tokens  findings  rounds",
+        "  role/source                tokens",
     ]
     for (role, source), rows in sorted(groups.items()):
         known = [row.tokens for row in rows if row.tokens is not None]
         tokens_cell = _fmt_tokens_cell(sum(known) if known else None)
-        findings = sum(row.findings_raised for row in rows)
-        rounds = len({(row.change_id, row.round_id) for row in rows if row.round_id})
-        flags = []
-        if any(row.record_type == "legacy_run" and row.imported and row.findings_raised == 0
-               for row in rows):
-            flags.append("has 0-finding round")
-        if any(row.outcome == "rejected" for row in rows):
-            flags.append("has rejected round")
-        flag = f"  ! {', '.join(flags)}" if flags else ""
         label = _one_line(f"{role}/{source}")
-        lines.append(f"  {label:<22} {tokens_cell:>10}  {findings:>8}  {rounds:>6}{flag}")
+        lines.append(f"  {label:<22} {tokens_cell:>10}")
     for row in r.cost_breakdown:
-        if row.record_type == "external_evidence":
-            lines.append("  external conclusion: " + _one_line(
-                f"{row.change_id} {row.record_id} {row.outcome}; "
-                f"process={row.source}/{row.process_version}; issuer={row.issuer}; "
-                f"subject={row.subject_id}; historical_only={row.historical_only}; "
-                f"supersedes={row.supersedes or '(none)'}"
-            ))
-    lines.append("  External records have no round or invocation count; "
-                 "findings exclude opaque prose.")
+        lines.append("  external conclusion: " + _one_line(
+            f"{row.change_id} {row.record_id} {row.outcome}; "
+            f"process={row.source}/{row.process_version}; issuer={row.issuer}; "
+            f"subject={row.subject_id}; historical_only={row.historical_only}; "
+            f"supersedes={row.supersedes or '(none)'}"
+        ))
+    lines.append("  External records have no invocation count.")
     lines.append("  per-record detail: keepsail --json report -> .cost_breakdown")
     return lines
 
@@ -83,7 +69,7 @@ def _breakdown_lines(r: ValueReport) -> list[str]:
 def _one_line(text: str) -> str:
     """Reduce a field to safe, single-line, single-spaced text.
 
-    One rule for one row: an authorization row is a single line, so nothing
+    One rule for one row: a reopen row is a single line, so nothing
     interpolated into it may break the line, forge column alignment, or steer the
     terminal. Applied per field rather than to the finished row so the separators
     stay intact.
@@ -93,9 +79,9 @@ def _one_line(text: str) -> str:
     each excluded one more class of character — newlines, then all whitespace — and
     each missed the next one, because `str.split()` only knows `str.isspace()` and
     `\\x1b` is not whitespace. A reason carrying `\\x1b[1A\\x1b[2K` moved the cursor up
-    and erased the row printed above it, so one authorization could delete another
+    and erased the row printed above it, so one record could delete another
     from the display — understating the count, which is the direction
-    `derive_authorizations` exists to prevent. `str.isprintable()` is False for C0
+    `derive_reopens` exists to prevent. `str.isprintable()` is False for C0
     and C1 controls, bidi overrides, NBSP and the earlier rounds' newlines and tabs
     at once, and True for ordinary text in any script.
 
@@ -109,94 +95,27 @@ def _fmt_when(ts: str) -> str:
 
     The zone marker is not decoration. This surface asks a human to falsify the
     record from memory, and time is the field memory keys on: a reviewer in UTC+8
-    who authorized at 18:18 local reads an unlabelled `10:18` as somebody else's
+    who reopened at 18:18 local reads an unlabelled `10:18` as somebody else's
     act — the exact misreading the count exists to prevent (AUTH-002).
 
     Marked rather than converted to local time: `report` also runs in CI and in
     other people's shells, where "local" is a different answer for the same row.
 
     Never drops the value: an unparseable timestamp still identifies which
-    authorization a row is, and the row must appear either way.
+    reopen a row is, and the row must appear either way.
     """
     parsed = parse_ts(ts)
     return parsed.strftime("%Y-%m-%d %H:%M UTC") if parsed is not None else ts
 
 
-def _authorization_lines(r: ValueReport) -> list[str]:
-    """The count first, then one row per authorization.
-
-    Unlike the round-budget line, a zero is printed rather than omitted. This is the
-    surface the falsify-from-memory check runs against, and a human who authorized
-    twice needs to be able to tell "none recorded" from "the section isn't shown".
-    """
-    lines = [
-        "",
-        "Historical human authorization events",
-        # What was counted, not what it bought. `derive_authorizations` counts
-        # `review_round_authorized` events, and an authorization can be recorded and
-        # never consumed — the human authorizes, then the round is retired or never
-        # runs. "funded N rounds" would claim more than the derivation measured, which
-        # this module's design law forbids, and the falsify-from-memory check keys on
-        # authorizing anyway (AUTH-006).
-        f"  - {r.authorizations_total} human authorization(s) recorded, each one "
-        "recording historical round permission, not plan/code approval or verified human actions",
-    ]
-    if not r.authorizations:
-        return lines
-    lines.append(
-        "    Recorded actor and reason are provenance claims, not proof of who acted."
-    )
-    for a in r.authorizations:
-        lines.append(_authorization_row(a))
-    lines.append("    Reasons are recorded verbatim and verified by nothing.")
-    return lines
-
-
-def _authorization_row(a: AuthorizationRecord) -> str:
-    """One authorization on one line: when, which change, which role, who, why.
-
-    The actor is here and not only in `--json` (AUTH-003). With two people on a repo
-    — the stated audience — unnamed rows leave neither of them able to falsify the
-    ones that are not theirs, and the field was already being derived.
-
-    The reason is the only account of why a round was funded, so it is rendered as
-    typed — placeholders included. A relayed `<why>` that nobody replaced is not dirt
-    to be cleaned up; it is the recorded state of that authorization, and hiding it
-    would make the record read better than the act was.
-
-    Its whitespace is collapsed, though, and never truncated: a reason carrying a
-    newline plus this row's leading spaces otherwise prints as two rows that read as
-    two authorizations (AUTH-004). Tabs collapse for the same reason — they forge
-    column alignment as well as a newline forges a row. This is a rendering rule
-    only; `--json` still carries the bytes that were recorded.
-
-    A reason that is nothing but whitespace collapses to empty and is reported as
-    absent, not as a blank column. `derive_authorizations` maps `""` to None but
-    cannot map `"   "` — that is a string somebody typed, and only this layer knows
-    it renders as nothing.
-
-    The collapse applies to EVERY field, not just the reason (AUTH-005). They all
-    land on the same single line, so any of them carrying a newline forges a row —
-    `actor` most reachably, since `resolve_identity`'s `KEEPSAIL_ACTOR` branch
-    only strips the ends, and `_fmt_when` passes an unparseable timestamp through
-    raw. One authorization prints as one row regardless of which field is hostile.
-    """
-    reason = _one_line(a.reason) if a.reason is not None else ""
-    return "    " + "  ".join((
-        _one_line(_fmt_when(a.timestamp)),
-        _one_line(a.change_id),
-        _one_line(a.reviewer),
-        _one_line(a.actor),
-        reason or "(no reason recorded)",
-    ))
-
-
 def _reopen_lines(r: ValueReport) -> list[str]:
-    """The count first, then one row per reopen. Zero is printed, like authorizations.
+    """The count first, then one row per reopen: when, which change, who, why.
 
-    Same discipline as `_authorization_row`, and for the same reasons: every field is
-    collapsed to one line so no hostile value can forge a second row, and a reason that
-    renders as nothing is reported as absent rather than as a blank column.
+    A zero is printed rather than omitted: a human who remembers reopening needs to tell
+    "none recorded" from "the section isn't shown". Every field is collapsed to one line
+    so no hostile value can forge a second row (AUTH-004, AUTH-005), and the reason is
+    never truncated. A reason that renders as nothing is reported as absent rather than
+    as a blank column. This is a rendering rule only; `--json` carries the recorded bytes.
     """
     lines = [
         "",
@@ -225,8 +144,8 @@ def _reopen_lines(r: ValueReport) -> list[str]:
 
 def _bottom_line(r: ValueReport) -> str:
     return (
-        f"Observed: {r.findings_resolved} recorded resolved finding disposition(s), "
-        f"{r.edits_blocked} held edit target(s), {r.undisclosed_bypasses} undisclosed bypass(es). "
+        f"Observed: {r.edits_blocked} held edit target(s), "
+        f"{r.undisclosed_bypasses} undisclosed bypass(es). "
         "These partial metrics do not measure total verification/CI value or independent defects."
     )
 
@@ -237,10 +156,7 @@ def _render_human(r: ValueReport) -> str:
         "keepsail - what it did for you",
         f"  window: {window} - {r.changes_touched} change(s)",
         "",
-        "Recorded findings (historical structured code-review IDs only)",
-        f"  - {r.findings_resolved} finding ID(s) recorded resolved",
-        f"  - {r.findings_open_undisposed} more review raised that are still open "
-        "(no fix or waiver recorded)",
+        "Edit gate",
         f"  - {r.edits_blocked} distinct out-of-lifecycle edit target(s) the gate "
         "held (file x state; a conservative floor - retries collapse)",
     ]
@@ -251,15 +167,10 @@ def _render_human(r: ValueReport) -> str:
         )
     lines += [
         "", "Review observations",
-        f"  - historical rounds started: {r.review_rounds_started}; issued run records: "
-        f"{r.review_attempts_started}; recorded run failures: {r.review_execution_failures}; "
-        f"execution_failed closures: {r.review_rounds_execution_failed}",
-        f"  - legacy results imported: {r.review_results_imported}; external conclusions imported: "
-        f"{r.external_conclusions_imported} (approve {r.external_approvals}, "
-        f"reject {r.external_rejections})",
-        f"  - historical skips: {r.review_skips}; skips are not approval",
-        "  - actual reviewer invocations: unknown; issuance/failure can include nonexecution; "
-        "external imports do not imply calls or current applicable approval",
+        f"  - external conclusions imported: {r.external_conclusions_imported} "
+        f"(approve {r.external_approvals}, reject {r.external_rejections})",
+        "  - actual reviewer invocations: unknown; external imports do not imply calls or "
+        "current applicable approval",
         "", "Cost (recorded subtotals; review side only, self-reported, partial)",
         f"  - review tokens: {_fmt_tokens(r.review_tokens)}; data for "
         f"{r.review_records_with_usage}/{r.review_records_total} observable records; "
@@ -277,22 +188,13 @@ def _render_human(r: ValueReport) -> str:
         lines.append(
             f"  - monetary cost: unknown (0/{r.review_records_total} observable records)"
         )
-    if r.review_budget_hits:
-        # Only when it fired. A "0 times" line would be noise on every other change.
-        lines.append(
-            f"  - historical round budget: held {r.review_budget_hits} automatic round(s) for a "
-            "human funding decision (distinct rounds, not retries)"
-        )
     lines += [
-        f"  - dispositions: {r.findings_wontfix} wontfix (not necessarily false alarms), "
-        f"{r.rejected_rounds} rejected round(s)",
         "",
         f"  Note: {r.armed_decisions} locked rule(s), verification and doc-sync also "
         "stand guard in the",
         "  prevention layer. Verify/CI failures are not counted as independent findings.",
     ]
     lines += _breakdown_lines(r)
-    lines += _authorization_lines(r)
     lines += _reopen_lines(r)
     lines += [
         "",
@@ -303,21 +205,15 @@ def _render_human(r: ValueReport) -> str:
 
 def _render_brief(r: ValueReport) -> str:
     window = f"{r.since or 'all'}-{r.until or 'now'}"
-    bits = [f"{r.findings_resolved} historical finding IDs recorded resolved",
-            f"{_fmt_tokens(r.review_tokens)} recorded review tokens "
+    bits = [f"{_fmt_tokens(r.review_tokens)} recorded review tokens "
             f"({r.review_records_with_usage}/{r.review_records_total} records; partial)",
-            f"{r.review_execution_failures} recorded run failures",
             f"{r.external_conclusions_imported} external conclusions "
             f"(approve {r.external_approvals}, reject {r.external_rejections})",
-            f"{r.review_skips} skips; invocations/unrecorded cost unknown"]
+            "invocations/unrecorded cost unknown"]
     if r.edits_blocked:
         bits.append(f"{r.edits_blocked} distinct target(s) held")
     if r.undisclosed_bypasses:
         bits.append(f"{r.undisclosed_bypasses} undisclosed bypass(es)")
-    if r.authorizations_total:
-        # The count travels with the one-line form people paste; the reasons do not
-        # fit on it and stay in the full view.
-        bits.append(f"{r.authorizations_total} human authorization(s)")
     return f"{window}: " + ", ".join(bits) + "."
 
 

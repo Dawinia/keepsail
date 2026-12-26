@@ -59,6 +59,18 @@ def resolve_commit(root: Path, ref: str = "HEAD") -> str:
     )
 
 
+def note_commit(root: Path, oid: str) -> None:
+    """Git has just reported that OID is a commit: ``resolve_commit`` need not ask again.
+
+    Kept like any other object fact: for this operation only, and not at all where object
+    ids have no fixed meaning.
+    """
+    from keepsail.core.git_facts import is_object_id, memoized, root_key
+
+    memoized(("resolve-commit", root_key(root), oid), lambda: oid, cacheable=is_object_id(oid),
+             root=root)
+
+
 def merge_base_commit(root: Path, base: str, head: str) -> str:
     """Resolve the common ancestor used as the full-change inspection base."""
     from keepsail.core.git_facts import is_object_id, memoized, root_key

@@ -134,7 +134,8 @@ SUGGESTIONS: dict[str, str] = {
         'then, `implementation reopen <change> --reason "<why>"` — it voids the round.'
     ),
     "READY_TO_MERGE": (
-        "Open/merge the PR; do not edit further. To fold in a finding instead, "
+        "Open/merge the PR; do not edit further. Once it is merged, run `git fetch` and have "
+        "a human run `keepsail on-merge`, which archives the Change. To fold in a finding instead, "
         '`implementation reopen <change> --reason "<why>"` — the passed code review '
         "then has to run again."
     ),

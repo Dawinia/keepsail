@@ -905,7 +905,7 @@ keepsail observe stop [OPTIONS]
 
 ## keepsail on-merge
 
-Emit a ``merged`` event (transitions the change to ARCHIVED).
+Record merged Changes, which archives them. Run it after `git fetch`.
 
 ```
 keepsail on-merge [OPTIONS]
@@ -913,8 +913,8 @@ keepsail on-merge [OPTIONS]
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `--commit` | text | *required* | Merge commit SHA (opaque; CI passes ${{ github.sha }}). |
-| `--change` | text | — | Slug override (CI passes ${{ github.head_ref }} = branch = slug). |
+| `--commit` | text | — | Merge commit SHA, recorded as given (CI passes ${{ github.sha }}). Without it, archive what is merged into the target branch as last fetched. |
+| `--change` | text | — | Only this Change. With --commit, default: the branch named in the merge commit (CI passes ${{ github.head_ref }} = branch = slug). |
 
 **Exit codes:**
 

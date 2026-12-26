@@ -67,7 +67,7 @@ COMMAND_SPECS = {
     ),
     "on-merge": CommandSpec(
         "keepsail.cli.on_merge:on_merge_cli",
-        "Emit a ``merged`` event (transitions the change to ARCHIVED).",
+        "Record merged Changes, which archives them. Run it after `git fetch`.",
     ),
     "plan": CommandSpec(
         "keepsail.cli.plan:plan_group",
