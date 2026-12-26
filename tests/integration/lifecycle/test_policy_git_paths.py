@@ -2,8 +2,9 @@
 
 import subprocess
 
-from keepsail.core.approval import git_change_manifest, make_code_subject
 from keepsail.core.git_diff import parse_name_status_z, require_literal_git_diff
+from keepsail.core.git_subject import git_change_manifest
+from keepsail.core.subject_builder import make_code_subject
 
 
 def test_git_names_with_brackets_keep_their_exact_blob_identity(tmp_path):

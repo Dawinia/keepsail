@@ -3,18 +3,16 @@
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import (
-    ApprovalError,
-    make_code_subject,
-    resolve_contract_base,
-    validate_code_subject,
-)
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.effective_policy import load_effective_v2
 from keepsail.core.git_objects import optional_regular_blob_text
+from keepsail.core.git_subject import resolve_contract_base
 from keepsail.core.policy_snapshot import PolicySnapshot as PolicySnapshot
 from keepsail.core.policy_snapshot import read_policy_snapshot as read_policy_snapshot
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.strict_yaml import parse_unique_yaml
+from keepsail.core.subject_builder import make_code_subject
+from keepsail.core.subjects import validate_code_subject
 from keepsail.store import changes
 from keepsail.store.changes import ChangeLog
 

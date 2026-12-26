@@ -8,7 +8,7 @@ import yaml
 from click.testing import CliRunner
 
 from keepsail.cli import main
-from keepsail.core.approval import digest_record
+from keepsail.core.canonical_record import digest_record
 from keepsail.core.verification_config import parse_verification_config, required_check_contract
 from tests.change_logs import derive_all
 

@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from keepsail.core.approval import ApprovalError, canonical_json, digest_record
+from keepsail.core.canonical_record import ApprovalError, canonical_json, digest_record
 from keepsail.core.events import Event, EventSchemaError, parse_event_line, serialize_event
 
 _BASE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")

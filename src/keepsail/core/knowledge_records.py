@@ -40,7 +40,7 @@ def markdown_files_at_commit(root: Path, commit: str, prefix: str) -> list[str]:
     A name that is not UTF-8 is refused, whatever it starts with: it cannot be read, and
     leaving it out would hide it.
     """
-    from keepsail.core.approval import ApprovalError
+    from keepsail.core.canonical_record import ApprovalError
     from keepsail.core.git_paths import not_utf8
     from keepsail.core.scope_match import tracked_files_at_commit
 

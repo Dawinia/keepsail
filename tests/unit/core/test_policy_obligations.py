@@ -6,7 +6,7 @@ from copy import deepcopy
 import pytest
 import yaml
 
-from keepsail.core.approval import ApprovalError, digest_record, recognition_policy_digest
+from keepsail.core.canonical_record import ApprovalError, digest_record
 from keepsail.core.policy_obligations import (
     checks_object,
     inactive_obligations,
@@ -16,6 +16,7 @@ from keepsail.core.policy_obligations import (
     v1_obligations,
     v2_obligations,
 )
+from keepsail.core.recognition import recognition_policy_digest
 from keepsail.engineering.verification_config import (
     parse_verification_config,
     required_check_contract,

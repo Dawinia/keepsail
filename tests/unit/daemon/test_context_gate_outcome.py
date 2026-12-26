@@ -122,7 +122,7 @@ def test_the_allowances_of_another_named_change_do_not_apply(
 def test_a_binding_that_cannot_be_read_blocks(
         tmp_path: Path, bound: tuple[str, Run], monkeypatch: pytest.MonkeyPatch) -> None:
     """Which Change the session is about is unknown then, also when one is named."""
-    from keepsail.core.approval import digest_record
+    from keepsail.core.canonical_record import digest_record
     from keepsail.store.context import _context_path
 
     mode, run = bound

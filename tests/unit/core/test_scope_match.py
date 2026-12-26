@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 import keepsail.core.scope_match as scope_match_module
-from keepsail.core.approval import git_change_manifest, implementation_coverage
 from keepsail.core.git_paths import not_utf8
+from keepsail.core.git_subject import git_change_manifest, implementation_coverage
 from keepsail.core.scope_match import (
     GitScopeError,
     covered_by_scope,

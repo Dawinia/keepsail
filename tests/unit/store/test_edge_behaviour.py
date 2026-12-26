@@ -25,7 +25,7 @@ def test_an_existing_empty_log_is_a_log(tmp_path: Path) -> None:
 
 
 def test_attest_of_an_empty_log_reports_its_state_not_a_missing_log(tmp_path: Path) -> None:
-    from keepsail.core.approval import ApprovalError
+    from keepsail.core.canonical_record import ApprovalError
     from keepsail.engineering.attestation import build_attestation
 
     _harness(tmp_path)

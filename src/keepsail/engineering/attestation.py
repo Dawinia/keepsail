@@ -25,7 +25,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import ApprovalError, is_attestation_path
 from keepsail.core.attestation_replay import (
     derive_independence as derive_independence,
 )
@@ -39,9 +38,11 @@ from keepsail.core.attestation_v4 import (
     serialize_v4,
     verify_v4_delivery,
 )
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.git_diff import DiffEntry, parse_name_status_z
 from keepsail.core.git_diff import canonical_path as canonical_path
+from keepsail.core.git_subject import is_attestation_path
 from keepsail.core.record_lines import record_lines
 from keepsail.core.scope_match import GitScopeError
 
@@ -89,7 +90,6 @@ def build_attestation(root: Path, change: str, *,
     delivery or knowledge obligations, and required checks that have not all
     passed for the frozen code subject's content.
     """
-    from keepsail.core.approval import resolve_contract_base
     from keepsail.core.attestation_format import (
         inactive_knowledge_checkpoint,
         knowledge_trace,
@@ -101,6 +101,7 @@ def build_attestation(root: Path, change: str, *,
         product_tree,
         verify_check_conclusions,
     )
+    from keepsail.core.git_subject import resolve_contract_base
     from keepsail.core.knowledge import check, read_inputs
     from keepsail.core.review_basis import resolve_local_review_basis
     from keepsail.core.review_verdict import read_change_events

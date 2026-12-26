@@ -11,14 +11,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import (
-    ApprovalError,
-    make_code_subject,
-    resolve_contract_base,
-    validate_approval,
-    validate_code_subject,
-)
+from keepsail.core.approval import validate_approval
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.change_log import ChangeLog
+from keepsail.core.git_subject import resolve_contract_base
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.risk_boundary import (
     ACCEPTANCE_EVENT,
@@ -31,6 +27,8 @@ from keepsail.core.risk_boundary import (
     require_risk_boundary_declaration,
 )
 from keepsail.core.scope_match import GitScopeError, resolve_commit
+from keepsail.core.subject_builder import make_code_subject
+from keepsail.core.subjects import validate_code_subject
 
 
 def validate_legacy_risk_boundary(root: Path) -> None:

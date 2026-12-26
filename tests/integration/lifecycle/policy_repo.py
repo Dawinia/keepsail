@@ -26,7 +26,8 @@ import yaml
 from click.testing import CliRunner, Result
 
 from keepsail.cli import main
-from keepsail.core.approval import digest_record, recognition_policy_digest
+from keepsail.core.canonical_record import digest_record
+from keepsail.core.recognition import recognition_policy_digest
 from keepsail.engineering.gitignore_injector import _CANONICAL_PATHS
 from keepsail.engineering.verification_config import (
     parse_verification_config,

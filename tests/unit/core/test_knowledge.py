@@ -18,7 +18,6 @@ import yaml
 from click.testing import CliRunner
 
 from keepsail.cli import main
-from keepsail.core.approval import recognition_policy_digest
 from keepsail.core.knowledge import (
     POLICY_MINIMUM_READER,
     PROTOCOL,
@@ -31,6 +30,7 @@ from keepsail.core.knowledge import (
 )
 from keepsail.core.knowledge import check as _knowledge_check
 from keepsail.core.knowledge import report as _knowledge_report
+from keepsail.core.recognition import recognition_policy_digest
 from keepsail.core.reducer import derive_state
 from keepsail.store import changes
 from tests.change_logs import log as change_log
@@ -290,9 +290,10 @@ class Workspace:
 
 
 def test_review_conclusion_is_stored_once_with_exact_preceding_reference(workspace):
-    from keepsail.core.approval import ApprovalError, resolve_review_reference
     from keepsail.core.attestation_replay import _review_reference_blockers
+    from keepsail.core.canonical_record import ApprovalError
     from keepsail.core.events import parse_event_line
+    from keepsail.core.review_evidence import resolve_review_reference
 
     log_text = change_log(workspace.root, workspace.change).read_text(encoding="utf-8")
     events = [parse_event_line(line) for line in log_text.splitlines()]

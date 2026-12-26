@@ -60,7 +60,7 @@ dev = [
   # Architecture-fitness engine for tier-1 architecture decisions (G-FITNESS).
   # Runs `decision check`'s import-graph contracts locally + in CI; not a
   # runtime dependency of the shipped product. See docs/knowledge/d-keepsail-core-is-base.md.
-  "import-linter>=2.0",
+  "import-linter>=2.6",
 ]
 
 [project.scripts]

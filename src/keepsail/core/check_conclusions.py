@@ -25,8 +25,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import ApprovalError, digest_record, is_attestation_path
 from keepsail.core.baseline_contract import builtin_check_contract
+from keepsail.core.canonical_record import ApprovalError, digest_record
 from keepsail.core.conclusion_shape import (
     CONCLUSIONS_VERSION,
     RECORD_VERSION,
@@ -37,6 +37,7 @@ from keepsail.core.conclusion_shape import (
 from keepsail.core.events import Event
 from keepsail.core.git_facts import is_object_id, memoized, root_key
 from keepsail.core.git_objects import optional_blob_id
+from keepsail.core.git_subject import is_attestation_path
 from keepsail.core.paths import is_runtime_path
 from keepsail.core.policy_obligations import check_definitions, required_rows
 from keepsail.core.scope_match import GitScopeError, resolve_commit
@@ -370,8 +371,8 @@ class TrustedChecks:
 
 def trusted_checks(root: Path, *, fresh: bool = False) -> TrustedChecks:
     """The trusted base's required checks; ``fresh`` re-reads the base refs (re-check)."""
-    from keepsail.core.approval import resolve_contract_base
     from keepsail.core.git_objects import optional_regular_blob_text, regular_blob_text
+    from keepsail.core.git_subject import resolve_contract_base
     from keepsail.core.strict_yaml import parse_unique_yaml
     from keepsail.core.verification_config import (
         parse_verification_config,

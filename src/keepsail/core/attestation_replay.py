@@ -7,25 +7,22 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import (
-    ApprovalError,
-    Recognition,
-    evidence_digest,
-    evidence_is_recognized,
-    has_unresolved_candidate,
-    is_attestation_path,
-    make_code_subject,
-    missing_coverage,
-    resolve_review_reference,
-    validate_approval,
-    validate_code_subject,
-    validate_evidence,
-)
+from keepsail.core.approval import has_unresolved_candidate, validate_approval
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.emit_validation import find_ordering_violations
 from keepsail.core.events import Event, EventSchemaError, parse_event_line
+from keepsail.core.git_subject import is_attestation_path
+from keepsail.core.recognition import Recognition, evidence_is_recognized
 from keepsail.core.reducer import derive_state
+from keepsail.core.review_evidence import (
+    evidence_digest,
+    resolve_review_reference,
+    validate_evidence,
+)
 from keepsail.core.scope_match import GitScopeError, resolve_commit
+from keepsail.core.subject_builder import make_code_subject
+from keepsail.core.subjects import missing_coverage, validate_code_subject
 
 PLACEHOLDER_IDENTITY = "cli"
 
@@ -311,8 +308,8 @@ def _knowledge_attestation(
     Change's own knowledge events retained in the attestation. No historical
     attestation or checkpoint is read.
     """
-    from keepsail.core.approval import resolve_contract_base
     from keepsail.core.events import HISTORICAL_KNOWLEDGE_EVENT_TYPES, KNOWLEDGE_EVENT_TYPES
+    from keepsail.core.git_subject import resolve_contract_base
     from keepsail.core.knowledge import (
         KnowledgeError,
         _apply,

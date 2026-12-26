@@ -7,6 +7,9 @@
 # - core-is-base  -> docs/knowledge/d-keepsail-core-is-base.md
 # - core-without-store, store-private -> one owner module per runtime store
 #   (docs/implementation-architecture.md §10; knowledge candidate pending)
+# - core-acyclic, daemon-without-cli -> docs/implementation-architecture.md §10
+#
+# All of them run in pytest: tests/unit/test_import_contracts.py.
 #
 # Run locally: PYTHONPATH=src lint-imports --config .importlinter --no-cache
 [importlinter]
@@ -53,3 +56,17 @@ forbidden_modules =
 # Only DIRECT imports are forbidden: the public owner modules (keepsail.store.changes,
 # .governing, .context, ...) naturally reach the private parts.
 allow_indirect_imports = True
+
+[importlinter:contract:core-acyclic]
+name = core modules form no import cycle, counting imports inside functions
+type = acyclic_siblings
+ancestors =
+    keepsail.core
+
+[importlinter:contract:daemon-without-cli]
+name = the hooks do not load the command line
+type = forbidden
+source_modules =
+    keepsail.daemon
+forbidden_modules =
+    keepsail.cli

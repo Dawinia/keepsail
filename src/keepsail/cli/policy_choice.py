@@ -36,7 +36,7 @@ def adoption_requested(params: dict[str, Any]) -> bool:
 
 
 def choice_from_params(params: dict[str, Any], *, interactive: bool) -> Any:
-    from keepsail.core.approval import ApprovalError
+    from keepsail.core.canonical_record import ApprovalError
     from keepsail.core.policy_adoption import PolicyChoice
 
     recognizer = params.get("recognize")
@@ -68,7 +68,7 @@ def choice_from_params(params: dict[str, Any], *, interactive: bool) -> Any:
 
 
 def confirm_required_checks(root: Path, *, interactive: bool) -> None:
-    from keepsail.core.approval import ApprovalError
+    from keepsail.core.canonical_record import ApprovalError
     from keepsail.core.policy_adoption import required_check_summary
 
     summary = required_check_summary(

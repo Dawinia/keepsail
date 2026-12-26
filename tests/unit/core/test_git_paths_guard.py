@@ -41,7 +41,7 @@ ALWAYS_TEXT = {"getoutput", "getstatusoutput", "popen", "run_command", "run_shel
 ALLOWED = {
     ("keepsail/core/scope_match.py", "status"):
         (1, "working_tree_dirty only asks whether there is any output"),
-    ("keepsail/core/approval.py", "status"):
+    ("keepsail/core/git_subject.py", "status"):
         (1, "a submodule's status is one opaque value inside a digest"),
 }
 

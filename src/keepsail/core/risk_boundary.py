@@ -19,12 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import (
-    ApprovalError,
-    Recognition,
-    _recognition_from_mapping,
-    validate_plan_subject,
-)
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.delivery_policy import (
     DeliveryPolicy,
     parse_delivery_policy,
@@ -47,7 +42,9 @@ from keepsail.core.policy_obligations import (
     validate_differences,
     workflow_differences,
 )
+from keepsail.core.recognition import Recognition, _recognition_from_mapping
 from keepsail.core.strict_yaml import parse_unique_yaml
+from keepsail.core.subjects import validate_plan_subject
 from keepsail.core.verification_config import parse_verification_config, required_check_contract
 
 POLICY_PATH = ".harness/review-recognition.yaml"

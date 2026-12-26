@@ -124,7 +124,7 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
     from keepsail.store.context import _context_path as context_path
     from keepsail.store.context import _receipt_parts, entry_readiness
 
-    submit = context_hook._submit_logged
+    submit = context_hook.submit_logged
 
     def fail_relation(root, event_type, request, **kwargs):
         if request.get("record", {}).get("kind") == "acquisition":
@@ -132,7 +132,7 @@ def test_cli_finalization_requires_actual_returns_and_prompt_reminds_pending_acq
         return submit(root, event_type, request, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(context_hook, "_submit_logged", fail_relation)
+        patch.setattr(context_hook, "submit_logged", fail_relation)
         workspace.cli("change", "context", "change-a", "--entry", packet["entry_id"],
                       "--finalize-acquisition", code=1)
     from keepsail.store.context import read_manifest

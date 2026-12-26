@@ -12,7 +12,8 @@ from copy import deepcopy
 import pytest
 import yaml
 
-from keepsail.core.approval import ApprovalError, recognition_policy_digest
+from keepsail.core.canonical_record import ApprovalError
+from keepsail.core.recognition import recognition_policy_digest
 from keepsail.core.risk_boundary import (
     compare_risk_boundary,
     require_matching_acceptance,

@@ -46,7 +46,8 @@ import time
 from hashlib import sha256
 from pathlib import Path
 
-from keepsail.core.approval import authorizing_event, load_json_record
+from keepsail.core.approval import authorizing_event
+from keepsail.core.canonical_record import load_json_record
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.completion_transaction import decode_completion, encode_completion
 from keepsail.core.emit_validation import (

@@ -21,20 +21,12 @@ from typing import Any
 
 import yaml
 
-from keepsail.core.approval import (
-    ApprovalError,
-    digest_record,
-    load_json_input,
-    plan_review_standing,
-    resolve_contract_base,
-)
+from keepsail.core.approval import plan_review_standing
+from keepsail.core.canonical_record import ApprovalError, digest_record, load_json_input
 from keepsail.core.change_log import ChangeLog
-from keepsail.core.events import (
-    KNOWLEDGE_EVENT_TYPES,
-    Event,
-    _event_from_object,
-    effective_event_lines,
-)
+from keepsail.core.effective_events import effective_event_lines
+from keepsail.core.events import KNOWLEDGE_EVENT_TYPES, Event, _event_from_object
+from keepsail.core.git_subject import resolve_contract_base
 from keepsail.core.paths import knowledge_recognition_path
 from keepsail.core.reconcile import RECONCILE_KIND, validate_reconcile_note
 from keepsail.core.scope_match import GitScopeError, covered_by_scope, file_text_at_commit

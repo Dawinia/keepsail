@@ -13,17 +13,18 @@ from copy import deepcopy
 from typing import Any
 
 from keepsail.core.approval import (
-    ApprovalError,
-    digest_record,
-    evidence_digest,
     has_unresolved_candidate,
     validate_approval,
-    validate_code_subject,
-    validate_evidence,
-    validate_evidence_reuse,
     validate_retained_lineage,
 )
+from keepsail.core.canonical_record import ApprovalError, digest_record
 from keepsail.core.events import Event, parse_event_line, serialize_event
+from keepsail.core.review_evidence import (
+    evidence_digest,
+    validate_evidence,
+    validate_evidence_reuse,
+)
+from keepsail.core.subjects import validate_code_subject
 
 SCHEMA = "lifecycle-snapshot/v4"
 TRACE_SCHEMA = "knowledge-trace/v1"

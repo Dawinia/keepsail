@@ -342,7 +342,7 @@ def parse_verification_config(
 
 def required_check_contract(cfg: VerificationConfig) -> dict[str, Any]:
     """Normalize enabled mandatory check definitions with inherited execution settings."""
-    from keepsail.core.approval import digest_record
+    from keepsail.core.canonical_record import digest_record
 
     layers = {
         "baseline": cfg.layers.baseline,

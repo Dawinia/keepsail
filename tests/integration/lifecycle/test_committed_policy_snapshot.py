@@ -5,7 +5,7 @@ import subprocess
 import pytest
 import yaml
 
-from keepsail.core.approval import ApprovalError, digest_record
+from keepsail.core.canonical_record import ApprovalError, digest_record
 from keepsail.core.effective_policy import load_effective_v2
 from keepsail.engineering.delivery_policy import read_policy_snapshot
 from keepsail.engineering.verification_config import (

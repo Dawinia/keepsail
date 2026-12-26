@@ -16,7 +16,7 @@ from keepsail.cli.policy_choice import (
     choice_from_params,
     confirm_required_checks,
 )
-from keepsail.core.approval import ApprovalError
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event

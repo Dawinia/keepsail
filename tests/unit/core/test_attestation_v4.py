@@ -6,15 +6,12 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from keepsail.core.approval import (
-    ApprovalError,
-    digest_record,
-    evidence_digest,
-    recognition_policy_digest,
-)
 from keepsail.core.attestation_format import _validate_evidence_chain
 from keepsail.core.attestation_v4 import make_v4, parse_v4_line, serialize_v4, validate_v4
+from keepsail.core.canonical_record import ApprovalError, digest_record
 from keepsail.core.check_conclusions import make_conclusions
+from keepsail.core.recognition import recognition_policy_digest
+from keepsail.core.review_evidence import evidence_digest
 from keepsail.core.risk_boundary import compare_risk_boundary
 
 POLICY = {"version": "review-recognition/v1", "policy_digest": "b" * 64}

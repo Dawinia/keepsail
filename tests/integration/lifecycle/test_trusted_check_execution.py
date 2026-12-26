@@ -8,7 +8,7 @@ import yaml
 from click.testing import CliRunner
 
 from keepsail.cli import main
-from keepsail.core.approval import recognition_policy_digest
+from keepsail.core.recognition import recognition_policy_digest
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.verification_config import parse_verification_config, required_check_contract
 from keepsail.engineering.attestation import parse_name_status_z, verify_attestations

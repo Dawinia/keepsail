@@ -10,16 +10,15 @@ from dataclasses import dataclass
 from pathlib import PureWindowsPath
 from typing import Any
 
-from keepsail.core.approval import (
+from keepsail.core.canonical_record import ApprovalError, digest_record
+from keepsail.core.git_diff import DiffEntry, require_literal_paths
+from keepsail.core.recognition import (
     SIGNED_PLAN_FORM,
     SIGNED_PLAN_MIGRATION,
-    ApprovalError,
     Recognition,
-    digest_record,
     evidence_is_recognized,
-    validate_evidence,
 )
-from keepsail.core.git_diff import DiffEntry, require_literal_paths
+from keepsail.core.review_evidence import validate_evidence
 from keepsail.core.scope_match import covered_by_scope
 from keepsail.core.slug import SlugError, validate_slug
 from keepsail.core.strict_yaml import literal_paths, parse_unique_yaml

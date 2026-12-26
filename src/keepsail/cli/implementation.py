@@ -26,16 +26,13 @@ import click
 
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
-from keepsail.core.approval import (
-    ApprovalError,
-    implementation_coverage,
-    load_json_input,
-    recognition_contract_active,
-    validate_implementation_assessment,
-)
+from keepsail.core.approval import validate_implementation_assessment
+from keepsail.core.canonical_record import ApprovalError, load_json_input
 from keepsail.core.clock import utc_now_iso
+from keepsail.core.effective_policy import recognition_contract_active
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
+from keepsail.core.git_subject import implementation_coverage
 from keepsail.core.identity import resolve_identity
 from keepsail.core.paths import (
     HarnessNotInitialized,

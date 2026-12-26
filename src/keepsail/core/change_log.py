@@ -62,7 +62,7 @@ class ChangeLog:
     @cached_property
     def effective_lines(self) -> tuple[str, ...]:
         """The lines with completion transactions expanded into their events."""
-        from keepsail.core.events import effective_event_lines
+        from keepsail.core.effective_events import effective_event_lines
 
         return tuple(effective_event_lines(self.lines))
 

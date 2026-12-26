@@ -12,12 +12,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import (
-    ApprovalError,
-    has_unresolved_candidate,
-    resolve_contract_base,
-    validate_approval,
-)
+from keepsail.core.approval import has_unresolved_candidate, validate_approval
+from keepsail.core.canonical_record import ApprovalError
+from keepsail.core.git_subject import resolve_contract_base
 from keepsail.core.risk_boundary import (
     CANDIDATE_WORKFLOWS_FIELD,
     RiskBoundary,

@@ -16,23 +16,21 @@ import click
 
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
-from keepsail.core.approval import (
-    REVIEW_REFERENCE_VERSION,
-    ApprovalError,
-    approval_record,
-    evidence_digest,
-    load_json_input,
-    plan_review_standing,
-    resolve_contract_base,
-    validate_evidence,
-)
+from keepsail.core.approval import approval_record, plan_review_standing
+from keepsail.core.canonical_record import ApprovalError, load_json_input
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
+from keepsail.core.git_subject import resolve_contract_base
 from keepsail.core.identity import resolve_identity
 from keepsail.core.paths import HarnessNotInitialized, find_harness_root
 from keepsail.core.reducer import derive_state
 from keepsail.core.review_basis import resolve_local_review_basis
+from keepsail.core.review_evidence import (
+    REVIEW_REFERENCE_VERSION,
+    evidence_digest,
+    validate_evidence,
+)
 from keepsail.core.review_verdict import read_change_events
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.ulid import new_event_id

@@ -8,12 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from keepsail.core.approval import ApprovalError, make_code_subject
 from keepsail.core.attestation_format import expand_snapshot
 from keepsail.core.attestation_replay import _knowledge_attestation
 from keepsail.core.attestation_v4 import parse_v4_line
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.completion_transaction import wrap_derived_completion
 from keepsail.core.reducer import derive_state
+from keepsail.core.subject_builder import make_code_subject
 from keepsail.engineering.attestation import parse_name_status, verify_attestations
 from keepsail.store import changes
 from tests.change_logs import as_log
@@ -262,7 +263,7 @@ def test_gate_rejects_deleting_a_record(delivered_workspace):
 def test_gate_refuses_a_retired_knowledge_checkpoint_in_a_new_attestation(delivered_workspace):
     w = delivered_workspace
     att = w.root / ATTESTATION
-    from keepsail.core.approval import digest_record
+    from keepsail.core.canonical_record import digest_record
 
     snapshot = parse_v4_line(att.read_bytes())["lifecycle"]
     snapshot["knowledge_checkpoint"] = {

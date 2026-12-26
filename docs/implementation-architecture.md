@@ -216,7 +216,7 @@ due before `plan_ready` (under the plan's scope estimate), the recognized review
 carries `knowledge export` for the exact subject, and session start renders the applicable
 records.
 
-The shared predicate is in `core/knowledge.py` (a pure view over records, Change state
+The shared predicate is in `core/knowledge.py` (a view derived from records, Change state
 and that Change's events); CLI, strict event emission and attestation use it. The merge
 gate reads records at the base and head commits only and replays only the Change's own
 knowledge events; no historical attestation or checkpoint is read. The initial surface
@@ -292,10 +292,14 @@ explicitly; no module keeps ledger state.
 ## 10. Design principles (recurring across the code)
 
 - **Event-sourcing**: append-only log is truth; state is a pure-fold cache.
-- **Pure / impure layering**: pure logic in `core/` (parse, fold, referential
-  checks) stays free of I/O; subprocess / sandbox / git / network live in dedicated
-  modules (e.g. `core/check_runner.py`, `engineering/gh.py`, `daemon/` observer host).
-  This keeps the load-bearing logic unit-testable and the trust surface small.
+- **Core is the base layer**: `core/` depends on no upper layer (`cli`, `gates`,
+  `sensors`, `engineering`) and does not import `keepsail.store`; its modules form no
+  import cycle, and the hooks (`daemon/`) do not load `cli`. The import contracts in
+  `.importlinter` check this for static imports, and pytest runs them.
+- **State is derived from values**: `core/reducer.py`, `core/transitions.py` and
+  `core/state.py` use only what they are given; they read no file and start no process.
+  Other core modules do: some read Git, some read or write workspace files, some run
+  check commands.
 - **One owner per runtime store**: every piece of runtime data keepsail writes under
   `.harness/` (Change logs, their summaries and the list of finished Changes, context session
   records, operation logs, gate-block records, verification archives, the observer
@@ -326,7 +330,7 @@ explicitly; no module keeps ledger state.
 
 | Area | Where |
 |---|---|
-| Pure core (records, fold, checks) | `src/keepsail/core/` (`decisions.py`, `decision_check.py`, `check_runner.py`, `doc_check.py`, `anchor_scanner.py`, `frontmatter.py`, `source_scope.py`) |
+| Core (records, fold, checks) | `src/keepsail/core/` (`decisions.py`, `decision_check.py`, `check_runner.py`, `doc_check.py`, `anchor_scanner.py`, `frontmatter.py`, `source_scope.py`) |
 | CLI verbs | `src/keepsail/cli/` |
 | Lifecycle state / events | `src/keepsail/core/` (state fold over values) + `.harness/changes/<id>/events.jsonl` |
 | Runtime stores (one owner module each) | `src/keepsail/store/` (`changes.py`, `governing.py` (its lock-free, read-only query for the hooks), `context.py`, `gate_blocks.py`, `operation_log.py`, `verification_results.py`, `daemon_files.py`; `_`-prefixed modules are private) |

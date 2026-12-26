@@ -12,20 +12,17 @@ from pathlib import Path
 
 import pytest
 
-from keepsail.core.approval import (
-    REVIEW_REFERENCE_VERSION,
-    approval_record,
-    evidence_digest,
-    make_code_subject,
-    resolve_contract_base,
-)
+from keepsail.core.approval import approval_record
 from keepsail.core.attestation_v4 import parse_v4_line
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
+from keepsail.core.git_subject import resolve_contract_base
 from keepsail.core.knowledge import KnowledgeError, prepare
 from keepsail.core.reducer import derive_state
 from keepsail.core.review_basis import resolve_local_review_basis
+from keepsail.core.review_evidence import REVIEW_REFERENCE_VERSION, evidence_digest
+from keepsail.core.subject_builder import make_code_subject
 from keepsail.core.ulid import new_event_id
 from keepsail.store import changes
 from tests.change_logs import log as change_log

@@ -21,12 +21,9 @@ import yaml
 
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
-from keepsail.core.approval import (
-    ApprovalError,
-    make_plan_subject,
-    recognition_contract_active,
-)
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.clock import utc_now_iso
+from keepsail.core.effective_policy import recognition_contract_active
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
 from keepsail.core.git_diff import canonical_path
@@ -38,6 +35,7 @@ from keepsail.core.paths import (
 )
 from keepsail.core.reducer import derive_state
 from keepsail.core.state import ChangeState
+from keepsail.core.subject_builder import make_plan_subject
 from keepsail.core.ulid import new_event_id
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 from keepsail.store import changes

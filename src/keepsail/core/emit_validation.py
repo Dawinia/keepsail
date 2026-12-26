@@ -28,31 +28,28 @@ from pathlib import Path
 from typing import Any
 
 from keepsail.core.approval import (
-    ApprovalError,
-    Recognition,
     authorizing_event,
-    evidence_digest,
-    evidence_is_recognized,
     has_unresolved_candidate,
-    load_trusted_recognition,
-    make_code_subject,
-    missing_coverage,
     plan_review_standing,
-    recognition_contract_active,
-    resolve_contract_base,
-    resolve_review_reference,
     validate_approval,
-    validate_code_subject,
+    validate_implementation_assessment,
+)
+from keepsail.core.canonical_record import ApprovalError
+from keepsail.core.change_log import ChangeLog
+from keepsail.core.effective_policy import recognition_contract_active
+from keepsail.core.events import Event, EventSchemaError, parse_event_line
+from keepsail.core.git_subject import resolve_contract_base, validate_generated_coverage
+from keepsail.core.recognition import Recognition, evidence_is_recognized, load_trusted_recognition
+from keepsail.core.review_evidence import (
+    evidence_digest,
+    resolve_review_reference,
     validate_evidence,
     validate_evidence_supersession,
-    validate_generated_coverage,
-    validate_implementation_assessment,
-    validate_plan_subject,
 )
-from keepsail.core.change_log import ChangeLog
-from keepsail.core.events import Event, EventSchemaError, parse_event_line
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.state import ChangeState
+from keepsail.core.subject_builder import make_code_subject
+from keepsail.core.subjects import missing_coverage, validate_code_subject, validate_plan_subject
 from keepsail.core.transitions import INVALID, compute_target_state
 
 __all__ = [

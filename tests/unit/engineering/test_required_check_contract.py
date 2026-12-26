@@ -1,6 +1,6 @@
 import pytest
 
-from keepsail.core.approval import ApprovalError
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.engineering.verification_config import (
     VerificationConfigError,
     parse_verification_config,
