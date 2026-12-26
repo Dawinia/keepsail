@@ -6,7 +6,8 @@ Callers name a Change by id and get values:
   (state, events, knowledge inputs, report facts and check conclusions are all
   derived from it without reading again);
 - `append(root, events)` — validates under the Change's lock against what it
-  reads there, appends, and returns the log value after the append;
+  reads there, appends, and returns the log value after the append; with
+  `based_on`, only if the log is still the value the caller decided on;
 - `governing_change(root)` — which unfinished Change governs the work, and its state
   (`keepsail.store.governing`, which the PreToolUse hook loads on its own);
 - `refresh(root, change, after=...)` — brings that Change's derived caches up to
@@ -42,7 +43,7 @@ from keepsail.store._switch import (
     switch_abandoning,
     switch_recorded,
 )
-from keepsail.store._writer import AppendUncertain, LogUnreadable
+from keepsail.store._writer import AppendUncertain, LogChanged, LogUnreadable
 from keepsail.store.governing import NotEstablished
 from keepsail.store.runtime_area import has_runtime_area, init_runtime_area
 
@@ -55,6 +56,7 @@ __all__ = [
     "AppendUncertain",
     "ChangeLog",
     "EmitPreconditionError",
+    "LogChanged",
     "LogSwitchError",
     "LogUnreadable",
     "NotEstablished",
@@ -138,26 +140,31 @@ def knowledge_inputs(root: Path, change_id: str) -> KnowledgeInputs:
 
 
 def append(root: Path, events: list[Event], *, skip_validation: bool = False,
-           historical_replay: bool = False) -> ChangeLog:
+           historical_replay: bool = False, based_on: ChangeLog | None = None) -> ChangeLog:
     """Validate and append events of one Change under its lock (one transaction).
 
     Validation runs against the log as read under the lock; the returned value is
     that read plus exactly the appended bytes. Raises `EmitPreconditionError`
     when validation refuses (nothing is written).
+
+    `based_on` is for a caller that decided from a log value it read earlier: when
+    the log under the lock no longer has that content, `LogChanged` (an
+    `EmitPreconditionError`) is raised and nothing is written. Without it the log may
+    have changed since the caller read it, as long as the events are still valid.
     """
     if not events:
         raise ValueError("append needs at least one event")
     ensure_switched(root)
     writer = _writer.ChangeWriter(root, events[0].change_id)
     return writer.emit_many(events, skip_validation=skip_validation,
-                            historical_replay=historical_replay)
+                            historical_replay=historical_replay, based_on=based_on)
 
 
 def emit(root: Path, event: Event, *, skip_validation: bool = False,
-         historical_replay: bool = False) -> ChangeLog:
+         historical_replay: bool = False, based_on: ChangeLog | None = None) -> ChangeLog:
     """`append` of a single event."""
     return append(root, [event], skip_validation=skip_validation,
-                  historical_replay=historical_replay)
+                  historical_replay=historical_replay, based_on=based_on)
 
 
 def recover_completion(root: Path, change_id: str) -> ChangeLog | None:

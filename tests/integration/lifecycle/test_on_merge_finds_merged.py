@@ -10,21 +10,29 @@ import re
 import shlex
 import subprocess
 import sysconfig
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import yaml
 
+from keepsail.cli import on_merge
+from keepsail.core.change_log import ChangeLog
+from keepsail.store import _writer
 from tests.integration.lifecycle.policy_repo import OWNER_PROCESS, PolicyRepo, git, v2_policy
 from tests.integration.lifecycle.test_knowledge_gate import (
     build_gate_workspace,
     complete,
     implement,
 )
+from tests.unit.core.test_knowledge import policy as knowledge_policy
 from tests.unit.core.test_knowledge import version, write_record
 
 SLUG, OTHER = "first-change", "second-change"
 POLICY = v2_policy(plan=OWNER_PROCESS)
-KEEPSAIL = Path(sysconfig.get_path("scripts")) / ("keepsail.exe" if os.name == "nt" else "keepsail")
+EXE = ".exe" if os.name == "nt" else ""
+KEEPSAIL = Path(sysconfig.get_path("scripts")) / f"keepsail{EXE}"
+RECORD = f".harness/attestations/v4/{SLUG}.jsonl"
 
 
 @pytest.fixture(autouse=True)
@@ -206,12 +214,16 @@ def test_a_change_reopened_after_the_merge_is_not_archived(repo: PolicyRepo) -> 
     assert _log(repo.root, SLUG) == before
 
 
-def test_a_change_completed_again_and_then_merged_is_archived(repo: PolicyRepo) -> None:
+def _complete_again(repo: PolicyRepo) -> None:
     repo.ok("implementation", "reopen", SLUG, "--reason", "a finding")
     (repo.root / "product.txt").write_text("better\n", encoding="utf-8")
     repo.commit("fold in the finding")
     repo.record(SLUG, ["product.txt"])
     repo.ok("done", SLUG)
+
+
+def test_a_change_completed_again_and_then_merged_is_archived(repo: PolicyRepo) -> None:
+    _complete_again(repo)
     repo.attest(SLUG)
     git(repo.root, "push", "-q", "origin", "candidate")
     merged = _merge_on_host(repo.root)
@@ -222,12 +234,11 @@ def test_a_change_completed_again_and_then_merged_is_archived(repo: PolicyRepo) 
 
 def _write_the_record_again(repo: PolicyRepo) -> bytes:
     """Another record of the same completion, in the work tree only."""
-    path = f".harness/attestations/v4/{SLUG}.jsonl"
-    first = (repo.root / path).read_bytes()
+    first = (repo.root / RECORD).read_bytes()
     completions = repo.state(SLUG).event_counts["implementation_complete"]
     repo.ok("verify", SLUG)
     repo.ok("attest", "write", SLUG)
-    again = (repo.root / path).read_bytes()
+    again = (repo.root / RECORD).read_bytes()
     assert again != first
     assert repo.state(SLUG).event_counts["implementation_complete"] == completions
     return again
@@ -245,13 +256,25 @@ def test_a_record_written_again_for_the_same_completion_is_the_same_delivery(
 def test_the_latest_commit_that_changed_the_record_is_named(repo: PolicyRepo) -> None:
     host = repo.root.parent / "host"
     _merge_on_host(repo.root)
-    (host / f".harness/attestations/v4/{SLUG}.jsonl").write_bytes(_write_the_record_again(repo))
+    (host / RECORD).write_bytes(_write_the_record_again(repo))
     git(host, "commit", "-qam", "another record of the same delivery")
     changed = _push_host(repo.root)
     _later_work_on_host(repo.root)
     git(repo.root, "fetch", "-q", "origin")
     _run(repo.root, "on-merge", "--change", SLUG)
     _assert_archived(repo.root, SLUG, changed)
+
+
+def test_the_record_alone_on_the_target_counts_as_merged(repo: PolicyRepo) -> None:
+    """The exception the owner accepted; the merge gate refuses such a pull request."""
+    host = repo.root.parent / "host"
+    git(host, "checkout", "-q", "origin/candidate", "--", RECORD)
+    git(host, "commit", "-qm", "only the record")
+    commit = _push_host(repo.root)
+    git(repo.root, "fetch", "-q", "origin")
+    assert "product.txt" not in git(repo.root, "ls-tree", "--name-only", "origin/main").split()
+    _run(repo.root, "on-merge", "--change", SLUG)
+    _assert_archived(repo.root, SLUG, commit)
 
 
 def test_only_the_target_branch_counts(repo: PolicyRepo) -> None:
@@ -300,7 +323,7 @@ def test_what_cannot_be_told_is_refused_and_does_not_stop_the_others(repo: Polic
     _merge_on_host(root)
     second = _merge_on_host(root, "second")
     git(root, "fetch", "-q", "origin")
-    blob = git(root, "rev-parse", f"origin/main:.harness/attestations/v4/{SLUG}.jsonl")
+    blob = git(root, "rev-parse", f"origin/main:{RECORD}")
     stored = root / ".git/objects" / blob[:2] / blob[2:]
     stored.chmod(0o666)
     stored.unlink()
@@ -329,8 +352,141 @@ def test_an_unreadable_log_does_not_stop_the_others(repo: PolicyRepo) -> None:
     git(repo.root, "fetch", "-q", "origin")
     log = repo.root / ".harness/changes" / SLUG / "events.jsonl"
     log.write_bytes(log.read_bytes() + b"\xff\n")
+    before = _log(repo.root, SLUG)
     assert f"{SLUG}: " in _run(repo.root, "on-merge", code=1)
+    assert _log(repo.root, SLUG) == before
     _assert_archived(repo.root, OTHER, second)
+
+
+def test_a_precondition_refusal_does_not_stop_the_others(repo: PolicyRepo) -> None:
+    """A rule for product.txt, which only SLUG changed, is recognized after the delivery."""
+    root, host = repo.root, repo.root.parent / "host"
+    _merge_on_host(root)
+    second = _merge_on_host(root, "second")
+    (host / ".harness/knowledge-recognition.yaml").write_text(
+        yaml.safe_dump(knowledge_policy()), encoding="utf-8")
+    git(host, "add", ".harness/knowledge-recognition.yaml")
+    git(host, "commit", "-qm", "use knowledge records")
+    _push_host(root)
+    git(root, "switch", "-q", "main")
+    git(root, "pull", "-q", "--ff-only", "origin", "main")
+    for change in (SLUG, OTHER):
+        shown = json.loads(_run(root, "--json", "knowledge", "show", "--change", change))["data"]
+        _run(root, "knowledge", "deliver", change, "--operation-id", "supply",
+             "--expected-revision", shown["revision"])
+    write_record(host, version(knowledge_id="new-rule", selector={"paths": ["product.txt"]}),
+                 change=None)
+    git(host, "add", "docs/knowledge")
+    git(host, "commit", "-qm", "recognize new-rule")
+    _push_host(root)
+    git(root, "fetch", "-q", "origin")
+    before = _log(root, SLUG)
+    said = _run(root, "on-merge", code=1)
+    assert f"{SLUG}: it is merged into origin/main but cannot be archived" in said
+    assert _log(root, SLUG) == before
+    _assert_archived(root, OTHER, second)
+
+
+# --- Between the check and the write: these run the command in this process ---------------
+
+def _on_merge_here(repo: PolicyRepo, code: int) -> dict[str, dict[str, object]]:
+    result = repo.cli("--json", "on-merge")
+    assert result.exit_code == code, result.output
+    return {row["change_id"]: row for row in json.loads(result.output)["data"]["changes"]}
+
+
+@pytest.fixture
+def both_merged(repo: PolicyRepo) -> tuple[PolicyRepo, str, str]:
+    commits = _merge_on_host(repo.root), _merge_on_host(repo.root, "second")
+    git(repo.root, "fetch", "-q", "origin")
+    return (repo, *commits)
+
+
+@pytest.mark.parametrize("work, state, next_time", [
+    (lambda repo: repo.ok("implementation", "reopen", SLUG, "--reason", "more work"),
+     "IMPLEMENTATION_IN_PROGRESS", "no Change here is READY_TO_MERGE"),
+    (_complete_again, "READY_TO_MERGE", f"{SLUG} is left as it is")])
+def test_a_change_worked_on_after_the_check_is_not_archived(
+        both_merged: tuple[PolicyRepo, str, str], monkeypatch: pytest.MonkeyPatch,
+        work: Callable[[PolicyRepo], object], state: str, next_time: str) -> None:
+    repo, _, second = both_merged
+    check, left = on_merge.delivering_commit, []
+
+    def check_then_work(root: Path, log: ChangeLog, target: str) -> str | None:
+        commit = check(root, log, target)
+        if log.change_id == SLUG:
+            assert commit is not None
+            work(repo)
+            left.append(_log(root, SLUG))
+        return commit
+
+    monkeypatch.setattr(on_merge, "delivering_commit", check_then_work)
+    row = _on_merge_here(repo, 1)[SLUG]
+    assert row["result"] == "refused" and "run `keepsail on-merge` again" in str(row["reason"])
+    assert [_log(repo.root, SLUG)] == left and b'"type":"merged"' not in left[0].replace(b" ", b"")
+    assert _state(repo.root, SLUG) == state
+    _assert_archived(repo.root, OTHER, second)
+    assert next_time in _run(repo.root, "on-merge")
+    assert [_log(repo.root, SLUG)] == left
+
+
+def test_a_write_that_failed_halfway_is_uncertain(
+        both_merged: tuple[PolicyRepo, str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, first, second = both_merged
+    write = _writer._write_all
+
+    def fail_once(fd: int, data: memoryview, what: str) -> None:
+        monkeypatch.setattr(_writer, "_write_all", write)
+        write(fd, data[:5], what)
+        raise OSError("no space left")
+
+    monkeypatch.setattr(_writer, "_write_all", fail_once)
+    row = _on_merge_here(repo, 1)[SLUG]
+    assert row["result"] == "uncertain" and row["commit_sha"] == first
+    assert f"`keepsail status {SLUG}` before trying again" in str(row["reason"])
+    assert _state(repo.root, SLUG) == "READY_TO_MERGE"
+    _assert_archived(repo.root, OTHER, second)
+
+
+def test_a_cache_that_cannot_be_refreshed_hides_nothing(
+        both_merged: tuple[PolicyRepo, str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, first, second = both_merged
+
+    def unavailable(*_args: object, **_kwargs: object) -> int:
+        raise PermissionError("the cache is locked")
+
+    monkeypatch.setattr(on_merge.changes, "refresh", unavailable)
+    rows = _on_merge_here(repo, 0)
+    assert {row["result"] for row in rows.values()} == {"archived"} and len(rows) == 2
+    _assert_archived(repo.root, SLUG, first)
+    _assert_archived(repo.root, OTHER, second)
+
+
+# --- Nothing else looks for merges --------------------------------------------------------
+
+def _hook(root: Path) -> tuple[int, str]:
+    call = {"tool_name": "Edit", "tool_input": {"file_path": str(root / "product.txt")}}
+    result = subprocess.run([str(KEEPSAIL.with_name(f"keepsail-hook{EXE}")), "--agent",
+                             "claude-code"], cwd=root, input=json.dumps(call),
+                            capture_output=True, text=True, encoding="utf-8")
+    return result.returncode, result.stdout + result.stderr
+
+
+def test_no_other_command_tells_of_the_merge(repo: PolicyRepo) -> None:
+    root = repo.root
+    _merge_on_host(root)
+
+    def said() -> list[object]:
+        status = [line for line in _run(root, "status", SLUG).splitlines()
+                  if line.startswith((SLUG, "  last:", "  next:"))]
+        assert len(status) == 3
+        return [status, _run(root, "change", "resume", SLUG), _run(root, "change", "resume"),
+                _hook(root)]
+
+    before = said(), _log(root, SLUG), _log(root, OTHER)
+    git(root, "fetch", "-q", "origin")
+    assert (said(), _log(root, SLUG), _log(root, OTHER)) == before
+    assert _state(root, SLUG) == "READY_TO_MERGE"
 
 
 def test_a_record_recognized_after_the_delivery_is_delivered_first(tmp_path: Path) -> None:

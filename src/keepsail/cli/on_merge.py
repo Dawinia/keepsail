@@ -3,10 +3,11 @@
 Without `--commit` a person runs it where the Change was developed, after fetching:
 every READY_TO_MERGE Change (or the one named by `--change`) whose latest completion has
 its delivery record on the target branch is archived (`core.delivery_on_target`). One that
-is not merged is named and left alone; one that cannot be told or recorded is refused with
-the reason, does not stop the others, and makes the command exit 1. `--json` always gives an
-envelope then: `target_branch` and one `changes` entry per Change (`result` is
-`archived`, `not_merged` or `refused`).
+is not merged is named and left alone; one that cannot be told or recorded, or whose log
+changed between the check and the write, is refused with the reason; one whose write failed
+halfway is uncertain. Neither stops the others, and both make the command exit 1. `--json`
+always gives an envelope then: `target_branch` and one `changes` entry per Change
+(`result` is `archived`, `not_merged`, `refused` or `uncertain`).
 
 With `--commit` the commit is recorded as given, by the `ci` actor.
 
@@ -38,6 +39,7 @@ Exit codes (cli-command-surface §`on-merge`):
 
 from __future__ import annotations
 
+import contextlib
 import re
 import subprocess
 import sys
@@ -119,8 +121,9 @@ _PRECONDITION_HINT = (
 )
 
 
-def _emit_merged(root: Path, change_id: str, commit_sha: str, actor: Actor) -> ChangeLog:
-    """Strict-emit a ``merged`` event.
+def _emit_merged(root: Path, change_id: str, commit_sha: str, actor: Actor,
+                 based_on: ChangeLog | None = None) -> ChangeLog:
+    """Strict-emit a ``merged`` event, only while the log is still BASED_ON if given.
 
     Payload key is ``merge_commit_sha`` (reducer SSOT — see
     ``core/reducer.py``: ``elif ev.type == "merged": cs.merge_commit_sha = …``).
@@ -136,7 +139,7 @@ def _emit_merged(root: Path, change_id: str, commit_sha: str, actor: Actor) -> C
         framework="plain",
         payload={"merge_commit_sha": commit_sha},
     )
-    return changes.emit(root, ev)
+    return changes.emit(root, ev, based_on=based_on)
 
 
 def _archive_merged(ctx: click.Context, root: Path, change: str | None) -> None:
@@ -168,7 +171,8 @@ def _archive_merged(ctx: click.Context, root: Path, change: str | None) -> None:
             if target is None:
                 ref, target = resolve_contract_base_ref(root)
                 shown = _git(root, "rev-parse", "--abbrev-ref", ref).strip()
-            commit = delivering_commit(root, changes.read(root, change_id), target)
+            log = changes.read(root, change_id)
+            commit = delivering_commit(root, log, target)
         except (ApprovalError, GitScopeError, OSError, ValueError) as e:
             report(change_id, "refused", f"cannot tell whether it is merged: {e}")
             continue
@@ -180,22 +184,33 @@ def _archive_merged(ctx: click.Context, root: Path, change: str | None) -> None:
             continue
         try:
             after = _emit_merged(root, change_id, commit, Actor(
-                type="human", identifier=resolve_identity(root, None)))
+                type="human", identifier=resolve_identity(root, None)), based_on=log)
+        except changes.LogChanged:
+            report(change_id, "refused",
+                   "it changed while it was being checked; run `keepsail on-merge` again")
+            continue
+        except changes.AppendUncertain as e:
+            report(change_id, "uncertain", f"it is merged into {shown}, but whether it was "
+                   f"archived is not known ({e}); look at `keepsail status {change_id}` before "
+                   "trying again", commit)
+            continue
         except (EmitPreconditionError, OSError) as e:
             report(change_id, "refused", f"it is merged into {shown} but cannot be archived: {e}",
                    commit)
             continue
-        changes.refresh(root, change_id, after=after)
         report(change_id, "archived", commit=commit)
+        # Only caches: without them the next command folds the log again.
+        with contextlib.suppress(OSError, ValueError):
+            changes.refresh(root, change_id, after=after)
 
-    refused = [row for row in rows if row["result"] == "refused"]
-    code = EXIT_GENERIC if refused else EXIT_OK
+    failed = [row for row in rows if row["result"] in ("refused", "uncertain")]
+    code = EXIT_GENERIC if failed else EXIT_OK
     if ctx.obj.get("json"):
         click.echo(json_envelope(
-            command="on-merge", status="fail" if refused else "pass", exit_code=code,
+            command="on-merge", status="fail" if failed else "pass", exit_code=code,
             data={"target_branch": shown, "changes": rows},
-            errors=[{"code": "refused", "message": f"{row['change_id']}: {row['reason']}"}
-                    for row in refused]))
+            errors=[{"code": row["result"], "message": f"{row['change_id']}: {row['reason']}"}
+                    for row in failed]))
         sys.exit(code)
     if not ctx.obj.get("quiet"):
         for row in rows:
@@ -206,10 +221,12 @@ def _archive_merged(ctx: click.Context, root: Path, change: str | None) -> None:
                 click.echo(f"on-merge: {row['change_id']} is left as it is: {row['reason']}")
         if not rows:
             click.echo("on-merge: no Change here is READY_TO_MERGE")
-    for row in refused:
+    for row in failed:
+        # A refused row that names the commit was refused by a precondition of the write.
+        by_precondition = row["result"] == "refused" and row["commit_sha"]
         click.echo(format_error(subcommand="on-merge",
                                 message=f"{row['change_id']}: {row['reason']}",
-                                hint=_PRECONDITION_HINT if row["commit_sha"] else None), err=True)
+                                hint=_PRECONDITION_HINT if by_precondition else None), err=True)
     sys.exit(code)
 
 

@@ -686,8 +686,10 @@ What `on-merge` does:
    record (the latest commit on the target branch that changed it). The state
    advances directly to `ARCHIVED`; there is no further step.
 3. A Change that is not merged is named and left as it is. If keepsail cannot tell,
-   or a precondition refuses the event, it gives the reason and exits with 1. The
-   other Changes are still handled.
+   a precondition refuses the event, or the Change's log changed while it was being
+   checked, it writes nothing for that Change, gives the reason and exits with 1. If
+   writing the event fails halfway, it says that the outcome is not known; look at
+   `keepsail status` before trying again. The other Changes are still handled.
 
 A Change that was merged without a delivery record, or only into another branch, is
 not found. Name the commit yourself; it is recorded as given:
