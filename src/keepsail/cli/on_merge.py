@@ -5,9 +5,11 @@ every READY_TO_MERGE Change (or the one named by `--change`) whose latest comple
 its delivery record on the target branch is archived (`core.delivery_on_target`). One that
 is not merged is named and left alone; one that cannot be told or recorded, or whose log
 changed between the check and the write, is refused with the reason; one whose write failed
-halfway is uncertain. Neither stops the others, and both make the command exit 1. `--json`
-always gives an envelope then: `target_branch` and one `changes` entry per Change
-(`result` is `archived`, `not_merged`, `refused` or `uncertain`).
+halfway is uncertain. Neither stops the others, and both make the command exit 1. The
+report on the Changes is an envelope with `--json`, also when it exits 1: `target_branch`
+and one `changes` entry per Change (`result` is `archived`, `not_merged`, `refused` or
+`uncertain`). An invalid slug, a usage error (exit 2) and a missing `.harness/` (exit 3)
+give plain text.
 
 With `--commit` the commit is recorded as given, by the `ci` actor.
 
