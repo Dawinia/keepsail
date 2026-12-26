@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from keepsail.core import git_facts, git_objects
-from keepsail.core.approval import ApprovalError
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.git_facts import GitFactCache, git_fact_scope, memoized
 from keepsail.core.git_objects import (
     optional_regular_blob_bytes,

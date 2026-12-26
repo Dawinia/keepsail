@@ -14,15 +14,10 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import (
-    canonical_json,
-    continued_approval_lineage,
-    digest_record,
-    load_json_record,
-    resolve_contract_base,
-    validate_approval,
-)
+from keepsail.core.approval import continued_approval_lineage, validate_approval
+from keepsail.core.canonical_record import canonical_json, digest_record, load_json_record
 from keepsail.core.events import EventSchemaError, parse_event_line
+from keepsail.core.git_subject import resolve_contract_base
 from keepsail.core.knowledge import (
     CODEX_RETURN_TRANSPORT as CODEX_RETURN_TRANSPORT,
 )

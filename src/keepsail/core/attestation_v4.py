@@ -31,14 +31,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import (
-    ApprovalError,
-    canonical_json,
-    digest_record,
-    evidence_is_recognized,
-    validate_approval,
-    validate_code_subject,
-)
+from keepsail.core.approval import validate_approval
 from keepsail.core.attestation_format import SCHEMA as SNAPSHOT_SCHEMA
 from keepsail.core.attestation_format import expand_snapshot
 from keepsail.core.attestation_replay import (
@@ -52,12 +45,14 @@ from keepsail.core.attestation_replay import (
     gate_bypass_disclosure,
     implementation_record_blockers,
 )
+from keepsail.core.canonical_record import ApprovalError, canonical_json, digest_record
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.check_conclusions import validate_conclusions, verify_check_conclusions
 from keepsail.core.completion_transaction import wrap_derived_completion
 from keepsail.core.delivery_policy import verify_v2_review_evidence
 from keepsail.core.git_diff import DiffEntry, parse_name_status_z
 from keepsail.core.git_objects import regular_blob_bytes
+from keepsail.core.recognition import evidence_is_recognized
 from keepsail.core.reducer import derive_state
 from keepsail.core.risk_boundary import (
     PolicySide,
@@ -70,6 +65,7 @@ from keepsail.core.risk_boundary import (
     validate_authorization_record,
 )
 from keepsail.core.scope_match import resolve_commit
+from keepsail.core.subjects import validate_code_subject
 
 SCHEMA = "attestation/v4"
 DIRECTORY = ".harness/attestations/v4"

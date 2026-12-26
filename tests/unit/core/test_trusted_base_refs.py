@@ -12,16 +12,13 @@ import subprocess
 
 import pytest
 
-from keepsail.core import approval
-from keepsail.core.approval import (
-    ApprovalError,
-    _contract_base_candidates,
-    load_trusted_recognition,
-    recognition_contract_active,
-    resolve_contract_base,
-)
+from keepsail.core import git_subject
+from keepsail.core.canonical_record import ApprovalError
+from keepsail.core.effective_policy import recognition_contract_active
 from keepsail.core.git_facts import git_fact_scope, object_interpretation_stable
 from keepsail.core.git_objects import regular_blob_text
+from keepsail.core.git_subject import _contract_base_candidates, resolve_contract_base
+from keepsail.core.recognition import load_trusted_recognition
 from keepsail.core.scope_match import tracked_files_at_commit
 from tests.git_counter import count_git
 
@@ -138,16 +135,16 @@ def test_a_move_during_an_operation_is_seen_by_the_next_operation(repo, move):
 
 def test_a_failed_resolution_is_not_pinned(repo, monkeypatch):
     root, a, _ = repo
-    real = approval._git
+    real = git_subject._git
     failures = []
 
     def failing_once(root_arg, *args):
         if args and args[0] == "for-each-ref" and not failures:
             failures.append(True)
-            raise approval.GitScopeError("transient")
+            raise git_subject.GitScopeError("transient")
         return real(root_arg, *args)
 
-    monkeypatch.setattr(approval, "_git", failing_once)
+    monkeypatch.setattr(git_subject, "_git", failing_once)
     with git_fact_scope():
         with pytest.raises(ApprovalError, match="cannot inspect trusted baseline refs"):
             resolve_contract_base(root)

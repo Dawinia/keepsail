@@ -12,11 +12,13 @@ import yaml
 from click.testing import CliRunner
 
 from keepsail.cli import main
-from keepsail.core.approval import ApprovalError, make_code_subject, recognition_policy_digest
 from keepsail.core.attestation_replay import _knowledge_attestation
 from keepsail.core.attestation_v4 import parse_v4_line
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.knowledge import KnowledgeError, load_policy, policy_digest
+from keepsail.core.recognition import recognition_policy_digest
 from keepsail.core.reducer import derive_state
+from keepsail.core.subject_builder import make_code_subject
 from keepsail.engineering.attestation import parse_name_status, verify_attestations
 from keepsail.store import _layout, changes
 from tests.change_logs import all_bytes, as_log

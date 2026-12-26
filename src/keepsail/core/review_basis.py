@@ -5,17 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import (
-    ApprovalError,
-    _recognition_from_mapping,
-    evidence_digest,
-    evidence_is_recognized,
-    resolve_contract_base,
-    validate_approval,
-    validate_evidence,
-)
+from keepsail.core.approval import validate_approval
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.delivery_policy import verify_v2_review_evidence
 from keepsail.core.git_objects import regular_blob_text
+from keepsail.core.git_subject import resolve_contract_base
+from keepsail.core.recognition import _recognition_from_mapping, evidence_is_recognized
+from keepsail.core.review_evidence import evidence_digest, validate_evidence
 from keepsail.core.strict_yaml import parse_unique_yaml
 
 APPROVAL_PROCESS_RETIRED = (

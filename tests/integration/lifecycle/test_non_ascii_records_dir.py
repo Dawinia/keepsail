@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 from keepsail.cli import main
-from keepsail.core.approval import ApprovalError
 from keepsail.core.attestation_replay import _knowledge_attestation
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.knowledge_records import records_at_commit
 from keepsail.core.knowledge_signals import (
     Signal,

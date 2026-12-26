@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from keepsail.core.approval import ApprovalError, make_code_subject, validate_code_subject
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.effective_policy import load_effective_v2
 from keepsail.core.events import Event
+from keepsail.core.subject_builder import make_code_subject
+from keepsail.core.subjects import validate_code_subject
 
 
 def verify_no_review_binding(root: Path, event: Event, subject: object) -> None:

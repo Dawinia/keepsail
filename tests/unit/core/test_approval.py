@@ -7,22 +7,17 @@ import pytest
 import yaml
 
 from keepsail.core.approval import (
-    ApprovalError,
     approval_record,
-    artifact_digest,
-    digest_record,
-    load_recognition,
-    make_code_subject,
-    make_plan_subject,
     plan_review_standing,
-    recognition_contract_active,
-    recognition_policy_digest,
-    resolve_contract_base,
-    validate_evidence,
-    validate_evidence_reuse,
     validate_implementation_assessment,
-    validate_plan_subject,
 )
+from keepsail.core.canonical_record import ApprovalError, digest_record
+from keepsail.core.effective_policy import recognition_contract_active
+from keepsail.core.git_subject import resolve_contract_base
+from keepsail.core.recognition import load_recognition, recognition_policy_digest
+from keepsail.core.review_evidence import validate_evidence, validate_evidence_reuse
+from keepsail.core.subject_builder import make_code_subject, make_plan_subject
+from keepsail.core.subjects import artifact_digest, validate_plan_subject
 from keepsail.store import changes
 
 
@@ -47,7 +42,7 @@ def test_plan_text_digest_normalizes_line_endings() -> None:
 
 
 def test_automatic_coverage_tracks_git_and_workspace_without_unrelated_untracked(tmp_path):
-    from keepsail.core.approval import implementation_coverage, validate_generated_coverage
+    from keepsail.core.git_subject import implementation_coverage, validate_generated_coverage
 
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=tmp_path, text=True,
@@ -94,7 +89,7 @@ def test_automatic_coverage_tracks_git_and_workspace_without_unrelated_untracked
 
 
 def test_automatic_coverage_does_not_turn_git_failure_into_empty_coverage(tmp_path, monkeypatch):
-    import keepsail.core.approval as approval
+    from keepsail.core import git_subject
     from keepsail.core.scope_match import GitScopeError
 
     for args in (("init", "-q", "-b", "main"), ("config", "user.email", "test@example.com"),
@@ -104,9 +99,9 @@ def test_automatic_coverage_does_not_turn_git_failure_into_empty_coverage(tmp_pa
     def failed(*args):
         raise GitScopeError("test Git failure")
 
-    monkeypatch.setattr(approval, "_git", failed)
+    monkeypatch.setattr(git_subject, "_git", failed)
     with pytest.raises((ApprovalError, GitScopeError)):
-        approval.implementation_coverage(tmp_path)
+        git_subject.implementation_coverage(tmp_path)
 
 
 def test_recognition_can_be_loaded_from_a_trusted_git_ref(tmp_path: Path) -> None:

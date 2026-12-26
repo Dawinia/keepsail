@@ -221,7 +221,7 @@ def verify_cmd(
     log = changes.read(root, resolved)
     _cs = derive_state(log).get(resolved)
     if _cs is not None and _cs.effective_approval is None:
-        from keepsail.core.approval import ApprovalError
+        from keepsail.core.canonical_record import ApprovalError
         from keepsail.core.transition_guard import validate_legacy_risk_boundary
 
         try:
@@ -243,8 +243,8 @@ def verify_cmd(
                     else str(verification_yaml_path(root)))
     try:
         if trusted:
-            from keepsail.core.approval import resolve_contract_base
             from keepsail.core.git_objects import regular_blob_text
+            from keepsail.core.git_subject import resolve_contract_base
             from keepsail.engineering.verification_config import parse_verification_config
 
             cfg = parse_verification_config(regular_blob_text(

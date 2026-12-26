@@ -8,8 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from keepsail.cli.knowledge import _submit_logged, deliver_knowledge_logged
-from keepsail.core.approval import digest_record
+from keepsail.core.canonical_record import digest_record
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.knowledge import (
     ACQUISITION_OBSERVATION_SCHEMA,
@@ -24,6 +23,7 @@ from keepsail.core.knowledge import (
     load_policy,
     read_inputs,
 )
+from keepsail.engineering.knowledge_operations import deliver_knowledge_logged, submit_logged
 from keepsail.store import changes
 from keepsail.store.context import (
     acquired_versions,
@@ -315,7 +315,7 @@ def _record_observer_fact(root: Path, entry: dict[str, Any], operation: str,
             "change_id": entry["change_id"], "record": record,
         }
         try:
-            return _submit_logged(root, NOTE_EVENT, request, log=log)[1]
+            return submit_logged(root, NOTE_EVENT, request, log=log)[1]
         except KnowledgeError as exc:
             if exc.exit_code != 5:
                 raise
@@ -381,7 +381,7 @@ def record_statement(root: Path, change: str, entry_id: str, path: str) -> dict[
     """Record only the executor's explicit statement; never infer adoption."""
     entry = read_entry(root, entry_id)
     manifest = read_manifest(root, entry)
-    from keepsail.core.approval import load_json_input
+    from keepsail.core.canonical_record import load_json_input
 
     if path == "-":
         statement = load_json_input(path)
@@ -427,7 +427,7 @@ def record_statement(root: Path, change: str, entry_id: str, path: str) -> dict[
                 },
             }
             try:
-                log = _submit_logged(root, NOTE_EVENT, request, log=log)[1]
+                log = submit_logged(root, NOTE_EVENT, request, log=log)[1]
                 break
             except KnowledgeError as exc:
                 if exc.exit_code != 5:

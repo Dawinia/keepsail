@@ -244,8 +244,8 @@ def _git(root: Path, *args: str) -> str:
 
 def workspace_problems(root: Path, notes: Iterable[Mapping[str, Any]]) -> list[ReconcileProblem]:
     """The obligation for the working tree against the trusted base (local sensor)."""
-    from keepsail.core.approval import resolve_contract_base
     from keepsail.core.git_diff import parse_name_status_z
+    from keepsail.core.git_subject import resolve_contract_base
     from keepsail.core.knowledge_records import records_in_workspace
     from keepsail.core.scope_match import merge_base_commit
 
@@ -309,7 +309,7 @@ def reconcile_note(root: Path, record_id: str, reason: str) -> dict[str, Any]:
     files = anchors_in_workspace(root, include, exclude).get(record_id, set())
     if not files:
         # The Change may have removed the last anchor: that still owes a statement.
-        from keepsail.core.approval import resolve_contract_base
+        from keepsail.core.git_subject import resolve_contract_base
         from keepsail.core.scope_match import merge_base_commit
 
         base = merge_base_commit(root, resolve_contract_base(root), "HEAD")

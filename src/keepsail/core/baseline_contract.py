@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from keepsail.core.approval import ApprovalError, digest_record
+from keepsail.core.canonical_record import ApprovalError, digest_record
 
 _CONTRACTS = {
     "keepsail-baseline/v1": (

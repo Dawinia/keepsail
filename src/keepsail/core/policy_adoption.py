@@ -17,8 +17,9 @@ from typing import Any
 
 import yaml
 
-from keepsail.core.approval import ApprovalError, digest_record, resolve_contract_base
+from keepsail.core.canonical_record import ApprovalError, digest_record
 from keepsail.core.delivery_policy import parse_delivery_policy, require_activatable_policy
+from keepsail.core.git_subject import resolve_contract_base
 from keepsail.core.paths import review_recognition_path, verification_yaml_path
 from keepsail.core.risk_boundary import read_policy_side
 from keepsail.core.scope_match import GitScopeError

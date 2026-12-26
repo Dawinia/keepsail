@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from keepsail.core.approval import ApprovalError
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.delivery_policy import DeliveryPolicy, parse_delivery_policy_yaml
 from keepsail.core.git_objects import regular_blob_texts
 from keepsail.core.scope_match import GitScopeError, resolve_commit

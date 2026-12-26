@@ -487,7 +487,7 @@ def _emit_global_knowledge(ctx: click.Context, root: Path, *,
     """Best-effort: a session-start hook must never fail the session."""
     if ctx.obj.get("json"):
         return
-    from keepsail.core.approval import ApprovalError
+    from keepsail.core.canonical_record import ApprovalError
     from keepsail.core.knowledge import (
         KnowledgeError,
         global_versions,

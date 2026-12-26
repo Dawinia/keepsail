@@ -1054,7 +1054,7 @@ def _approved_runner(
 
     def clean(root: Path) -> None:
         if dirty:
-            from keepsail.core.approval import ApprovalError
+            from keepsail.core.canonical_record import ApprovalError
 
             raise ApprovalError("the worktree has uncommitted product changes (x.py)")
 
@@ -1221,12 +1221,12 @@ def test_active_recognition_without_approval_does_not_run_candidate_checks(
 ) -> None:
     from types import SimpleNamespace
 
-    from keepsail.core import approval
+    from keepsail.core import effective_policy
     from keepsail.sensors import verification_runner as module
 
     state = SimpleNamespace(effective_approval=None)
     monkeypatch.setattr(module, "derive_state", lambda path: {"ch": state})
-    monkeypatch.setattr(approval, "recognition_contract_active", lambda root: True)
+    monkeypatch.setattr(effective_policy, "recognition_contract_active", lambda root: True)
     monkeypatch.setattr(module, "load_verification_config", lambda path: pytest.fail(
         "unapproved candidate checks must not be loaded"))
     result = VerificationRunner().check(

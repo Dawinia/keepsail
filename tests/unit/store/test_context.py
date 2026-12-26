@@ -10,12 +10,9 @@ from tests.change_logs import value as change_log
 def test_reviewed_continuation_requires_exact_frozen_bindings(tmp_path, context_workspace):
     from copy import deepcopy
 
-    from keepsail.core.approval import (
-        approval_record,
-        continued_approval_lineage,
-        make_plan_subject,
-    )
+    from keepsail.core.approval import approval_record, continued_approval_lineage
     from keepsail.core.reducer import derive_state
+    from keepsail.core.subject_builder import make_plan_subject
 
     prior = derive_state(change_log(tmp_path, "change-a"))["change-a"].effective_approval
     declaration = {

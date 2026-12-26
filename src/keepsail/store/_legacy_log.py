@@ -24,26 +24,13 @@ from hashlib import sha256
 from typing import Any
 
 from keepsail.core.approval import (
-    RECOGNITION_VERSION,
-    ApprovalError,
-    Recognition,
     authorizing_event,
-    canonical_json,
-    digest_record,
-    evidence_digest,
-    evidence_is_recognized,
     has_unresolved_candidate,
-    missing_coverage,
-    recognition_policy_digest,
-    resolve_review_reference,
     validate_approval,
-    validate_code_subject,
-    validate_evidence,
-    validate_evidence_supersession,
     validate_implementation_assessment,
-    validate_plan_subject,
     validate_retained_lineage,
 )
+from keepsail.core.canonical_record import ApprovalError, canonical_json, digest_record
 from keepsail.core.completion_transaction import decode_completion
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import (
@@ -58,9 +45,22 @@ from keepsail.core.events import (
     serialize_event,
 )
 from keepsail.core.parse_ts import parse_ts
+from keepsail.core.recognition import (
+    RECOGNITION_VERSION,
+    Recognition,
+    evidence_is_recognized,
+    recognition_policy_digest,
+)
 from keepsail.core.record_lines import record_lines
+from keepsail.core.review_evidence import (
+    evidence_digest,
+    resolve_review_reference,
+    validate_evidence,
+    validate_evidence_supersession,
+)
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.state import TERMINAL_STATES, ChangeState
+from keepsail.core.subjects import missing_coverage, validate_code_subject, validate_plan_subject
 
 __all__ = ["legacy_states"]
 

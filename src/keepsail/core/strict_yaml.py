@@ -7,7 +7,7 @@ from typing import Any
 
 import yaml
 
-from keepsail.core.approval import ApprovalError
+from keepsail.core.canonical_record import ApprovalError
 
 
 class _UniqueLoader(yaml.SafeLoader):

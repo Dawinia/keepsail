@@ -45,12 +45,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from keepsail.core.approval import (
-    ApprovalError,
-    resolve_contract_base,
-    resolve_contract_base_ref,
-)
 from keepsail.core.baseline_contract import builtin_check_contract
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.check_conclusions import (
     local_record,
@@ -64,6 +60,7 @@ from keepsail.core.emit_validation import find_mixed_policy_ordering_violations
 from keepsail.core.events import Actor, Event
 from keepsail.core.git_diff import canonical_path
 from keepsail.core.git_objects import regular_blob_text
+from keepsail.core.git_subject import resolve_contract_base, resolve_contract_base_ref
 from keepsail.core.paths import verification_yaml_path
 from keepsail.core.reducer import derive_state
 from keepsail.core.review_verdict import read_change_events
@@ -1129,7 +1126,7 @@ class VerificationRunner(Sensor):
                 return SensorResult(status="fail",
                                     summary=f"trusted verification config unavailable: {exc}")
         else:
-            from keepsail.core.approval import recognition_contract_active
+            from keepsail.core.effective_policy import recognition_contract_active
 
             try:
                 if recognition_contract_active(root):

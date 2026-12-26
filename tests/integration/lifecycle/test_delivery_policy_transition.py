@@ -11,13 +11,9 @@ from copy import deepcopy
 
 import pytest
 
-from keepsail.core.approval import (
-    ApprovalError,
-    canonical_json,
-    digest_record,
-    recognition_policy_digest,
-)
 from keepsail.core.attestation_v4 import verify_v4_delivery
+from keepsail.core.canonical_record import ApprovalError, canonical_json, digest_record
+from keepsail.core.recognition import recognition_policy_digest
 from keepsail.core.review_verdict import read_change_events
 from keepsail.engineering.pr_metadata import build_metadata
 from tests.change_logs import value

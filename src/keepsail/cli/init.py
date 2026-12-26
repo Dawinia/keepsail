@@ -588,7 +588,7 @@ def init_cmd(
 def _adopt_after_init(ctx: click.Context, root: Path, params: dict[str, Any], *,
                       policy_existed: bool, interactive: bool) -> None:
     """Ask "whose review conclusions count?" only while no policy file exists."""
-    from keepsail.core.approval import ApprovalError
+    from keepsail.core.canonical_record import ApprovalError
     from keepsail.core.policy_adoption import enable_policy, workspace_policy_state
 
     quiet = bool(ctx.obj.get("quiet")) or bool(ctx.obj.get("json"))

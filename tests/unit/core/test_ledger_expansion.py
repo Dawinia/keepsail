@@ -14,12 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from keepsail.core import events as events_module
+from keepsail.core import effective_events
+from keepsail.core.effective_events import effective_event_lines
 from keepsail.core.emit_validation import (
     _change_event_types,
     _current_state,
 )
-from keepsail.core.events import effective_event_lines
 from keepsail.core.reducer import derive_state, derive_state_from_lines
 from keepsail.core.review_verdict import read_change_events
 from keepsail.store import changes
@@ -42,7 +42,7 @@ BASELINE_GLOBALS = {"keepsail.core.emit_validation": {"_HARD_PREREQ_EVENTS"}}
 @pytest.fixture
 def expansions(monkeypatch):
     counts = collections.Counter()
-    original = events_module.effective_event_lines
+    original = effective_events.effective_event_lines
 
     def counted(lines):
         materialized = list(lines)

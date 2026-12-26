@@ -73,18 +73,14 @@ import yaml
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
 from keepsail.cli.verify_render import render_failure_summary
-from keepsail.core.approval import (
-    ApprovalError,
-    has_unresolved_candidate,
-    make_code_subject,
-    missing_coverage,
-    recognition_contract_active,
-    resolve_contract_base,
-)
+from keepsail.core.approval import has_unresolved_candidate
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.clock import utc_now_iso
+from keepsail.core.effective_policy import recognition_contract_active
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
+from keepsail.core.git_subject import resolve_contract_base
 from keepsail.core.knowledge import read_inputs
 from keepsail.core.knowledge import validate_event as validate_knowledge_event
 from keepsail.core.paths import (
@@ -94,6 +90,8 @@ from keepsail.core.paths import (
 )
 from keepsail.core.reducer import derive_state
 from keepsail.core.scope_match import GitScopeError, working_tree_dirty
+from keepsail.core.subject_builder import make_code_subject
+from keepsail.core.subjects import missing_coverage
 from keepsail.core.ulid import new_event_id
 from keepsail.engineering import gh
 from keepsail.engineering.pr_metadata import (

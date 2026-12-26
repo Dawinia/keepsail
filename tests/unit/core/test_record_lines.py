@@ -15,11 +15,11 @@ from pathlib import Path
 
 import pytest
 
-from keepsail.core.approval import _read_contract_base_candidates
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.check_runner import changed_files
 from keepsail.core.completion_transaction import encode_completion
 from keepsail.core.events import EventSchemaError, parse_event_line
+from keepsail.core.git_subject import _read_contract_base_candidates
 from keepsail.core.record_lines import record_lines
 from keepsail.core.reducer import derive_state
 from keepsail.core.scope_match import tracked_files_at_commit
@@ -195,7 +195,7 @@ def test_a_default_branch_name_is_read_whole(
         return read[-1]
 
     # The name is not part of the result, so the lines are observed as they are read.
-    monkeypatch.setattr("keepsail.core.approval.record_lines", recorded)
+    monkeypatch.setattr("keepsail.core.git_subject.record_lines", recorded)
     assert [row[0] for row in _read_contract_base_candidates(tmp_path)] == [
         "refs/remotes/origin/HEAD"]
     assert read == [[f"refs/remotes/origin/HEAD\t{head}\tcommit\t{target}"]]

@@ -16,14 +16,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, cast
 
-from keepsail.core.events import (
-    Actor,
-    ActorType,
-    Event,
-    EventSchemaError,
-    effective_event_lines,
-    parse_event_line,
-)
+from keepsail.core.effective_events import effective_event_lines
+from keepsail.core.events import Actor, ActorType, Event, EventSchemaError, parse_event_line
 
 # Not raised when the retired review rounds left the report: a log without their records
 # folds to the same summary as before.

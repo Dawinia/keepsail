@@ -87,7 +87,7 @@ def test_independence_self_signed_when_same_identity() -> None:
     None, "missing", "wrong_subject", "wrong_digest", "rejected", "historical", "skipped",
 ])
 def test_external_disclosure_uses_exact_referenced_evidence(kind, milestone, role, defect):
-    from keepsail.core.approval import evidence_digest
+    from keepsail.core.review_evidence import evidence_digest
 
     evidence = {
         "version": "review-evidence/v1", "evidence_id": "external-1", "kind": kind,

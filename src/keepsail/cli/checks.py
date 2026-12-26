@@ -30,7 +30,7 @@ import click
 
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
-from keepsail.core.approval import ApprovalError
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.check_conclusions import (
     candidate_commit,
     ci_record,

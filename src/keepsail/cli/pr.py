@@ -43,7 +43,7 @@ import click
 
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
-from keepsail.core.approval import ApprovalError, load_recognition, resolve_contract_base
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.effective_policy import load_effective_v2
 from keepsail.core.emit_validation import (
@@ -53,11 +53,13 @@ from keepsail.core.emit_validation import (
 from keepsail.core.events import Actor, Event
 from keepsail.core.frontmatter import split_frontmatter
 from keepsail.core.git_objects import regular_blob_text
+from keepsail.core.git_subject import resolve_contract_base
 from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
 )
 from keepsail.core.plan_paths import SLUG_PLACEHOLDER, load_plan_paths
+from keepsail.core.recognition import load_recognition
 from keepsail.core.reducer import derive_state
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.slug import SlugError, validate_slug

@@ -24,11 +24,7 @@ from __future__ import annotations
 
 import logging
 
-from keepsail.core.approval import (
-    validate_approval,
-    validate_code_subject,
-    validate_plan_subject,
-)
+from keepsail.core.approval import validate_approval
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.events import (
     KNOWN_EVENT_TYPES,
@@ -37,6 +33,7 @@ from keepsail.core.events import (
 )
 from keepsail.core.parse_ts import parse_ts
 from keepsail.core.state import ChangeState
+from keepsail.core.subjects import validate_code_subject, validate_plan_subject
 from keepsail.core.transitions import INVALID, compute_target_state
 
 log = logging.getLogger("keepsail.reducer")
@@ -71,7 +68,7 @@ def derive_state_from_lines(lines: list[str], *, _effective: bool = False
     """
     state: dict[str, ChangeState] = {}
     last_ts: dict[str, str] = {}
-    from keepsail.core.events import effective_event_lines
+    from keepsail.core.effective_events import effective_event_lines
 
     raw_lines = lines if _effective else effective_event_lines(lines)
     for line_num, line in enumerate(raw_lines, start=1):

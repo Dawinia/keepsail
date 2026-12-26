@@ -3,7 +3,7 @@ from copy import deepcopy
 import pytest
 import yaml
 
-from keepsail.core.approval import ApprovalError, digest_record, evidence_is_recognized
+from keepsail.core.canonical_record import ApprovalError, digest_record
 from keepsail.core.delivery_policy import (
     SIGNED_PLAN_MIGRATION,
     parse_delivery_policy,
@@ -11,6 +11,7 @@ from keepsail.core.delivery_policy import (
     reject_signed_plan_policy,
     require_activatable_policy,
 )
+from keepsail.core.recognition import evidence_is_recognized
 
 
 def policy(mode="scope", *, activation=None, signed_plan=False):
@@ -180,7 +181,7 @@ def test_signed_plan_policy_parses_but_is_refused_with_migration_guidance():
 
 
 def test_v1_policy_listing_signed_plan_is_refused_and_its_form_never_recognized():
-    from keepsail.core.approval import (
+    from keepsail.core.recognition import (
         SIGNED_PLAN_MIGRATION,
         Recognition,
         _recognition_from_mapping,

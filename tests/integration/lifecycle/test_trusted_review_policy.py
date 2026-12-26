@@ -8,7 +8,7 @@ import yaml
 from click.testing import CliRunner
 
 from keepsail.cli import main
-from keepsail.core.approval import recognition_policy_digest
+from keepsail.core.recognition import recognition_policy_digest
 from tests.change_logs import derive_all
 
 

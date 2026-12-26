@@ -127,12 +127,12 @@ def test_workflow_projects_only_regular_target_evidence(tmp_path, case, workflow
 def test_lifecycle_snapshot_round_trip_and_malformed_structures(knowledge_workspace):
     from copy import deepcopy
 
-    from keepsail.core.approval import ApprovalError, digest_record
     from keepsail.core.attestation_format import (
         expand_snapshot,
         inactive_knowledge_checkpoint,
         make_snapshot,
     )
+    from keepsail.core.canonical_record import ApprovalError, digest_record
     from keepsail.core.reducer import derive_state_from_lines
     from keepsail.store import changes
     from keepsail.store.context import _approval_lineage
@@ -175,12 +175,9 @@ def test_lifecycle_snapshot_round_trip_and_malformed_structures(knowledge_worksp
                                          '{"prior_approvals":null}',
                                          '{"prior_approvals":[null]}'])
 def test_retained_lineage_rejects_malformed_reviewed_json(tmp_path, declaration):
-    from keepsail.core.approval import (
-        ApprovalError,
-        approval_record,
-        make_plan_subject,
-        validate_retained_lineage,
-    )
+    from keepsail.core.approval import approval_record, validate_retained_lineage
+    from keepsail.core.canonical_record import ApprovalError
+    from keepsail.core.subject_builder import make_plan_subject
     from keepsail.store import changes
 
     if declaration.startswith("{") and declaration != "{":
@@ -213,7 +210,7 @@ def test_retained_lineage_rejects_malformed_reviewed_json(tmp_path, declaration)
     (".harness/attestations/.jsonl", False),
 ])
 def test_python_evidence_classification_matches_workflow_depth(path, accepted):
-    from keepsail.core.approval import _attestation_only
+    from keepsail.core.git_subject import _attestation_only
     from keepsail.engineering.attestation import _is_attestation_path
 
     assert _is_attestation_path(path) is accepted

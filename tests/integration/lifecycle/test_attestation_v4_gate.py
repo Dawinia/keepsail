@@ -18,10 +18,11 @@ from typing import Any
 
 import pytest
 
-from keepsail.core.approval import canonical_json, digest_record, evidence_digest
 from keepsail.core.attestation_v4 import parse_v4_line
+from keepsail.core.canonical_record import canonical_json, digest_record
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.events import Actor, Event
+from keepsail.core.review_evidence import evidence_digest
 from keepsail.core.ulid import new_event_id
 from keepsail.engineering.attestation import OLD_FORMAT_MESSAGE
 from keepsail.store import changes

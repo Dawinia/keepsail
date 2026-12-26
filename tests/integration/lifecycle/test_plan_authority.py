@@ -11,17 +11,14 @@ from click.testing import CliRunner
 
 import keepsail.sensors.verification_runner as verification_runner
 from keepsail.cli import main
-from keepsail.core.approval import (
-    canonical_json,
-    digest_record,
-    evidence_digest,
-    make_code_subject,
-    recognition_policy_digest,
-)
 from keepsail.core.attestation_v4 import parse_v4_line
+from keepsail.core.canonical_record import canonical_json, digest_record
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event
+from keepsail.core.recognition import recognition_policy_digest
+from keepsail.core.review_evidence import evidence_digest
+from keepsail.core.subject_builder import make_code_subject
 from keepsail.core.ulid import new_event_id
 from keepsail.sensors import Activity, WorkspaceContext
 from keepsail.store import changes

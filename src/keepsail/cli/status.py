@@ -48,7 +48,8 @@ from keepsail.store.changes import ChangeLog, NotEstablished
 
 def _trusted_policy_error(root: Path) -> str | None:
     """Why the trusted recognition policy cannot be used (e.g. a signed-plan policy)."""
-    from keepsail.core.approval import ApprovalError, recognition_contract_active
+    from keepsail.core.canonical_record import ApprovalError
+    from keepsail.core.effective_policy import recognition_contract_active
     from keepsail.core.scope_match import GitScopeError
 
     try:
@@ -259,7 +260,8 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
     def _no_review_details(cs: Any) -> dict[str, Any] | None:
         if cs.no_review_decision is None:
             return None
-        from keepsail.core.approval import ApprovalError, resolve_contract_base
+        from keepsail.core.canonical_record import ApprovalError
+        from keepsail.core.git_subject import resolve_contract_base
 
         try:
             current_base: str | None = resolve_contract_base(root)

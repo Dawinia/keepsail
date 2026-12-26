@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from keepsail.core.approval import ApprovalError, canonical_json, digest_record
+from keepsail.core.canonical_record import ApprovalError, canonical_json, digest_record
 from keepsail.core.scope_match import covered_by_scope
 from keepsail.core.strict_yaml import literal_paths
 

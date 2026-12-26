@@ -23,7 +23,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import IO, cast
 
-from keepsail.core.approval import ApprovalError
+from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.git_facts import (
     active_cache,
     git_fact_scope,

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from keepsail.core.approval import ApprovalError, digest_record
+from keepsail.core.canonical_record import ApprovalError, digest_record
 from keepsail.core.check_conclusions import (
     check_states,
     ci_job_facts,
