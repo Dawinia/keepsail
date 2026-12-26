@@ -14,37 +14,30 @@ from keepsail.core.emit_validation import find_ordering_violations
 from keepsail.core.events import Event, EventSchemaError, parse_event_line
 from keepsail.core.git_subject import is_attestation_path
 from keepsail.core.recognition import Recognition, evidence_is_recognized
-from keepsail.core.reducer import derive_state
 from keepsail.core.review_evidence import (
     evidence_digest,
-    resolve_review_reference,
     validate_evidence,
 )
 from keepsail.core.scope_match import GitScopeError, resolve_commit
+from keepsail.core.state import ChangeState
 from keepsail.core.subject_builder import make_code_subject
-from keepsail.core.subjects import missing_coverage, validate_code_subject
+from keepsail.core.subjects import validate_code_subject
 
 PLACEHOLDER_IDENTITY = "cli"
 
 
 def check_recognized_attestation(
-    replay: ChangeLog, slug: str, *, builtin_version: str = "keepsail-baseline/v1",
+    replay: ChangeLog, state: ChangeState, slug: str, *,
+    builtin_version: str = "keepsail-baseline/v1",
     repository_root: Path | None = None, code_review_required: bool = True,
 ) -> list[str]:
     """Check ordering, identity, state and old mandatory milestones for a replay."""
-    try:
-        states = derive_state(replay)
-    except (ApprovalError, EventSchemaError) as exc:
-        return [f"attestation {slug}: invalid lifecycle evidence: {exc}"]
-    if set(states) != {slug}:
-        return [f"attestation {slug}: filename and contained Change differ"]
     blockers = []
     violations = find_ordering_violations(replay, slug, builtin_version=builtin_version,
                                           repository_root=repository_root)
     if violations:
         blockers.append(f"attestation {slug}: lifecycle ordering invalid "
                         f"({len(violations)} violation(s); first: {violations[0].reason})")
-    state = states[slug]
     if state.current_state != "READY_TO_MERGE":
         blockers.append(f"attestation {slug}: state is {state.current_state}, not READY_TO_MERGE")
     review_event = "code_review_passed" if code_review_required else "code_review_not_required"
@@ -52,35 +45,6 @@ def check_recognized_attestation(
                      - set(state.event_counts))
     if missing:
         blockers.append(f"attestation {slug}: missing milestone event(s) {missing}")
-    return blockers
-
-
-def _review_reference_blockers(events: list[Event], slug: str) -> list[str]:
-    """A reference can use only the exact conclusion imported before its milestone."""
-    available: list[dict[str, Any]] = []
-    blockers = []
-    for event in events:
-        payload = event.payload
-        if event.type == "review_evidence_imported":
-            if isinstance(payload.get("evidence"), dict) and not payload.get("historical_only"):
-                available.append(payload["evidence"])
-        if payload.get("review_reference_version") is None:
-            continue
-        try:
-            if event.type not in {
-                "plan_approved", "plan_rejected", "code_review_passed", "code_review_failed",
-            }:
-                raise ApprovalError("review reference on an unsupported lifecycle event")
-            kind = "plan" if event.type.startswith("plan_") else "code"
-            decision = ("approve" if event.type in {"plan_approved", "code_review_passed"}
-                        else "reject")
-            subject = payload.get("approval" if kind == "plan" else "code_subject", {})
-            subject_id = (payload.get("candidate_id") if event.type == "plan_rejected"
-                          else subject.get("subject_id") if isinstance(subject, dict) else None)
-            resolve_review_reference(payload, available, change_id=slug, kind=kind,
-                                     decision=decision, subject_id=str(subject_id or ""))
-        except (ApprovalError, TypeError, KeyError) as exc:
-            blockers.append(f"attestation {slug}: invalid review reference: {exc}")
     return blockers
 
 
@@ -270,32 +234,6 @@ def _new_contract_blockers(
                 blockers.append(
                     f"attestation {slug}: code evidence is bound to another recognition policy"
                 )
-    blockers.extend(implementation_record_blockers(state, slug, code_subject))
-    blockers.extend(_review_reference_blockers(attestation_events, slug))
-    return blockers
-
-
-def implementation_record_blockers(state: Any, slug: str, code_subject: object) -> list[str]:
-    """An implementation assessment and actual coverage are recorded, and the
-    coverage names every path of the code subject.
-
-    Applies to every delivery, whatever the trusted base's recognition policy
-    (plan C4.2); the plan's declared scope never stands in for coverage.
-    """
-    blockers: list[str] = []
-    if not state.implementation_assessments:
-        blockers.append(f"attestation {slug}: missing implementation assessment")
-    coverage = state.coverage_manifest
-    if not coverage:
-        blockers.append(f"attestation {slug}: implementation coverage omits a changed file "
-                        "(no actual coverage recorded)")
-        return blockers
-    try:
-        missing = missing_coverage(code_subject, coverage)
-    except ApprovalError:
-        missing = ["<invalid code subject>"]
-    if missing:
-        blockers.append(f"attestation {slug}: implementation coverage omits a changed file")
     return blockers
 
 

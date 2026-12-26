@@ -30,6 +30,7 @@ from typing import Any
 from keepsail.core.approval import (
     authorizing_event,
     has_unresolved_candidate,
+    implementation_record_problems,
     plan_review_standing,
     validate_approval,
     validate_implementation_assessment,
@@ -49,7 +50,7 @@ from keepsail.core.review_evidence import (
 from keepsail.core.scope_match import GitScopeError
 from keepsail.core.state import ChangeState
 from keepsail.core.subject_builder import make_code_subject
-from keepsail.core.subjects import missing_coverage, validate_code_subject, validate_plan_subject
+from keepsail.core.subjects import validate_code_subject, validate_plan_subject
 from keepsail.core.transitions import INVALID, compute_target_state
 
 __all__ = [
@@ -95,6 +96,11 @@ class OrderingViolation:
 _HARD_PREREQ_EVENTS: dict[str, list[str]] = {
     "code_review_not_required": ["implementation_complete"],
 }
+
+
+# The steps that state which imported review conclusion they rest on.
+_REVIEW_MILESTONES = frozenset(
+    {"plan_approved", "plan_rejected", "code_review_passed", "code_review_failed"})
 
 
 def _current_state(lines: Sequence[str], change_id: str) -> str | None:
@@ -299,6 +305,9 @@ def validate_authority_context(
     """
     try:
         payload = new_event.payload or {}
+        if (payload.get("review_reference_version") is not None
+                and new_event.type not in _REVIEW_MILESTONES):
+            raise ApprovalError("review reference on an unsupported lifecycle event")
         new_contract = active_recognition or bool(
             payload.get("plan_subject")
             or payload.get("approval")
@@ -484,19 +493,9 @@ def validate_authority_context(
                     ):
                         raise ApprovalError("code subject uses a different plan approval")
                     if new_event.type == "implementation_complete":
-                        if not current.implementation_assessments:
-                            raise ApprovalError(
-                                "implementation completion requires an implementation assessment"
-                            )
-                        if not current.coverage_manifest:
-                            raise ApprovalError(
-                                "implementation completion requires a coverage manifest"
-                            )
-                        missing = missing_coverage(validated_subject, current.coverage_manifest)
-                        if missing:
-                            raise ApprovalError(
-                                "implementation coverage omits: " + ", ".join(missing)
-                            )
+                        problems = implementation_record_problems(current, validated_subject)
+                        if problems:
+                            raise ApprovalError("; ".join(problems))
                     elif new_event.type in {"code_review_passed", "code_review_failed"}:
                         evidence_id = payload.get("evidence_id")
                         review_evidence = (
@@ -546,6 +545,42 @@ def validate_authority_context(
                 raise ApprovalError("plan withdrawal is linked to a different approval")
     except (ApprovalError, GitScopeError, TypeError, KeyError) as exc:
         raise EmitPreconditionError(str(exc)) from exc
+
+
+def replay_authority(lines: list[str], change_id: str) -> tuple[ChangeState | None, list[str]]:
+    """Derive the state of a retained lifecycle, judging each event as the writer would.
+
+    Only what the events themselves show is judged. Whether the trusted base's policy
+    recognizes the conclusions in effect, and what Git contains, is for the caller.
+    """
+    from keepsail.core.reducer import derive_state_from_lines
+
+    problems: list[str] = []
+    historical: list[object] = []
+
+    def judge(current: ChangeState | None, event: Event) -> None:
+        # The state does not keep this mark, so only a retained lifecycle is checked for it;
+        # `review import` never adds a step that rests on a conclusion it marked.
+        payload = event.payload or {}
+        if event.type == "review_evidence_imported" and payload.get("historical_only"):
+            historical.append((payload.get("evidence") or {}).get("evidence_id"))
+        elif (payload.get("review_reference_version") is not None
+                and payload.get("evidence_id") in historical):
+            problems.append(f"{event.type}: a conclusion kept only as history is not a basis")
+        try:
+            validate_authority_context(
+                current, event, active_recognition=True,
+                recognition_loader=_no_live_recognition, check_git=lambda subject: None,
+                review_evidence_validator=lambda evidence: None)
+        except EmitPreconditionError as exc:
+            problems.append(f"{event.type}: {exc}")
+
+    state = derive_state_from_lines(lines, _effective=True, before=judge).get(change_id)
+    return state, problems
+
+
+def _no_live_recognition() -> Recognition:
+    raise ApprovalError("a retained lifecycle is not judged by a live recognition policy")
 
 
 def _validate_live_conclusions(root: Path, conclusions: dict[str, Any]) -> None:
