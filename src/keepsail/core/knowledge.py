@@ -971,7 +971,8 @@ def validate_event(log: ChangeLog, event: Event, *,
         _need(current_delivery(held.ledger, event.change_id, view) is not None,
               "current knowledge requires an exact retained delivery ("
               + stale_detail(held.ledger, event.change_id, view) + "); run "
-              f"`keepsail knowledge deliver {event.change_id}{hint}` with a new --operation-id")
+              f"`keepsail knowledge deliver {event.change_id}{hint} --operation-id <a new id> "
+              f"--expected-revision {change_revision(held.ledger, event.change_id)}`")
         if event.type == "implementation_complete":
             reconcile = reconcile_blockers(root, held.ledger, event.change_id)
             _need(not reconcile, "; ".join(reconcile))

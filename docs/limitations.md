@@ -56,6 +56,23 @@ format (a summary carries a checksum of its content). Outside that guarantee:
 The gate lists the directory names of all Changes, so its cost grows with their
 number, but it opens no file of a Change already listed as finished.
 
+**What `on-merge` finds:** Without `--commit` it archives a Change when the target
+branch, as last fetched, holds a delivery record of the Change's latest completion.
+The target branch is the one keepsail delivers against: the default branch of `origin`,
+else `origin/main`, else the local `main`.
+- It handles only the Changes whose logs are in this workspace. A CI checkout has none,
+  so CI cannot archive a Change, and `on-merge --commit` is refused there.
+- A Change merged without a delivery record, or only into another branch, is reported as
+  not merged there. Archive it with `keepsail on-merge --commit <sha> --change <slug>`.
+  A Change that was completed again after its merge is also reported as not merged.
+- A Change delivered to the target branch is archived whether or not it has reached
+  other branches, such as a release branch.
+- If only the delivery record reaches the target branch without the code, which the merge
+  gate prevents when it is in use, the Change is archived all the same. Archiving is
+  final: the log and the code are kept, but continuing the work needs a new Change.
+- In a shallow clone it cannot name the commit of a merged Change and asks for
+  `git fetch --unshallow`.
+
 **Where the edit gate draws its boundary** (see
 [What the gate governs](concepts.md#what-the-gate-governs)):
 - Another repository counts as governed only when a `.harness/` is found walking up from
@@ -103,8 +120,8 @@ deleted or stale derived summary is rebuilt from its log once.
   primitive. The CLI consumes recognized evidence regardless of how that process
   is organized. It does not prove substantive review quality or cryptographic
   identity in the owner-controlled local trust environment.
-- Daemon-autonomous event-driven dispatch — v0.1 uses CLI one-shot dispatchers
-  (e.g., `keepsail on-merge` dispatches the merged-event sensors).
+- Daemon-autonomous event-driven dispatch — v0.1 uses one-shot CLI commands; for
+  example, a merge is not noticed until a person runs `keepsail on-merge`.
 
 **Plan-authoring gate carve-out (reject-loop revision):**
 - Recording a change's plan artifacts (so PLAN_REJECTED allows editing them) happens

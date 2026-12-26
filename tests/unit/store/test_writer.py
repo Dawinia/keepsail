@@ -392,3 +392,40 @@ def test_an_append_is_uncertain_from_its_first_written_byte(
         writer.emit(_make_event("c1"))
     assert isinstance(caught.value, AppendUncertain) is uncertain
     assert len(writer.path.read_bytes()) == (5 if uncertain else 0)
+
+
+@pytest.mark.parametrize("completion", [False, True])
+def test_an_append_is_refused_when_the_log_it_is_based_on_changed(
+        tmp_path: Path, completion: bool) -> None:
+    from keepsail.store import changes
+    from tests.unit.core.test_completion_transaction import pair
+
+    change = "delivery"
+    decided_on = changes.emit(tmp_path, _make_event(change))
+    now = changes.emit(tmp_path, _make_event(change, "sensor_crashed"), skip_validation=True)
+    events = pair() if completion else [_make_event(change, "plan_ready")]
+    with pytest.raises(changes.LogChanged, match="'delivery' changed after it was read"):
+        changes.append(tmp_path, events, based_on=decided_on)
+    assert changes.read(tmp_path, change).content == now.content
+    # No completion journal either: a recovery would write the refused events.
+    assert changes.recover_completion(tmp_path, change) is None
+
+
+def test_an_append_goes_ahead_when_the_log_it_is_based_on_is_unchanged(tmp_path: Path) -> None:
+    from keepsail.store import changes
+
+    empty = changes.read(tmp_path, "c1")
+    first = changes.emit(tmp_path, _make_event("c1"), based_on=empty)
+    again = changes.read(tmp_path, "c1")
+    assert again is not first
+    after = changes.emit(tmp_path, _make_event("c1", "sensor_crashed"), skip_validation=True,
+                         based_on=again)
+    assert after.content == changes.read(tmp_path, "c1").content != first.content
+
+
+def test_the_log_of_another_change_is_no_basis(tmp_path: Path) -> None:
+    from keepsail.store import changes
+
+    with pytest.raises(ValueError, match="cannot be the basis"):
+        changes.emit(tmp_path, _make_event("c1"), based_on=changes.read(tmp_path, "c2"))
+    assert not changes.has_log(tmp_path, "c1")

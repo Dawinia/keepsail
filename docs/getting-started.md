@@ -655,7 +655,8 @@ When the PR opens, the CI workflow runs eight jobs:
 7. **`doc-check`** — runs `keepsail doc check`; blocks if a derivable doc
    drifted from its generator.
 8. **`on-merge`** — on a push to `main`, finds the PR merged at the pushed
-   commit and runs `keepsail on-merge` with its metadata slug.
+   commit and runs `keepsail on-merge --commit` with its metadata slug. It does
+   not archive your Change; you do that yourself (see §8).
 
 If any non-`on-merge` job fails, the PR cannot be merged (assuming you've
 enabled branch protection). All jobs are visible as required checks on the PR.
@@ -665,21 +666,48 @@ enabled branch protection). All jobs are visible as required checks on the PR.
 ## 8. Merge
 
 After the applicable external code evidence is imported and all required checks
-pass, you (or auto-merge) squash-merge to `main`. The `on-merge` job fires:
+pass, you (or auto-merge) squash-merge to `main`. keepsail does not notice the
+merge by itself. Archive the Change in the workspace that holds its log, which is
+where it was developed:
 
 ```bash
-keepsail on-merge --commit "$COMMIT_SHA" --change "$SLUG"
+git fetch
+keepsail on-merge
 ```
 
 What `on-merge` does:
 
-1. Emits a `merged` event tying the change to the merge commit SHA.
-2. State advances directly to `ARCHIVED` — the merge is the terminal beat;
-   there is no post-merge follow-up step.
+1. Looks at every `READY_TO_MERGE` Change in this workspace, or only at the one
+   given with `--change <slug>`. A Change is merged when the target branch holds a
+   delivery record (`.harness/attestations/v4/<slug>.jsonl`) of its latest
+   completion. The target branch is the one keepsail delivers against: the default
+   branch of `origin` (`origin/HEAD`), else `origin/main`, else the local `main`.
+2. For a merged Change, emits a `merged` event with the commit that brought the
+   record (the latest commit on the target branch that changed it). The state
+   advances directly to `ARCHIVED`; there is no further step.
+3. A Change that is not merged is named and left as it is. If keepsail cannot tell,
+   a precondition refuses the event, or the Change's log changed while it was being
+   checked, it writes nothing for that Change, gives the reason and exits with 1. If
+   writing the event fails halfway, it says that the outcome is not known; look at
+   `keepsail status` before trying again. The other Changes are still handled.
 
-`on-merge` runs after the merge. A push with no matching merged PR is skipped.
-The workflow fails if GitHub lookup fails, more than one merged PR matches the
-commit, or the matching PR has unusable Keepsail metadata.
+A Change that was merged without a delivery record, or only into another branch, is
+not found. Name the commit yourself; it is recorded as given:
+
+```bash
+keepsail on-merge --commit <sha> --change <slug>
+```
+
+`on-merge` goes by the delivery record and does not check the code again. If only the
+record reached the target branch, which the merge gate prevents when it is in use, the
+Change is archived although its code is not there. Archiving is final: the log and the
+code are kept, but continuing the work needs a new Change.
+
+CI cannot archive the Change: a CI checkout has no Change log, so `on-merge --commit`
+is refused there. The bundled `on-merge` job therefore fails after the merge of a
+Change; this has no effect on the merge. A push with no matching merged PR is skipped.
+The job also fails if GitHub lookup fails, more than one merged PR matches the commit,
+or the matching PR has unusable Keepsail metadata.
 
 ---
 

@@ -63,8 +63,8 @@ from keepsail.core.paths import directory_at, file_at
 from keepsail.store import _layout
 from keepsail.store._lock import exclusive_file_lock
 
-__all__ = ["AppendUncertain", "ChangeWriter", "EmitPreconditionError", "LogUnreadable",
-           "read_log_bytes"]
+__all__ = ["AppendUncertain", "ChangeWriter", "EmitPreconditionError", "LogChanged",
+           "LogUnreadable", "read_log_bytes"]
 _BINARY = getattr(os, "O_BINARY", 0)
 
 
@@ -74,6 +74,10 @@ class AppendUncertain(OSError):
 
 class _NothingWritten(OSError):
     """The first write of an append failed: no byte of it reached the file."""
+
+
+class LogChanged(EmitPreconditionError):
+    """The Change's log is no longer the one the caller decided on: nothing was written."""
 
 
 class LogUnreadable(OSError):
@@ -135,6 +139,7 @@ class ChangeWriter:
         *,
         skip_validation: bool = False,
         historical_replay: bool = False,
+        based_on: ChangeLog | None = None,
     ) -> ChangeLog:
         """Append one event to the log; returns the log value after the append.
 
@@ -148,8 +153,12 @@ class ChangeWriter:
             historical_replay: explicit escape hatch for reconstructing an
                 immutable historical stream. Normal callers cannot combine
                 ``skip_validation`` with an authorizing or new-contract event.
+            based_on: the log value the caller decided on. The event is written
+                only if the log read under the lock still has that content.
 
         Raises:
+            LogChanged: the log is not ``based_on`` any more (an
+                EmitPreconditionError; nothing is written).
             EmitPreconditionError: if `skip_validation=False` and the event
                 would create an illegal transition or is missing a hard
                 prerequisite (e.g. implementation_complete without prior
@@ -166,6 +175,7 @@ class ChangeWriter:
             [event],
             skip_validation=skip_validation,
             historical_replay=historical_replay,
+            based_on=based_on,
         )
 
     def emit_many(
@@ -174,6 +184,7 @@ class ChangeWriter:
         *,
         skip_validation: bool = False,
         historical_replay: bool = False,
+        based_on: ChangeLog | None = None,
     ) -> ChangeLog:
         """Validate and append a small event transaction under one lock.
 
@@ -181,6 +192,8 @@ class ChangeWriter:
         conclusion to become visible together. Validation runs against a
         virtual append-only stream in memory, so a failed second event
         cannot leave a misleading orphan evidence record in the real log.
+        ``based_on`` is as in `emit`; it is checked before anything is prepared
+        or written, so a completion journal is never written for a changed log.
 
         Returns the log value after the append: the in-lock read plus exactly
         the appended bytes (no second read).
@@ -192,6 +205,9 @@ class ChangeWriter:
             raise EmitPreconditionError(
                 f"event for Change {stray[0]!r} cannot be written to the log of "
                 f"{self.change_id!r}")
+        if based_on is not None and based_on.change_id != self.change_id:
+            raise ValueError(f"the log of Change {based_on.change_id!r} cannot be the basis of "
+                             f"an event for {self.change_id!r}")
         completion = any(event.type == "code_review_not_required" for event in events)
         if completion and (skip_validation or historical_replay):
             raise EmitPreconditionError("no-review completion requires strict validation")
@@ -216,6 +232,9 @@ class ChangeWriter:
                         raise EmitPreconditionError(
                             "completion transaction pending; recover it first")
                     prefix = ChangeLog(self.root, self.change_id, read_log_bytes(self.path))
+                    if based_on is not None and based_on.content != prefix.content:
+                        raise LogChanged(
+                            f"the log of Change {self.change_id!r} changed after it was read")
                     if prefix.content and not prefix.content.endswith(b"\n"):
                         raise EmitPreconditionError("event log has an incomplete trailing line")
                     if not prefix.content or events[0].type == "intent_declared":

@@ -13,13 +13,18 @@ INTENT_DECLARED
   → IMPLEMENTATION_IN_PROGRESS (implementation_started)
   → AWAITING_CODE_REVIEW      (implementation_complete, emitted by `done`)
   → READY_TO_MERGE            (code_review_passed, when review is required)
-  → ARCHIVED                  (merged, after the PR lands on main)
+  → ARCHIVED                  (merged, recorded by `on-merge` after the PR is merged)
 ```
 
 When the active policy determines code review is not required, `done` records
 `implementation_complete` and `code_review_not_required` together and reaches
 READY_TO_MERGE without a reviewer verdict. The decision is bound to the trusted
 policy and the actual implementation.
+
+keepsail does not notice a merge by itself, and CI cannot record it, because a CI
+checkout has no Change log. After the merge a person runs `git fetch` and
+`keepsail on-merge` in the workspace that holds the log (see
+[Merge](getting-started.md#8-merge)).
 
 Reviews can send a change back: a rejected plan goes to PLAN_REJECTED (re-emit
 `plan_ready` to retry) and a failed code review goes to CODE_REVIEW_REJECTED; a

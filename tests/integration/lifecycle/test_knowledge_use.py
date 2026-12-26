@@ -113,6 +113,18 @@ def test_plan_ready_requires_a_current_delivery_under_its_own_scope(use_workspac
     assert subject["knowledge_basis"]["digest"] == delivery["basis_digest"]
 
 
+def test_the_refusal_names_a_deliver_command_that_works(use_workspace):
+    w = use_workspace
+    out = plan_ready(w, "change-b", "[src/db/a.py]", code=2)["output"]
+    [command] = re.findall(r"`keepsail (knowledge deliver change-b [^`]+)`", out)
+    for placeholder, value in (("<the plan's scope>", "'[src/db/a.py]'"),
+                               ("<a new id>", "first-delivery")):
+        assert placeholder in command
+        command = command.replace(placeholder, value)
+    w.cli(*shlex.split(command))
+    plan_ready(w, "change-b", "[src/db/a.py]")
+
+
 def test_without_a_scope_a_path_constraint_is_unknown_and_blocks(use_workspace):
     w = use_workspace
     deliver(w, "change-b")
