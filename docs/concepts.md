@@ -166,5 +166,6 @@ residuals.
   governing Change's own log (through its derived summary while that is current), blocks Edit / Write tool calls in Claude Code (and
   `apply_patch` in Codex, experimental — see [Adapter docs](adapters/)) when the
   current state forbids them. No resident process is on the decision path.
-- **Cold path** — CI gates on the PR: metadata + lifecycle-state validation, the
-  verification-runner sensor, and the merge gate.
+- **Cold path** — CI gates on the PR: the metadata names a Change this PR delivers, and
+  the merge gate requires a compliant delivery record with a passing conclusion for every
+  required check.

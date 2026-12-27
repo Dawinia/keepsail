@@ -207,9 +207,10 @@ immediately when stdin is not a TTY):
    an existing file creates exactly one sibling backup containing its original
    bytes; an unchanged reinstall neither writes nor backs up. Pass `--no-agent`
    to skip integration configuration.
-3. Writes `.github/workflows/keepsail.yml` — the 8-job CI workflow
-   (pr-decorate / pr-validate / verification / attest-verify /
-   candidate-acceptance / decision-check / doc-check / on-merge).
+3. Writes `.github/workflows/keepsail.yml` — the 5-job CI workflow
+   (pr-decorate / pr-validate / attest-verify / decision-check / doc-check).
+   Read [Which keepsail CI installs](#which-keepsail-ci-installs) before you
+   push it.
 4. Writes `.github/pull_request_template.md` with the required metadata
    block that links a PR to a change.
 5. Best-effort enables repo `auto-merge` + `squash` settings on GitHub
@@ -582,16 +583,16 @@ longer verifies signatures:
 
 - `.harness/policy-authority.yaml` and `.harness/policy-initial-trust.json` are
   ignored; `status` and `verify` say they can be deleted. Deleting them is not a
-  risk-boundary change — but keep `policy-authority.yaml` until the new
-  verifier is on the target branch, because the old verifier still reads it.
+  risk-boundary change — but keep `policy-authority.yaml` until your merge
+  gate runs the new version, because the old verifier still reads it.
 - A policy's `activation` field is optional and only descriptive now.
-- **Order the upgrade reader-first.** The merge gate installs the verifier from
-  the target branch's base, and the old verifier accepts only signed
-  authorizations. Deliver the keepsail upgrade itself as an ordinary Change that
-  changes neither the policy nor the required checks; once the new verifier is
-  on the target branch, later Changes can use `policy accept`. A risk-boundary
-  change submitted while the old verifier is still on the base is refused for a
-  missing signed authorization — merge the upgrade first.
+- **Order the upgrade reader-first.** The old verifier accepts only signed
+  authorizations: while the merge gate still runs it, a risk-boundary change is
+  refused for a missing signed authorization. Deliver the keepsail upgrade itself
+  first, as an ordinary Change that changes neither the policy nor the required
+  checks; once it is merged and the gate runs the new version, later Changes can
+  use `policy accept`. In the bundled workflow the gate runs the version named by
+  `KEEPSAIL_PACKAGE` (see [Which keepsail CI installs](#which-keepsail-ci-installs)).
 - **If your trusted policy lists `signed-plan-decision`** (the maintainer plan
   process), this version refuses it with migration guidance instead of
   reinterpreting it. Migrate with the previous version first: deliver one
@@ -631,35 +632,66 @@ placeholder using the unique slug from eligible changed plans. An existing
 valid `Change:` field takes precedence. Missing identity, conflicting plan
 slugs, and invalid metadata fail the job.
 
-When the PR opens, the CI workflow runs eight jobs:
+When the PR opens, the CI workflow runs five jobs:
 
 1. **`pr-decorate`** — on opening, resolves the slug and fills the metadata
    block. With a local Change log, `keepsail pr emit-opened` also records
    `pr_opened`. A fresh checkout uses the metadata-only bootstrap. The next
-   two jobs wait for decoration on opening.
-2. **`pr-validate`** — calls `keepsail pr validate <PR>` to check the
-   metadata block + lifecycle position.
-3. **`verification`** — runs `keepsail verify --pr <PR>` with the slug from
-   the PR metadata. This runs the local-source checks from step 6. Your own
-   CI jobs run CI-sourced checks, and `keepsail checks import` records their
-   conclusions.
-4. **`attest-verify`** — runs `keepsail attest verify --base ... --head ...`;
-   from a verifier installed from the trusted `BASE_SHA`, and blocks unless
-   every changed file is covered by a verified attestation/v4 delivery record
-   and matching new-contract subjects.
-5. **`candidate-acceptance`** — installs the candidate package separately and
-   runs the new-contract acceptance tests; it cannot approve the candidate's
-   own attestation.
-6. **`decision-check`** — runs `keepsail knowledge check` (referential
+   job waits for decoration on opening.
+2. **`pr-validate`** — runs `keepsail pr validate <PR> --base ... --head ...`:
+   the metadata block must be complete and name a Change whose delivery record
+   (`.harness/attestations/v4/<slug>.jsonl`) this PR adds or changes.
+3. **`attest-verify`** — runs `keepsail attest verify --base ... --head ...`
+   and blocks unless every changed file is covered by a compliant delivery
+   record and every required check has a passing conclusion for exactly this
+   content. The policy and the required checks come from the base commit; the
+   workflow file itself comes from the PR (see [limitations](limitations.md)).
+   The job does not run your checks again. To have CI run one, declare it with a
+   `ci` source, run it in your own job, and record its conclusion with
+   `keepsail checks import`.
+4. **`decision-check`** — runs `keepsail knowledge check` (referential
    integrity + text-lock + executable checks; see §10).
-7. **`doc-check`** — runs `keepsail doc check`; blocks if a derivable doc
+5. **`doc-check`** — runs `keepsail doc check`; blocks if a derivable doc
    drifted from its generator.
-8. **`on-merge`** — on a push to `main`, finds the PR merged at the pushed
-   commit and runs `keepsail on-merge --commit` with its metadata slug. It does
-   not archive your Change; you do that yourself (see §8).
 
-If any non-`on-merge` job fails, the PR cannot be merged (assuming you've
-enabled branch protection). All jobs are visible as required checks on the PR.
+A failed job blocks the merge only if branch protection requires it. Require
+`pr-validate`, `attest-verify`, `decision-check` and `doc-check`. No job archives
+the merged Change; you do that yourself (see §8).
+
+### Which keepsail CI installs
+
+Every job installs the package named by `KEEPSAIL_PACKAGE` at the top of
+`.github/workflows/keepsail.yml`. The default is the version that wrote the
+file, for example `keepsail==0.1.0`. **That default cannot be installed until
+the version is published on PyPI.** Until then, or to pin a source, use a Git
+address your CI can read with a full commit id:
+
+```yaml
+env:
+  KEEPSAIL_PACKAGE: git+https://github.com/Dawinia/keepsail@<full commit id>
+```
+
+### Updating a workflow installed earlier
+
+Keepsail does not change a workflow that is already in your project. Earlier
+versions had eight jobs; `verification`, `candidate-acceptance` and
+`on-merge` are gone. They need a Change log or keepsail's own test files, which
+a CI checkout of your project does not have (step 4 names the exception). To
+update:
+
+1. Replace `.github/workflows/keepsail.yml` with
+   [`keepsail_workflow.yml`](../src/keepsail/templates/keepsail_workflow.yml)
+   from the keepsail version you use, and carry over your own edits.
+2. Set `KEEPSAIL_PACKAGE`.
+3. In your branch protection or ruleset, remove `verification`,
+   `candidate-acceptance` and `on-merge` from the required checks; otherwise a PR
+   waits for a check that never runs. Add `attest-verify` if it is missing: a job
+   blocks a merge only when it is a required check.
+4. If your project has no review policy enabled, `verification` was the job that
+   ran your checks in CI. Run them in a CI job of your own and require that job.
+
+Do not use `keepsail init --force` for this: it also resets other files under
+`.harness/`, such as `verification.yaml`, to their defaults.
 
 ---
 
@@ -704,10 +736,7 @@ Change is archived although its code is not there. Archiving is final: the log a
 code are kept, but continuing the work needs a new Change.
 
 CI cannot archive the Change: a CI checkout has no Change log, so `on-merge --commit`
-is refused there. The bundled `on-merge` job therefore fails after the merge of a
-Change; this has no effect on the merge. A push with no matching merged PR is skipped.
-The job also fails if GitHub lookup fails, more than one merged PR matches the commit,
-or the matching PR has unusable Keepsail metadata.
+is refused there. The bundled workflow therefore has no job for it.
 
 ---
 

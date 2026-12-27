@@ -127,6 +127,14 @@ def _gh_error_type() -> type[GhError]:
     return GhError
 
 
+# Said when `init` writes the workflow, unless --quiet or --json: its default does not
+# install everywhere yet.
+_WORKFLOW_INSTALL_NOTE = (
+    "CI installs the keepsail named by KEEPSAIL_PACKAGE at the top of "
+    ".github/workflows/keepsail.yml. The default works once that version is on PyPI; "
+    "until then set a Git address with a full commit id."
+)
+
 # S3 fix (OPEN-ITEMS #6): typed outcome literals returned by `_write_pr_template`
 # and `_write_workflow_file` so the advisory printed in `_setup_github` honestly
 # matches what actually happened (wrote / kept-existing / declined). Chosen over
@@ -732,8 +740,8 @@ def _setup_github(
 
     Plain modes print one stdout advisory per substep, preserving the existing
     typed outcomes from `_write_pr_template` / `_write_workflow_file`. Guided
-    mode suppresses those raw lines and returns an actionable repository-setting
-    warning for the executor renderer instead.
+    mode suppresses those raw lines and returns what the user still has to do
+    as a warning for the executor renderer instead.
     """
     # Raw advisories stay in plain modes and remain suppressed for quiet / JSON.
     advise = not (compact_output or bool(ctx.obj.get("quiet")) or bool(ctx.obj.get("json")))
@@ -747,6 +755,8 @@ def _setup_github(
     wf_outcome = _write_workflow_file(ctx, root, plan.workflow)
     if advise:
         _echo_outcome(".github/workflows/keepsail.yml", wf_outcome)
+        if wf_outcome == "wrote":
+            click.echo(_WORKFLOW_INSTALL_NOTE)
 
     # --- Step 3: best-effort repo settings (non-fatal) ---
     try:
@@ -754,10 +764,12 @@ def _setup_github(
     except _gh_error_type() as e:
         _log_setup_github_failure(root, e)
         if compact_output:
-            return (
+            settings_note = (
                 "GitHub repository settings need manual confirmation. "
                 "Settings -> General -> Pull Requests."
             )
+            return (f"{settings_note} {_WORKFLOW_INSTALL_NOTE}" if wf_outcome == "wrote"
+                    else settings_note)
         click.echo(
             format_error(
                 subcommand="init",
@@ -775,7 +787,7 @@ def _setup_github(
         # existing format_error already informs the user via stderr.
         if advise:
             click.echo("repo merge settings: enabled auto-merge + squash")
-    return None
+    return _WORKFLOW_INSTALL_NOTE if compact_output and wf_outcome == "wrote" else None
 
 
 def _echo_outcome(label: str, outcome: PRTemplateOutcome | WorkflowOutcome) -> None:
