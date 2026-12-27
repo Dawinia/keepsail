@@ -7,11 +7,16 @@ stage: plan
 
 基线：main f01d807。属于 #146，是 PR #203 之后剩下的部分。
 
-## 修订说明（修订 1）
+## 修订说明
 
-第 1 轮计划评审（`codex-plan-f350df9bc2ff-32657d0-20261227`）拒绝，阻塞问题 2 条，经核对属实：GATE-CHANGE 没有写出删除
+修订 1：第 1 轮计划评审（`codex-plan-f350df9bc2ff-32657d0-20261227`）拒绝，阻塞问题 2 条，经核对属实：GATE-CHANGE 没有写出删除
 `candidate-acceptance` 的影响；DOCS 没有承诺告诉已有用户改分支保护里的必需检查。本次修订：GATE-CHANGE 改为逐个 job 列出变化，
-DOCS 和验收第 4 项补上更新步骤，并写明评审的两条非阻塞意见。owner 2026-12-27 同意作这次修订；这不是对计划的批准。
+DOCS 和验收第 4 项补上更新步骤，并写明评审的两条非阻塞意见。
+
+修订 2：第 2 轮计划评审（`codex-plan-ef84a7359c50-afe1f1c-20261227`）拒绝，阻塞问题 1 条，经核对属实：`attest-verify` 一行没有写出旧 job
+还限制交付记录所在的目录。错在做法：GATE-CHANGE 逐项列举旧 job 拦什么，列举总会漏。现在先按范围声明，表格只举主要情况。
+
+owner 2026-12-27 先后同意作这两次修订；这不是对计划的批准。
 
 ## 目的
 
@@ -61,7 +66,8 @@ Change 日志，用户的项目也不是 keepsail。在 f01d807 上，用没有 
 
 ### DOCS 文档与模板一致
 
-- 文档的 job 列表与模板一致，不再说 CI 会运行 `on-merge`，也不再说随包 workflow 的核对程序从目标分支的 base 安装。
+- `docs/` 下的 getting-started、concepts、implementation-architecture、limitations 和 cli-reference 五份文档：job 列表与模板一致，
+  不再说随包的 CI 会运行 `on-merge`，也不再说随包 workflow 的核对程序从目标分支的 base 安装。
 - 写明怎样设置要安装的版本，以及 PR 能修改 workflow 文件本身，要靠人评审。
 - 写明怎样更新已安装的旧 workflow：列出被删除的 `verification`、`candidate-acceptance` 和 `on-merge`；把它们从分支保护或
   ruleset 的必需检查中去掉，否则 PR 会一直等待不再运行的检查；把 `attest-verify` 加为必需检查；没有启用评审策略的项目用自己的
@@ -70,17 +76,26 @@ Change 日志，用户的项目也不是 keepsail。在 f01d807 上，用没有 
 
 ## GATE-CHANGE 拦截条件的变化
 
-随包的 CI，八个旧 job 逐个对照：
+随包的 CI，以下三条是声明：
+
+- **不再拦的**：被删除的 job（`verification`、`candidate-acceptance`、`on-merge`）和 `attest-verify` 中被删除的步骤（安装用户的项目、
+  准备交付记录）以前拦下的，不论什么原因，都不再由它们拦下。`pr-validate` 以前按日志作的判断换成 VALIDATE 的判断。此后只有留下的
+  五个 job 的步骤和命令会拦。
+- **新拦下的**，除下一条的版本差别外，只可能是：VALIDATE 所说的不通过的情况，包括 `Change` 没有值；装不上 `KEEPSAIL_PACKAGE`。
+- **规则的版本**：五个 job 都按 `KEEPSAIL_PACKAGE` 这个版本的规则判断。以前 `attest-verify` 用 base 的源码，其余安装 keepsail 的 job 写死
+  `keepsail==0.1.0`。版本不同时，拦下的和放行的都可能随规则变化。
+
+下表只举主要情况，不是全部；与上面三条不一致时以上面三条为准。
 
 | 旧 job | 现在拦什么 | 改后 |
 |---|---|---|
-| `pr-decorate` | 打开 PR 时定不出 Change，或写不了元数据 | 不变 |
+| `pr-decorate` | 打开 PR 时定不出 Change，或写不了元数据 | 命令不变 |
 | `pr-validate` | 打开 PR 时 `pr-decorate` 失败；元数据缺失或不完整；有 `Change` 值的 PR 总是失败，因为没有日志；`Change` 为空时放行 | 前两项不变。有 `Change` 值时按 VALIDATE 判断，这个 PR 带有该 Change 的交付记录就通过；`Change` 为空时拦下 |
-| `verification` | 打开 PR 时 `pr-decorate` 失败；元数据定不出 Change；启用策略时总是失败；没有启用策略时，用户的本地检查不通过 | 删除。前两项仍由 `pr-validate` 拦下。启用策略的项目不再因它失败。CI 不再重跑本地检查：检查不通过的 PR 不再被这个 job 拦下，`attest-verify` 核对交付记录里的检查结论 |
-| `attest-verify` | 先把用户的项目当作 keepsail 从 base 安装，不是 keepsail 的项目总是失败；keepsail 自己的源码则按交付记录判断 | 不再安装用户的项目，任何项目都按交付记录判断，所以以前总是失败的项目，合规的交付现在能通过。`attest verify` 的判断规则不变。旧 job 还要求候选提交的 `.harness/attestations/` 下只有普通的 `.jsonl` 文件，包括 PR 没有改动的；现在只判断这个 PR 改动的文件 |
+| `verification` | 启用策略时总是失败；没有启用策略时，例如用户的本地检查不通过，`verification.yaml` 缺失或无效 | 删除。CI 不再重跑本地检查，`attest-verify` 核对交付记录里的检查结论。打开 PR 时 `pr-decorate` 失败、元数据定不出 Change 的 PR，仍由 `pr-validate` 拦下 |
+| `attest-verify` | 先把用户的项目当作 keepsail 从 base 安装，不是 keepsail 的项目总是失败；keepsail 自己的源码则按交付记录判断 | 不再安装用户的项目，任何项目都按交付记录判断，所以以前总是失败的项目，合规的交付现在能通过。`attest verify` 的判断规则不变。旧 job 还限制候选提交的 `.harness/attestations/` 下的文件，包括 PR 没有改动的：只能是普通的 `.jsonl` 文件，并且只能直接在这个目录下，或在它的 `v2`、`v3`、`v4` 目录下。现在只判断这个 PR 改动的文件 |
 | `candidate-acceptance` | 安装候选项目并运行两个测试文件，安装或测试失败时拦下 | 删除。CI 不再安装候选项目，也不再运行这两个文件，这个 job 拦下的 PR 不再被它拦下。它们是 keepsail 自己的测试文件，用户的项目里没有 |
 | `on-merge` | 只在推送到 `main` 后运行，不拦 PR；对交付过的 Change 总是失败 | 删除。推送到 `main` 不再触发随包的 workflow |
-| `decision-check`、`doc-check` | `knowledge check`、`doc check` 不通过 | 不变 |
+| `decision-check`、`doc-check` | `knowledge check`、`doc check` 不通过 | 命令不变 |
 
 五个 job 都要先装上 `KEEPSAIL_PACKAGE` 指定的版本，装不上就失败；它们按这个版本的规则判断。合并门的核对程序因此来自这个固定的版本，
 不再来自目标分支，所以这个版本和对 workflow 文件的评审是信任的一部分。
@@ -120,8 +135,8 @@ Change 日志，用户的项目也不是 keepsail。在 f01d807 上，用没有 
    `attest verify` 的代码没有改动。
 3. **VALIDATE**：同样运行 `pr-validate` 的脚本。合规交付通过；没有元数据、`Change` 为空、名字不合法、所指 Change 的记录不在
    这个 PR 里、记录早已在 base 上，都拦下。命令的测试另外核对：只给一个参数或不是完整提交号时以退出码 2 结束；`--json` 的字段；
-   不带参数时 `Change` 为空也拦下。原有的 `pr validate` 测试按原有断言通过。**GATE-CHANGE**：上面的测试之外，对照新旧模板逐个 job
-   核对表中各行，结果写入实施记录。
+   不带参数时 `Change` 为空也拦下。原有的 `pr validate` 测试按原有断言通过。**GATE-CHANGE**：上面的测试之外，对照新旧模板，
+   用 GATE-CHANGE 的三条声明核对每个被删除的 job 和步骤、每个留下的 job，而不只核对表中各行，结果写入实施记录。
 4. **DOCS**：测试核对 getting-started 的 job 列表与模板一致；更新旧 workflow 的一节写出三个被删除的 job，要求把它们从必需检查中去掉、
    加上 `attest-verify`，并要求没有启用评审策略的项目用自己的 CI job；`on-merge` 的帮助和该错误不提 CI。其余各点人工逐处核对，结果写入实施记录。
    带 `--commit` 的既有测试按原有断言通过。`git diff` 确认 `.github/` 和 `.harness/` 的配置没有改动。
