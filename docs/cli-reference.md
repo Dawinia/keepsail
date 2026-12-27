@@ -913,8 +913,8 @@ keepsail on-merge [OPTIONS]
 
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
-| `--commit` | text | — | Merge commit SHA, recorded as given (CI passes ${{ github.sha }}). Without it, archive what is merged into the target branch as last fetched. |
-| `--change` | text | — | Only this Change. With --commit, default: the branch named in the merge commit (CI passes ${{ github.head_ref }} = branch = slug). |
+| `--commit` | text | — | Merge commit SHA, recorded as given. Without it, archive what is merged into the target branch as last fetched. |
+| `--change` | text | — | Only this Change. With --commit, default: the branch named in the merge commit. |
 
 **Exit codes:**
 
@@ -1095,7 +1095,7 @@ keepsail pr resolve-slug [OPTIONS] PR_NUMBER
 
 ## keepsail pr validate
 
-Validate a PR's metadata block + the change's lifecycle (read-only verdict).
+Validate a PR's metadata block and the Change it names (read-only verdict).
 
 ```
 keepsail pr validate [OPTIONS] PR_NUMBER
@@ -1104,12 +1104,14 @@ keepsail pr validate [OPTIONS] PR_NUMBER
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `PR_NUMBER` | integer | *required* |  |
+| `--base` | text | — | Base commit SHA of the PR, to judge it without a Change log. |
+| `--head` | text | — | Head commit SHA of the PR, to judge it without a Change log. |
 
 **Exit codes:**
 
 - `0` valid
 - `1` generic error
-- `2` invalid metadata or lifecycle violation
+- `2` invalid metadata, lifecycle violation, or no delivery record in the PR
 - `3` no `.harness/`
 - `4` `gh` CLI failure
 

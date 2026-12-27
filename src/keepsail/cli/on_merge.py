@@ -18,11 +18,10 @@ Per cli-command-surface §`on-merge` + Phase 13 plan Task 13.6 (reconcile #1/#2)
 Flow with `--commit`:
 
 1. `find_harness_root` → exit 3 if no `.harness/`.
-2. Resolve `change_id`: explicit `--change <slug>` (CI passes
-   ``${{ github.head_ref }}`` = branch = slug, VISION convention) → fallback
+2. Resolve `change_id`: explicit `--change <slug>` → fallback
    parse of the merge-commit subject (`Merge pull request #N from owner/branch`)
-   → unresolved → exit 1 (actionable). NOT ``governing_change`` (meaningless
-   in CI; OI-1 branch-inference deferral is scoped to local commands only).
+   → unresolved → exit 1 (actionable). NOT ``governing_change``: the Change that was
+   merged need not be the one being worked on now.
 3. Emit `merged{change_id, merge_commit_sha}` via the strict append +
    `changes.refresh`. ``merged`` transitions the change directly
    to ARCHIVED (the L1 write-back step has been retired — there is no post-merge
@@ -110,7 +109,7 @@ def _resolve_change_id(root: Path, commit_sha: str, change: str | None) -> str |
 
     Returns the resolved slug or ``None`` if both legs miss. The first success
     wins; the fallback is NOT attempted when ``change`` is given (this is what
-    makes ``--change`` the production path that an unparseable subject cannot
+    makes ``--change`` the path that an unparseable subject cannot
     poison).
     """
     if change:
@@ -256,14 +255,13 @@ def _require_slug(change_id: str) -> None:
 @click.option(
     "--commit",
     default=None,
-    help="Merge commit SHA, recorded as given (CI passes ${{ github.sha }}). Without it, "
-    "archive what is merged into the target branch as last fetched.",
+    help="Merge commit SHA, recorded as given. Without it, archive what is merged into "
+    "the target branch as last fetched.",
 )
 @click.option(
     "--change",
     default=None,
-    help="Only this Change. With --commit, default: the branch named in the merge commit "
-    "(CI passes ${{ github.head_ref }} = branch = slug).",
+    help="Only this Change. With --commit, default: the branch named in the merge commit.",
 )
 @click.pass_context
 def on_merge_cli(ctx: click.Context, commit: str | None, change: str | None) -> None:
@@ -287,20 +285,15 @@ def on_merge_cli(ctx: click.Context, commit: str | None, change: str | None) -> 
     if change_id is None:
         # NO --json envelope on exit 1, matching verify's HarnessNotInitialized
         # path and pr validate's exit-3/4 "couldn't run" pattern. Stderr message
-        # names the SHA and tells the operator how the CI workflow should pass
-        # --change explicitly.
+        # names the SHA and asks for --change.
         click.echo(
             format_error(
                 subcommand="on-merge",
                 message=(
                     f"could not resolve change_id from commit {commit}: "
-                    "pass --change <slug> explicitly "
-                    "(CI: `${{ github.head_ref }}`)"
+                    "pass --change <slug> explicitly"
                 ),
-                hint=(
-                    "Add `--change ${{ github.head_ref }}` to the CI workflow "
-                    "step invoking `keepsail on-merge`."
-                ),
+                hint=f"Run `keepsail on-merge --commit {commit} --change <slug>`.",
             ),
             err=True,
         )
@@ -308,8 +301,8 @@ def on_merge_cli(ctx: click.Context, commit: str | None, change: str | None) -> 
 
     # Validate that the resolved slug obeys core/slug.py's kebab-case contract.
     # Both legs (--change and merge-commit-message fallback) can produce values
-    # the rest of the system rejects — e.g. a CI passing `feature/foo` as
-    # head_ref. Reject early with an actionable message rather than letting an
+    # the rest of the system rejects — e.g. a branch named
+    # `feature/foo`. Reject early with an actionable message rather than letting an
     # invalid slug pollute the `merged` event's `change_id` or downstream state.
     _require_slug(change_id)
 
