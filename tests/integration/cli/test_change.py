@@ -290,7 +290,7 @@ def test_change_resume_scope_with_newlines_escapes_safely(tmp_path: Path):
         - rationale: line1
         line2                <- now a continuation, not a bullet
     and corrupt any downstream Markdown parser (the inject_context consumer in
-    adapter-architecture §3.5). `_render_resume_markdown` defends by using
+    adapter-architecture §3.5). `resume_renderer` defends by using
     `repr(value)` so the newline becomes the literal escape `\\n` inside a
     quoted Python string, preserving one-bullet-per-key.
 

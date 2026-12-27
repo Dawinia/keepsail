@@ -213,6 +213,9 @@ by exact marker match. Re-run `adapter install claude-code` if it drifts.
   malfunctioning, a **human** (never an agent) can apply the emergency override
   documented in getting-started troubleshooting; any bypass is recorded and
   disclosed at the merge gate.
+- **SessionStart shows a file path instead of the context.** Claude Code keeps at most
+  10,000 characters of a hook's output. `change resume` without a slug stays within that and
+  says what it left out, so a longer output comes from an older keepsail: update it.
 - **SessionStart never injects context.** Confirm the hook is registered
   (`jq '.hooks.SessionStart' .claude/settings.local.json`); if absent, re-run
   `adapter install claude-code`. If present but no slug is active,

@@ -1308,21 +1308,3 @@ def export_for_review(root: Path, change: str, kind: str, *,
 def global_versions(root: Path) -> list[dict[str, Any]]:
     """The ratified global records in effect for work not bound to any Change."""
     return [v for v in current_versions(root, "") if v["applies_to"].get("global") is True]
-
-
-def render_knowledge(view: dict[str, Any], *, heading: str) -> str:
-    """Readable form of applicable records for an agent's session start."""
-    lines = [f"## {heading}", ""]
-    for label, key in (("constraint", "constraints"), ("guidance", "guidance")):
-        for v in view.get(key, []):
-            lines += [f"### {v['knowledge_id']} ({label})", "", v["body"].strip(), ""]
-    if len(lines) == 2:
-        lines += ["No ratified record applies.", ""]
-    blockers = view.get("blocking_reasons") or []
-    if blockers:
-        lines += ["Blocking:"] + [f"- {b}" for b in blockers] + [""]
-    if view.get("change_id"):
-        lines.append("Delivery and trace: `keepsail knowledge show --change "
-                     f"{view['change_id']}`; deliver with `keepsail knowledge deliver "
-                     f"{view['change_id']}`.")
-    return "\n".join(lines).rstrip() + "\n"

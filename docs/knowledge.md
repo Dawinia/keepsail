@@ -314,7 +314,20 @@ attestation/v4 record.
 ## Session entry
 
 The default SessionStart hook (`change resume`) prints the records that apply to the
-active Change as readable text (id, authority, body, blockers); with no active Change it
-lists the global records. The optional [session-bound context integration](knowledge-context.md)
+active Change as readable text, with any blocking reasons; with no active Change, or when
+the active Change cannot be established, it prints the global records. Each record is shown
+by its id, its authority and its rule: the first paragraph of its text, verbatim. That is an
+excerpt. Conditions and exceptions further down are only in the full text, which
+`knowledge show <id>` prints and the reviewer's `knowledge export` carries, so write the
+binding sentence of a record first.
+
+Without a slug, the form the hook runs, the output stays within 10,000 characters, the
+most Claude Code keeps of a hook's output in the session. When it does not fit, the
+Change's events and scope are left out first, then the text of rules, then record ids; blocking
+reasons are cut to what fits. The output counts what it leaves out and names the command that
+shows it; the Change's id and state, the number of applicable records and the number of
+blocking reasons always stay. `change resume <slug>` prints everything and has no limit.
+
+The optional [session-bound context integration](knowledge-context.md)
 supplies the same applicable record set (`context-authority/v4`) through paginated returns
 and records observed acquisition. Resume and show remain read-only.

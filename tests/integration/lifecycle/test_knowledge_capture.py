@@ -465,12 +465,12 @@ def test_global_session_start_shows_the_queue_without_a_knowledge_policy(w, caps
     from types import SimpleNamespace
 
     import keepsail.core.knowledge as knowledge
-    from keepsail.cli.change import _emit_global_knowledge
+    from keepsail.cli.change import _emit_without_change
 
     propose(w)
     monkeypatch.setattr(knowledge, "load_policy", lambda root: None)
     capsys.readouterr()
-    _emit_global_knowledge(SimpleNamespace(obj={}), w.root)
+    _emit_without_change(SimpleNamespace(obj={}), w.root)
     out = capsys.readouterr().out
     assert "Owner knowledge queue: 1 candidates" in out and "Global knowledge" not in out
     assert w.cli("knowledge", "queue")["data"]["summary"]["candidates"] == 1

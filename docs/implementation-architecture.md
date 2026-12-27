@@ -215,8 +215,8 @@ issuers the trusted policy names (`core/knowledge_records.py`); changing an effe
 constraint needs a person's authorization. A recognized change in the trusted base
 makes an in-flight Change's delivery stale, and it re-delivers and complies. Delivery is
 due before `plan_ready` (under the plan's scope estimate), the recognized review packet
-carries `knowledge export` for the exact subject, and session start renders the applicable
-records.
+carries `knowledge export` for the exact subject, and session start shows the rule of
+each applicable record within the size a hook delivers (`cli/resume_renderer.py`).
 
 The shared predicate is in `core/knowledge.py` (a view derived from records, Change state
 and that Change's events); CLI, strict event emission and attestation use it. The merge
