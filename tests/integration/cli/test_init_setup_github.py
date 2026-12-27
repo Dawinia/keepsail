@@ -592,9 +592,29 @@ def test_setup_github_advisories_appear_on_fresh_success(tmp_path: Path):
     assert "gh CLI: ok" in out, out
     assert "wrote .github/pull_request_template.md" in out, out
     assert "wrote .github/workflows/keepsail.yml" in out, out
+    assert "KEEPSAIL_PACKAGE" in out and "PyPI" in out, out
     assert "repo merge settings: enabled" in out, out
     # Final line still present.
     assert "keepsail initialized at" in out
+
+
+@pytest.mark.parametrize("settings_fail", [False, True])
+def test_guided_setup_says_what_the_workflow_installs(tmp_path: Path, settings_fail: bool) -> None:
+    """The guided interface gets the same note as a warning, only when the file is written."""
+    from keepsail.cli.init import _setup_github
+    from keepsail.cli.init_github import inspect_github_files, resolve_github_plan
+
+    def setup() -> str:
+        plan = resolve_github_plan(inspect_github_files(tmp_path, *_github_bundles()), {})
+        failure = GhError("no permission") if settings_fail else None
+        with patch("keepsail.cli.init.enable_repo_merge_settings", side_effect=failure):
+            return _setup_github(click.Context(main, obj={}), tmp_path, tmp_path / ".harness",
+                                 plan, compact_output=True) or ""
+
+    written = setup()
+    assert "KEEPSAIL_PACKAGE" in written and "PyPI" in written and "full commit id" in written
+    assert ("manual confirmation" in written) is settings_fail
+    assert "KEEPSAIL_PACKAGE" not in setup()
 
 
 def test_setup_github_advisories_suppressed_under_quiet(tmp_path: Path):

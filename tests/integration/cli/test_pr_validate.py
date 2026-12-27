@@ -32,13 +32,18 @@ Coverage map:
 - test_pr_validate_all_pass_exits_0                 — clean READY_TO_MERGE + complete block
 - test_pr_validate_json_envelope_pass               — frozen envelope + data sub-schema (pass)
 - test_pr_validate_json_envelope_fail               — envelope + errors[] (fail)
+- test_pr_validate_refuses_a_block_that_names_no_change — empty Change value
+- test_pr_validate_of_a_pr_goes_by_its_delivery_record — --base/--head, no Change log
+- test_pr_validate_needs_both_full_commits          — --base/--head usage
 """
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from click.testing import CliRunner
 
 from keepsail.cli import main
@@ -248,6 +253,69 @@ def test_pr_validate_complete_block_not_ready_exits_2(tmp_path: Path) -> None:
     assert "not READY_TO_MERGE" in r.stderr
     # The lifecycle sequence itself is clean, so only the merge-ready blocker fires.
     assert "lifecycle sequence invalid" not in r.stderr
+
+
+@pytest.mark.parametrize("commits", [[], ["--base", "a" * 40, "--head", "b" * 40]])
+def test_pr_validate_refuses_a_block_that_names_no_change(
+    tmp_path: Path, commits: list[str],
+) -> None:
+    _init(tmp_path)
+    with mock.patch(VIEW_PR, return_value={"body": _complete_metadata_body("")}):
+        r = CliRunner().invoke(
+            main, ["--workspace", str(tmp_path), "pr", "validate", "7", *commits])
+    assert r.exit_code == 2
+    assert "missing required keys ['Change']" in r.stderr
+
+
+def test_pr_validate_of_a_pr_goes_by_its_delivery_record(tmp_path: Path) -> None:
+    """--base and --head judge the PR's commits; without them the log is judged as before."""
+    _init(tmp_path)
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+             "-c", "commit.gpgsign=false", *args],
+            cwd=tmp_path, check=True, capture_output=True, text=True,
+            encoding="utf-8").stdout.strip()
+
+    def validate(*commits: str) -> tuple[int, dict]:
+        with mock.patch(VIEW_PR, return_value={"body": _complete_metadata_body()}):
+            r = CliRunner().invoke(
+                main, ["--workspace", str(tmp_path), "--json", "pr", "validate", "7", *commits])
+        return r.exit_code, json.loads(r.stdout)["data"]
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    code, data = validate("--base", base, "--head", base)
+    assert code == 2 and "no delivery record" in data["blockers"][0]
+
+    record = tmp_path / f".harness/attestations/v4/{CHANGE_ID}.jsonl"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("{}\n", encoding="utf-8")
+    git("add", "-f", record.relative_to(tmp_path).as_posix())
+    git("commit", "-qm", "record")
+    head = git("rev-parse", "HEAD")
+    code, data = validate("--base", base, "--head", head)
+    assert code == 0
+    assert data == {
+        "pr_number": 7, "change_id": CHANGE_ID,
+        "metadata_block": {"present": True, "fields_complete": True},
+        "lifecycle_check": {"valid_sequence": False, "merge_ready": False}, "blockers": []}
+    code, data = validate("--base", "f" * 40, "--head", head)
+    assert code == 2 and "cannot look for" in data["blockers"][0]
+    code, data = validate()
+    assert code == 2 and f"change {CHANGE_ID} not READY_TO_MERGE" in data["blockers"]
+
+
+@pytest.mark.parametrize("commits", [["--base", "a" * 40], ["--base", "main", "--head", "HEAD"]])
+def test_pr_validate_needs_both_full_commits(tmp_path: Path, commits: list[str]) -> None:
+    _init(tmp_path)
+    with mock.patch(VIEW_PR, return_value={"body": _complete_metadata_body()}):
+        r = CliRunner().invoke(
+            main, ["--workspace", str(tmp_path), "pr", "validate", "7", *commits])
+    assert r.exit_code == 2
+    assert "--base and --head must be" in r.stderr
 
 
 def test_pr_validate_lifecycle_violation_exits_2(tmp_path: Path) -> None:

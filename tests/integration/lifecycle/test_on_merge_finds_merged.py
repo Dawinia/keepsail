@@ -296,7 +296,7 @@ def test_only_the_target_branch_counts(repo: PolicyRepo) -> None:
 
 
 def test_a_checkout_without_the_log_cannot_archive(repo: PolicyRepo) -> None:
-    """What the bundled workflow's job runs, in a checkout as CI has it."""
+    """Why the bundled workflow has no such job: this is a checkout as CI has it."""
     merged = _merge_on_host(repo.root)
     host = repo.root.parent / "host"
     assert not (host / ".harness/changes").exists()

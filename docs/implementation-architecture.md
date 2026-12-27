@@ -105,13 +105,15 @@ Two enforcement paths, sorted by how hard they are:
   it. A file-based kill switch (`.harness/gate-disabled`) disables enforcement;
   `Bash` is never gated, so the switch is always reachable. A bypass is recorded in the
   Change that governs; when it cannot be recorded, the hook says so to its caller.
-- **Cold-path (CI, un-bypassable):** the bundled `keepsail.yml` workflow runs
-  eight jobs — `pr-decorate`, `pr-validate`, `verification`, `attest-verify`,
-  `candidate-acceptance`, `on-merge`, `decision-check` and `doc-check`. The gates
-  that actually guard `main` are `pr-validate`, `verification`, `attest-verify`,
-  `candidate-acceptance`, `decision-check` and `doc-check`. The `on-merge` job cannot
-  archive a Change, because its checkout has no Change log.
-  Because branch protection makes these required, the hard guarantees live here. The
+- **Cold-path (CI, where branch protection requires it):** the bundled `keepsail.yml`
+  workflow runs five jobs — `pr-decorate`, `pr-validate`, `attest-verify`,
+  `decision-check` and `doc-check`. The gates that actually guard `main` are the last
+  four. They run a pinned keepsail, set in one place in that file. `attest-verify` reads
+  the policy and the required checks from the base commit; the workflow file is the PR's
+  own (see `docs/limitations.md`). CI does not run the project's checks again:
+  `attest-verify` requires their recorded conclusions. No job archives a Change, because
+  a CI checkout has no Change log.
+  When branch protection makes these required, the hard guarantees live here. The
   hot-path is the cooperative-agent early-warning; CI is the floor.
 
 All GitHub interaction goes through the `gh` CLI — no webhooks, no PATs, no bot
@@ -328,7 +330,7 @@ explicitly; no module keeps ledger state.
 - **Fail-closed**: ambiguity blocks. A check that times out, can't run, or emits
   garbage counts as a failure, not a pass.
 - **Layered hardness**: soft local sensors for the cooperative agent, hard
-  un-bypassable CI gates for the guarantee.
+  CI gates, required by branch protection, for the guarantee.
 - **Everything through `gh`**: no privileged automation surface.
 
 ### Module map

@@ -3,15 +3,18 @@
 Phase 12 shipped the read-only `pr validate <num>` verdict: pulls a PR body via
 `gh pr view`, parses the keepsail metadata block (engineering-integration
 §2.5), and runs three blocker checks — block complete / lifecycle sequence
-violation-free / change READY_TO_MERGE. It is a pure verdict: it neither emits
-events nor mutates state (it only READS `.harness/events.jsonl` for the lifecycle
-checks, which is why a missing `.harness/` is EXIT_NO_CONFIG, same as verify/done).
+violation-free / change READY_TO_MERGE. With ``--base`` and ``--head``, as in CI where
+no Change log exists, the PR's delivery record replaces the two lifecycle checks. It is a
+pure verdict: it neither emits events nor mutates state (it only READS the Change's log for
+the lifecycle checks; a missing `.harness/` is EXIT_NO_CONFIG, same as verify/done).
 
-Phase 13 Task 13.7 adds `pr emit-opened` — the CI-side `pr_opened` emitter,
-symmetric with `on-merge`. CI workflow on `pull_request: opened` calls
-``keepsail pr emit-opened --pr <num> --change <slug>`` → emit ``pr_opened``
-→ refresh state → one-shot `SensorDispatcher([PRDecorator()])` injects the §2.5
-metadata block into the PR body. Internal / CI-only; humans use `pr create`.
+Phase 13 Task 13.7 adds `pr emit-opened` — the CI-side `pr_opened` emitter.
+The bundled workflow on `pull_request: opened` calls
+``keepsail pr emit-opened --pr <num> --change <slug> --bootstrap-metadata``. Where the
+Change has a log: emit ``pr_opened`` → refresh state → one-shot
+`SensorDispatcher([PRDecorator()])` injects the §2.5 metadata block into the PR body.
+Without one (a fresh checkout) only the block is written. Internal / CI-only; humans use
+`pr create`.
 
 Output convention (mirrors verify + on-merge): only the pass/fail verdict
 (exit 0/2) emits the frozen `json_envelope` under `--json`. The "couldn't run"
@@ -43,6 +46,7 @@ import click
 
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
+from keepsail.core.attestation_v4 import attestation_path
 from keepsail.core.canonical_record import ApprovalError
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.effective_policy import load_effective_v2
@@ -99,17 +103,22 @@ def pr_group() -> None:
     """PR-side helpers (validate PR metadata + lifecycle)."""
 
 
-def _slug_from_pr_plans(root: Path, base: str, head: str) -> str:
+def _paths_in_pr(root: Path, base: str, head: str, *only: str) -> list[str]:
+    """The paths (of ONLY, if given) that the commits of the PR add or change."""
     if any(not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in (base, head)):
         raise ValueError("--base and --head must be full Git commit SHAs")
     diff = subprocess.run(
         ["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AMT",
-         f"{base}...{head}", "--"],
+         f"{base}...{head}", "--", *only],
         cwd=root, capture_output=True, check=True,
     )
+    return diff.stdout.decode("utf-8").split("\0")
+
+
+def _slug_from_pr_plans(root: Path, base: str, head: str) -> str:
     patterns = load_plan_paths(root)
     candidates = set()
-    for path in diff.stdout.decode("utf-8").split("\0"):
+    for path in _paths_in_pr(root, base, head):
         if not any(fnmatchcase(path, p.replace(SLUG_PLACEHOLDER, "*")) for p in patterns):
             continue
         plan = split_frontmatter(regular_blob_text(root, head, path))
@@ -182,11 +191,23 @@ def pr_resolve_slug(
 
 @pr_group.command("validate")
 @click.argument("pr_number", type=int)
+@click.option("--base", help="Base commit SHA of the PR, to judge it without a Change log.")
+@click.option("--head", help="Head commit SHA of the PR, to judge it without a Change log.")
 @click.pass_context
-def pr_validate(ctx: click.Context, pr_number: int) -> None:
-    """Validate a PR's metadata block + the change's lifecycle (read-only verdict)."""
+def pr_validate(
+    ctx: click.Context, pr_number: int, base: str | None, head: str | None,
+) -> None:
+    """Validate a PR's metadata block and the Change it names (read-only verdict).
+
+    By default the Change's log must show a valid lifecycle that is READY_TO_MERGE. With
+    --base and --head the log is not read, and `lifecycle_check` in the JSON output stays
+    false: the PR must add or change the Change's delivery record instead. Whether that
+    record is compliant is decided by `keepsail attest verify`.
+    """
+    if (base is None) != (head is None):
+        raise click.UsageError("--base and --head must be passed together")
     # 1. Resolve the workspace root (walk-up, like verify/done/status). Reads
-    #    events.jsonl for the lifecycle checks, so a missing .harness/ is a hard
+    #    the Change's log for the lifecycle checks, so a missing .harness/ is a hard
     #    EXIT_NO_CONFIG — and, like verify, the "couldn't run" branch prints
     #    format_error to stderr and emits NO envelope even under --json.
     try:
@@ -217,13 +238,15 @@ def pr_validate(ctx: click.Context, pr_number: int) -> None:
     # 3. Run the three blocker checks.
     blockers: list[str] = []
     block = parse_metadata_block(body)
-    fields_complete = block.present and REQUIRED_METADATA_KEYS <= block.fields.keys()
+    # A Change field without a value names no Change, so it counts as missing.
+    missing = sorted(key for key in REQUIRED_METADATA_KEYS
+                     if key not in block.fields or (key == "Change" and not block.fields[key]))
+    fields_complete = block.present and not missing
     if not block.present:
         blockers.append("no keepsail metadata block")
     elif block.block_count >= 2:
         blockers.append("multiple metadata blocks (AC-3 violation)")
     elif not fields_complete:
-        missing = sorted(REQUIRED_METADATA_KEYS - block.fields.keys())
         blockers.append(f"missing required keys {missing}")
 
     # Lifecycle checks are only meaningful once we resolved a change_id from the
@@ -232,20 +255,30 @@ def pr_validate(ctx: click.Context, pr_number: int) -> None:
     change_id = block.fields.get("Change") if block.present else None
     valid_sequence = False
     merge_ready = False
-    if change_id:
+    if change_id and base is not None and head is not None:
+        try:
+            validate_slug(change_id)
+            record = attestation_path(change_id)
+            if record not in _paths_in_pr(root, base, head, record):
+                blockers.append(f"this PR has no delivery record for {change_id} ({record})")
+        except SlugError as exc:
+            blockers.append(f"invalid Change in the metadata block: {exc}")
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            blockers.append(f"cannot look for the delivery record of {change_id}: {exc}")
+    elif change_id:
         log = changes.read(root, change_id)
         cs = derive_state(log).get(change_id)
         builtin_version = "keepsail-baseline/v1"
         try:
             if cs is not None and cs.effective_approval is not None:
-                base = resolve_contract_base(root)
+                trusted = resolve_contract_base(root)
                 policy = parse_unique_yaml(regular_blob_text(
-                    root, base, ".harness/review-recognition.yaml"
+                    root, trusted, ".harness/review-recognition.yaml"
                 ))
                 if isinstance(policy, dict) and policy.get("version") == "review-recognition/v2":
-                    builtin_version = load_effective_v2(root, base).policy.builtin_checks_version
+                    builtin_version = load_effective_v2(root, trusted).policy.builtin_checks_version
                 else:
-                    load_recognition(root, ref=base)
+                    load_recognition(root, ref=trusted)
             # The v2 ordering check replays each no-review decision against its
             # historical trusted policy and frozen subject.
             valid_sequence = not find_mixed_policy_ordering_violations(
@@ -308,7 +341,7 @@ def pr_validate(ctx: click.Context, pr_number: int) -> None:
 # `pr emit-opened` — CI-side `pr_opened` emitter (Phase 13 Task 13.7)
 # --------------------------------------------------------------------------- #
 #
-# Symmetric with `on-merge` (Task 13.6); see this module's docstring + the
+# See this module's docstring + the
 # cli-command-surface §`pr emit-opened` spec. Internal / CI-only.
 #
 # Flow:

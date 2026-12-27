@@ -39,7 +39,14 @@ only where the policy requires one. A GitHub `pull_request` run checks the
 head merged into the base while its conclusion is recorded on the head commit;
 conclusions follow that host semantics. Whether branch protection requires
 those jobs is the host's responsibility. A candidate cannot upgrade an old
-trusted verifier.
+trusted verifier, as long as the workflow that installs the verifier is not the
+candidate's own; the bundled one is (next paragraph).
+
+**The bundled CI workflow:** GitHub runs a `pull_request` workflow as the PR has
+it. A PR that edits `.github/workflows/keepsail.yml` can therefore change which
+keepsail is installed (`KEEPSAIL_PACKAGE`) or what a job runs. Keepsail does not
+prevent this: have a person review every PR that changes files under `.github/`,
+for example with a `CODEOWNERS` entry and required code-owner review.
 
 **What the edit gate's answer covers:** The gate asks which unfinished Change
 governs, from the Changes' own logs. Its answer stays right after an interruption
@@ -185,8 +192,8 @@ deleted or stale derived summary is rebuilt from its log once.
   owner's Git identity, so keepsail cannot tell from the record whether the
   owner or the agent ran the command; it only ensures the change is never
   silent. Distinguishing the two is #158.
-- Upgrading from signed transitions must be reader-first: while the old
-  verifier is still on the target branch, a risk-boundary change is refused for
+- Upgrading from signed transitions must be reader-first: while the merge
+  gate still runs the old verifier, a risk-boundary change is refused for
   a missing signed authorization; merge the keepsail upgrade (an ordinary
   Change) first. A trusted policy listing `signed-plan-decision` must be
   migrated with the previous version; it is refused, not reinterpreted. This

@@ -1,6 +1,6 @@
 """Integration tests for ``keepsail on-merge --commit <sha>`` (Phase 13 Task 13.6).
 
-``on-merge`` is the CI-side ``merged`` emitter. The ``merged`` event transitions
+With ``--commit`` the given commit is recorded as the merge. The ``merged`` event transitions
 the change directly to ARCHIVED — there is no post-merge sensor dispatch.
 
 Coverage map:
@@ -241,6 +241,9 @@ def test_unresolved_exits_1_with_actionable_stderr(tmp_path: Path) -> None:
     combined = (r.stderr or "") + r.output
     assert sha in combined
     assert "--change" in combined
+    # CI cannot archive a Change, so neither the error nor the help speaks of a CI step.
+    shown = combined + CliRunner().invoke(main, ["on-merge", "--help"]).output
+    assert "CI" not in shown and "github." not in shown
     # No JSON envelope on stdout even under --json (matches verify pattern).
     assert r.stdout.strip() == ""
 
