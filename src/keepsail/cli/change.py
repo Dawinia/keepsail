@@ -15,10 +15,7 @@ Per cli-command-surface §3.2:
   is always `[]` because no sensors are registered yet (Phase 3/5/8/11 wire
   them); this is the documented v0.1 contract, not a bug.
 
-Helper functions for `resume` (`_tail_events_for_change`, `_event_to_dict`,
-`_render_resume_markdown`) live inline in this module — they total <60 lines
-and only one command consumes them. Per Phase 2 convention they get factored
-into a dedicated `cli/resume_renderer.py` only if they grow past ~80 lines.
+The text of `resume` is made in `cli/resume_renderer.py`.
 """
 from __future__ import annotations
 
@@ -31,6 +28,12 @@ import click
 
 from keepsail.cli.errors import format_error
 from keepsail.cli.output import json_envelope
+from keepsail.cli.resume_renderer import (
+    HOOK_OUTPUT_LIMIT,
+    Records,
+    change_head,
+    render_resume,
+)
 from keepsail.core.clock import utc_now_iso
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import (
@@ -57,6 +60,8 @@ from keepsail.store.changes import ChangeLog, LogSwitchError, LogUnreadable, Not
 # Markdown dump and the (future) AgentAdapter.inject_context payload show the
 # same tail length and the agent's context window is predictable.
 _RESUME_RECENT_EVENT_LIMIT = 20
+# The reason why the active Change is unknown can quote file content of any length.
+_UNKNOWN_REASON_LIMIT = 2_000
 
 @click.group("change")
 def change_group() -> None:
@@ -317,58 +322,6 @@ def _event_to_dict(ev: Event) -> dict[str, Any]:
     return asdict(ev)
 
 
-def _render_resume_markdown(cs: ChangeState, recent: list[Event]) -> str:
-    """Render the human-readable Markdown context dump.
-
-    Sections (in order — matches adapter-architecture §3.5 inject_context
-    template so the Markdown the CLI prints and the string an AgentAdapter
-    injects into a SessionStart prompt are visually consistent):
-
-      # change <slug>
-      **State / Last event / Framework** (one-line each)
-      ## Recent events    (bullet list; "(none)" placeholder when empty)
-      ## Scope            (bullet per key; "(none)" placeholder when {})
-      ## Pending sensors  (v0.1: always "(none)")
-    """
-    lines: list[str] = []
-    lines.append(f"# change {cs.change_id}")
-    lines.append("")
-    lines.append(f"**State:** {cs.current_state}")
-    last_type = cs.last_event_type or "(none)"
-    last_at = cs.last_event_at or "(none)"
-    lines.append(f"**Last event:** {last_type} @ {last_at}")
-    lines.append(f"**Framework:** {cs.framework}")
-    lines.append("")
-    lines.append("## Recent events")
-    if recent:
-        for ev in recent:
-            lines.append(
-                f"- {ev.type} @ {ev.timestamp} ({ev.actor.identifier})"
-            )
-    else:
-        lines.append("(none)")
-    lines.append("")
-    lines.append("## Scope")
-    # cs.scope is `dict[str, Any]` per ChangeState — render keys as bullets so
-    # the agent sees structured fields, not a repr-dumped Python dict literal.
-    # Values are rendered with `!r` (repr) so a Phase 3 agent-authored scope
-    # value containing newlines (e.g. multi-line rationale) renders as a quoted
-    # string literal like 'line1\nline2' instead of physically breaking the
-    # bullet list and corrupting downstream Markdown parsing.
-    if cs.scope:
-        for key, value in cs.scope.items():
-            lines.append(f"- {key}: {value!r}")
-    else:
-        lines.append("(none)")
-    lines.append("")
-    lines.append("## Pending sensors")
-    # v0.1 contract: no sensors registered yet (Phase 3/5/8/11 wire them).
-    # Placeholder makes the section's existence obvious so agents don't think
-    # the dump is truncated.
-    lines.append("(none)")
-    return "\n".join(lines)
-
-
 def _resume_inputs(root: Path, slug: str
                    ) -> tuple[Any, dict[str, ChangeState], Exception | None, ChangeLog]:
     """One read and one expansion serve the state, the knowledge report and the tail.
@@ -402,7 +355,8 @@ def _governing_inputs(root: Path) -> tuple[ChangeState, tuple[
 
 
 def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
-                 log: ChangeLog, inputs: Any = None, failure: Exception | None = None) -> None:
+                 log: ChangeLog, inputs: Any = None, failure: Exception | None = None,
+                 *, limit: int | None = None) -> None:
     """Render the resume dump for a resolved (slug, ChangeState) and print it.
 
     Shared by the explicit-slug path and the no-arg active-change path so the
@@ -445,17 +399,13 @@ def _emit_resume(ctx: click.Context, root: Path, slug: str, cs: ChangeState,
             )
         )
     else:
-        text = _render_resume_markdown(cs, recent)
+        records = None
         if knowledge["coverage"] != "not_recorded":
-            from keepsail.core.knowledge import render_knowledge
-
-            text += "\n\n" + render_knowledge(
-                {**knowledge, "change_id": slug},
-                heading=f"Knowledge that applies to {slug}")
-        line = _queue_line(root)
-        if line:
-            text += "\n" + line + "\n"
-        click.echo(text)
+            records = Records(f"Knowledge that applies to {slug}",
+                              knowledge["constraints"] + knowledge["guidance"],
+                              knowledge["blocking_reasons"])
+        click.echo(render_resume(head=change_head(cs), change=cs, recent=recent, records=records,
+                                 queue=_queue_line(root), limit=limit))
 
 
 def _queue_line(root: Path) -> str | None:
@@ -468,46 +418,44 @@ def _queue_line(root: Path) -> str | None:
         return None
 
 
-def _emit_not_established(ctx: click.Context,
-                          exc: NotEstablished | LogSwitchError | LogUnreadable) -> None:
-    """Say on stdout, which a session-start hook delivers, that the active Change is
-    unknown: the session must not take silence for "there is none"."""
+def _emit_without_change(ctx: click.Context, root: Path,
+                         unknown: NotEstablished | LogSwitchError | LogUnreadable | None = None,
+                         ) -> None:
+    """What a session start says when no Change governs, or when which one does is UNKNOWN:
+    that must be said on stdout, which the hook delivers, because a session would take
+    silence for "there is none". Best-effort: it must never fail the session."""
     if ctx.obj.get("json"):
-        click.echo(json_envelope(command="change resume", status="fail", exit_code=EXIT_OK,
-                                 errors=[{"code": "not_established", "message": exc.message,
-                                          "hint": exc.hint}]))
-        return
-    click.echo(f"# keepsail: the active Change is unknown\n\n{exc.message}. {exc.hint}\n\n"
-               "This does not mean there is none: product edits are blocked until it can be "
-               "established. Tell the human.\n")
-
-
-def _emit_global_knowledge(ctx: click.Context, root: Path, *,
-                           about: str = "no active Change") -> None:
-    """Best-effort: a session-start hook must never fail the session."""
-    if ctx.obj.get("json"):
+        if unknown is not None:
+            click.echo(json_envelope(command="change resume", status="fail", exit_code=EXIT_OK,
+                                     errors=[{"code": "not_established",
+                                              "message": unknown.message,
+                                              "hint": unknown.hint}]))
         return
     from keepsail.core.canonical_record import ApprovalError
-    from keepsail.core.knowledge import (
-        KnowledgeError,
-        global_versions,
-        load_policy,
-        render_knowledge,
-    )
+    from keepsail.core.knowledge import KnowledgeError, global_versions, load_policy
 
-    line = _queue_line(root)        # the owner's queue shows with or without a policy
+    head, about = "", "no active Change"
+    if unknown is not None:
+        about = "the active Change could not be established"
+        why = unknown.message
+        if len(why) > _UNKNOWN_REASON_LIMIT:
+            why = why[:_UNKNOWN_REASON_LIMIT] + " [cut]"
+        head = (f"# keepsail: the active Change is unknown\n\n{why}. {unknown.hint}\n\n"
+                "This does not mean there is none: product edits are blocked until it can be "
+                "established. Tell the human.")
     try:
         versions = global_versions(root) if load_policy(root) is not None else None
     except (KnowledgeError, ApprovalError, OSError, ValueError):
         versions = None
-    if versions is None:
-        if line:
-            click.echo(line)
-        return
-    view = {"constraints": [v for v in versions if v["authority"] == "constraint"],
-            "guidance": [v for v in versions if v["authority"] != "constraint"]}
-    text = render_knowledge(view, heading=f"Global knowledge ({about})")
-    click.echo(text + ("\n" + line if line else ""))
+    records = None
+    if versions is not None:
+        records = Records(f"Global knowledge ({about})",
+                          sorted(versions, key=lambda v: v["authority"] != "constraint"))
+    # The owner's queue shows with or without a policy.
+    text = render_resume(head=head, records=records, queue=_queue_line(root),
+                         limit=HOOK_OUTPUT_LIMIT)
+    if text:
+        click.echo(text)
 
 
 @change_group.command("resume")
@@ -518,7 +466,8 @@ def resume(ctx: click.Context, slug: str | None) -> None:
 
     Per cli-command-surface §2.3 / adapter-architecture §3.5 inject_context.
     Output: Markdown summarizing current state + recent ~20 events + scope +
-    pending sensors. `--json` returns the same data as a structured envelope.
+    pending sensors + the rule of each applicable knowledge record. `--json` returns the
+    same data, with the full text of the records, as a structured envelope.
 
     Two modes:
     - **Explicit `<slug>`**: dump context for that change. An unknown slug is a
@@ -530,9 +479,11 @@ def resume(ctx: click.Context, slug: str | None) -> None:
       NOT trigger the explicit-slug unknown-slug exit-2 guard. When which Change
       governs cannot be established, the output says so and why (exit 0 too, so the
       hook delivers it): it is never shown as "no active Change".
-      Note: this no-active-change path emits EMPTY stdout (NOT a JSON envelope)
-      even under ``--json``, because its consumer — the Claude Code SessionStart
-      hook — runs plain `change resume` and wants empty output to inject nothing.
+      Its text stays within the size a hook delivers whole; what does not fit is
+      counted, with the command that shows it.
+      Without an unfinished Change it prints the global knowledge records and the
+      owner's queue line, when there are any; under ``--json`` it then prints nothing,
+      NOT a JSON envelope.
 
     v0.1 caveats baked into the output:
     - `pending_sensors` is always `[]` / `(none)` — no sensors registered yet.
@@ -576,17 +527,17 @@ def resume(ctx: click.Context, slug: str | None) -> None:
         try:
             found = _governing_inputs(root)
         except (NotEstablished, LogSwitchError, LogUnreadable) as exc:
-            _emit_not_established(ctx, exc)
-            _emit_global_knowledge(ctx, root, about="the active Change could not be established")
+            _emit_without_change(ctx, root, exc)
             sys.exit(EXIT_OK)
         if found is None:
             # No active change: with an activated knowledge policy, the global records
             # still bind any work this session starts; otherwise nothing to inject.
-            _emit_global_knowledge(ctx, root)
+            _emit_without_change(ctx, root)
             sys.exit(EXIT_OK)
         governing, (inputs, derived, failure, log) = found
         _emit_resume(ctx, root, governing.change_id,
-                     derived.get(governing.change_id, governing), log, inputs, failure)
+                     derived.get(governing.change_id, governing), log, inputs, failure,
+                     limit=HOOK_OUTPUT_LIMIT)
         sys.exit(EXIT_OK)
 
     inputs, derived, failure, log = _resume_inputs(root, slug)
