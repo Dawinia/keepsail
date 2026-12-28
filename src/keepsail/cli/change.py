@@ -481,9 +481,9 @@ def resume(ctx: click.Context, slug: str | None) -> None:
       hook delivers it): it is never shown as "no active Change".
       Its text stays within the size a hook delivers whole; what does not fit is
       counted, with the command that shows it.
-      Note: this no-active-change path emits EMPTY stdout (NOT a JSON envelope)
-      even under ``--json``, because its consumer — the Claude Code SessionStart
-      hook — runs plain `change resume` and wants empty output to inject nothing.
+      Without an unfinished Change it prints the global knowledge records and the
+      owner's queue line, when there are any; under ``--json`` it then prints nothing,
+      NOT a JSON envelope.
 
     v0.1 caveats baked into the output:
     - `pending_sensors` is always `[]` / `(none)` — no sensors registered yet.

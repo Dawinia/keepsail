@@ -17,19 +17,27 @@ from keepsail.core.state import ChangeState
 # output becomes a file path and a short preview (https://code.claude.com/docs/en/hooks).
 HOOK_OUTPUT_LIMIT = 10_000
 
-_HEADING_RE = re.compile(r"#{1,6}\s")
+# Markdown block starts, indented by at most three spaces.
+_HEADING_RE = re.compile(r" {0,3}#{1,6}(\s|$)")
+_UNDERLINE_RE = re.compile(r" {0,3}(=+|-+)\s*$")
+_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def first_paragraph(body: str) -> str:
     """The first paragraph of a record's text; headings and fenced blocks are not one."""
     found: list[str] = []
-    fenced = False
+    fence = ""  # the marker that opened the block we are in
     for line in re.split(r"\r?\n", body.strip()):
-        fence = line.startswith("```")
-        if fence or fenced or not line.strip() or _HEADING_RE.match(line):
+        marker = _FENCE_RE.match(line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ""
+        elif marker or not line.strip() or _HEADING_RE.match(line):
             if found:
                 break
-            fenced = fenced != fence
+            fence = marker[1] if marker else ""
+        elif _UNDERLINE_RE.match(line):
+            found = []  # it made the lines above a heading, or is a rule across the page
         else:
             found.append(line)
     return "\n".join(found).strip() or body.strip().split("\n", 1)[0]
@@ -73,6 +81,9 @@ def render_resume(*, head: str, change: ChangeState | None = None,
             parts.append(_details(change, recent or []) if shown.details else
                          f"Not shown here: {len(recent or [])} recent events and the scope "
                          f"({_scope_size(change)} entries). See {see_all}.")
+            if records is None and not shown.details:
+                parts.append("Records that apply: 0 (no knowledge policy is enabled). "
+                             "Blocking reasons: 0")
         if records is not None:
             parts.append(_records(records, shown, see_all, change))
         if queue:
@@ -155,7 +166,7 @@ def _records(records: Records, shown: _Shown, see_all: str, change: ChangeState 
     if shown.ids < total:
         lines += ["", f"{total - shown.ids} more records apply and are not shown. "
                       f"See {see_all}."]
-    if records.blockers:
+    if change is not None:
         lines += ["", f"Blocking reasons: {len(records.blockers)}"]
         lines += [f"- {reason}" for reason in records.blockers[:shown.blockers]]
         hidden = len(records.blockers) - shown.blockers

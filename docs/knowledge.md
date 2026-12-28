@@ -326,7 +326,8 @@ most Claude Code keeps of a hook's output in the session. When it does not fit, 
 Change's events and scope are left out first, then the text of rules, then record ids; blocking
 reasons are cut to what fits. The output counts what it leaves out and names the command that
 shows it; the Change's id and state, the number of applicable records and the number of
-blocking reasons always stay. `change resume <slug>` prints everything and has no limit.
+blocking reasons always stay. `change resume <slug>` has no
+limit and leaves none of these out; it too shows each record by its rule.
 
 The optional [session-bound context integration](knowledge-context.md)
 supplies the same applicable record set (`context-authority/v4`) through paginated returns

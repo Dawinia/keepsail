@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import re
 import shlex
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,7 +18,7 @@ from keepsail.store import changes
 from tests.change_logs import append_raw, event_line, seed
 from tests.integration.lifecycle.test_knowledge_gate import on_main
 from tests.legacy_locale import run
-from tests.unit.core.test_knowledge import Workspace, version, write_record
+from tests.unit.core.test_knowledge import Workspace, git, version, write_record
 
 LIMIT = 10_000
 REST = "A later paragraph with an exception."
@@ -94,6 +96,14 @@ def test_each_record_is_shown_by_its_rule_in_every_form(w: Workspace, situation:
      "The rule."),
     ("The rule.\n```check\ntrue\n```", "The rule."),
     ("The rule.\r\n\r\nMore.", "The rule."),
+    ("Title\n=====\n\nThe rule.", "The rule."),
+    ("Title\n---\nThe rule.", "The rule."),
+    ("---\n\nThe rule.\n\nMore.", "The rule."),
+    ("~~~review\nexample\n~~~\n\nThe rule.", "The rule."),
+    ("  ```review\nexample\n  ```\nThe rule.", "The rule."),
+    ("````text\n```\nstill inside\n````\nThe rule.", "The rule."),
+    ("  # Title\nThe rule.", "The rule."),
+    ("The rule - with - dashes\nand = signs.", "The rule - with - dashes\nand = signs."),
     ("# Only a title", "# Only a title"),
 ])
 def test_the_rule_is_the_first_paragraph(body: str, rule: str) -> None:
@@ -102,18 +112,38 @@ def test_the_rule_is_the_first_paragraph(body: str, rule: str) -> None:
 
 # --- LIMIT -----------------------------------------------------------------------------
 
+def big_change(root: Path) -> str:
+    """An unfinished Change `big` with 1,000 files in scope; returns the last of them."""
+    files = [f"src/package/module_{n:04}.py" for n in range(1000)]
+    append_raw(root, "big", event_line("big", "intent_declared")
+               + event_line("big", "plan_ready", payload={"scope": {"files": files}}))
+    return files[-1]
+
+
 def test_events_and_scope_give_way_before_any_rule(w: Workspace) -> None:
     add(w, version(knowledge_id="one-store", body=BODY))
-    files = [f"src/package/module_{n:04}.py" for n in range(1000)]
-    append_raw(w.root, "big", event_line("big", "intent_declared")
-               + event_line("big", "plan_ready", payload={"scope": {"files": files}}))
+    last = big_change(w.root)
     out = session_start(w, "big")
     assert "# change big" in out and "**State:** AWAITING_PLAN_REVIEW" in out
-    assert "Records that apply: 1." in out and RULE in out
+    assert "Records that apply: 1." in out and RULE in out and "Blocking reasons: 0" in out
     assert "Not shown here: 2 recent events and the scope (1000 entries)." in out
     assert "## Scope" not in out and "## Recent events" not in out
     whole = follow(w, out)
-    assert files[-1] in whole and "- plan_ready @" in whole
+    assert last in whole and "- plan_ready @" in whole
+
+
+def test_the_totals_stay_without_a_knowledge_policy(tmp_path: Path) -> None:
+    assert run("utf-8", "--workspace", str(tmp_path), "init", "--no-agent",
+               CI="1").returncode == 0
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.invalid"],
+                 ["config", "user.name", "t"], ["add", "-A"], ["commit", "-qm", "base"]):
+        git(tmp_path, *args)
+    last = big_change(tmp_path)
+    workspace = SimpleNamespace(root=tmp_path)
+    out = session_start(workspace, "big")
+    assert "Not shown here: 2 recent events and the scope (1000 entries)." in out
+    assert "Records that apply: 0 (no knowledge policy is enabled). Blocking reasons: 0" in out
+    assert last in follow(workspace, out)
 
 
 def test_rule_text_gives_way_before_ids(w: Workspace) -> None:
@@ -142,7 +172,7 @@ def test_ids_that_do_not_fit_are_counted(w: Workspace, active: bool) -> None:
     left_out = int(re.search(r"(\d+) more records apply and are not shown", out)[1])
     assert shown == ids[:len(shown)] and shown and len(shown) + left_out == 200
     assert "Records that apply: 200." in out
-    assert ("**State:**" in out) == active
+    assert ("**State:**" in out) == ("Blocking reasons: 0" in out) == active
     whole = follow(w, out, record=ids[0])
     assert all(i in whole for i in ids) and "Rule 000." in whole
 
