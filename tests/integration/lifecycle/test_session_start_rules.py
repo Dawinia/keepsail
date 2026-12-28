@@ -103,6 +103,12 @@ def test_each_record_is_shown_by_its_rule_in_every_form(w: Workspace, situation:
     ("  ```review\nexample\n  ```\nThe rule.", "The rule."),
     ("````text\n```\nstill inside\n````\nThe rule.", "The rule."),
     ("  # Title\nThe rule.", "The rule."),
+    ("***\n\nThe rule.", "The rule."),
+    ("___\n\nThe rule.", "The rule."),
+    ("The rule.\n***\nMore.", "The rule."),
+    ("<!-- a comment -->\n\nThe rule.", "The rule."),
+    ("    indented code\n\nThe rule.", "The rule."),
+    ("- The rule.\n- More.", "- The rule."),
     ("The rule - with - dashes\nand = signs.", "The rule - with - dashes\nand = signs."),
     ("# Only a title", "# Only a title"),
 ])

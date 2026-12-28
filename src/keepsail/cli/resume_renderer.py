@@ -17,30 +17,17 @@ from keepsail.core.state import ChangeState
 # output becomes a file path and a short preview (https://code.claude.com/docs/en/hooks).
 HOOK_OUTPUT_LIMIT = 10_000
 
-# Markdown block starts, indented by at most three spaces.
-_HEADING_RE = re.compile(r" {0,3}#{1,6}(\s|$)")
-_UNDERLINE_RE = re.compile(r" {0,3}(=+|-+)\s*$")
-_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
-
 
 def first_paragraph(body: str) -> str:
-    """The first paragraph of a record's text; headings and fenced blocks are not one."""
-    found: list[str] = []
-    fence = ""  # the marker that opened the block we are in
-    for line in re.split(r"\r?\n", body.strip()):
-        marker = _FENCE_RE.match(line)
-        if fence:
-            if marker and marker[1].startswith(fence) and not marker[2].strip():
-                fence = ""
-        elif marker or not line.strip() or _HEADING_RE.match(line):
-            if found:
-                break
-            fence = marker[1] if marker else ""
-        elif _UNDERLINE_RE.match(line):
-            found = []  # it made the lines above a heading, or is a rule across the page
-        else:
-            found.append(line)
-    return "\n".join(found).strip() or body.strip().split("\n", 1)[0]
+    """The first paragraph of a record's text, verbatim; headings, code blocks, rules across
+    the page and HTML are not one. A text without any is shown by its first line."""
+    from markdown_it import MarkdownIt  # only this command needs it
+
+    for token in MarkdownIt("commonmark").parse(body):
+        if token.type == "paragraph_open" and token.map:
+            start, end = token.map
+            return "\n".join(re.split(r"\r\n?|\n", body)[start:end]).strip()
+    return body.strip().split("\n", 1)[0]
 
 
 @dataclass(frozen=True)
@@ -72,6 +59,7 @@ def render_resume(*, head: str, change: ChangeState | None = None,
     rules, then record ids; the Change, its state and every total always stay."""
     versions = records.versions if records else []
     blockers = records.blockers if records else []
+    rules = [first_paragraph(v["body"]) for v in versions]
     see_all = (f"`keepsail change resume {change.change_id}`" if change
                else "`keepsail knowledge show`")
 
@@ -85,7 +73,7 @@ def render_resume(*, head: str, change: ChangeState | None = None,
                 parts.append("Records that apply: 0 (no knowledge policy is enabled). "
                              "Blocking reasons: 0")
         if records is not None:
-            parts.append(_records(records, shown, see_all, change))
+            parts.append(_records(records, rules, shown, see_all, change))
         if queue:
             parts.append(queue)
         return "\n\n".join(parts)
@@ -142,7 +130,8 @@ def _scope_size(cs: ChangeState) -> int:
     return sum(len(v) if isinstance(v, list) else 1 for v in cs.scope.values())
 
 
-def _records(records: Records, shown: _Shown, see_all: str, change: ChangeState | None) -> str:
+def _records(records: Records, rules: list[str], shown: _Shown, see_all: str,
+             change: ChangeState | None) -> str:
     total = len(records.versions)
     lines = [f"## {records.heading}", ""]
     if total:
@@ -160,7 +149,7 @@ def _records(records: Records, shown: _Shown, see_all: str, change: ChangeState 
     for position, version in enumerate(records.versions[:shown.ids]):
         label = f"### {version['knowledge_id']} ({version['authority']})"
         if position in shown.rules:
-            lines += [label, "", first_paragraph(version["body"]), ""]
+            lines += [label, "", rules[position], ""]
         else:
             lines.append(f"{label} *")
     if shown.ids < total:
