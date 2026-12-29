@@ -37,7 +37,7 @@ from keepsail.core.reducer import derive_state
 from keepsail.core.streams import is_terminal
 from keepsail.core.transitions import INVALID, compute_target_state
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
-from keepsail.store import changes
+from keepsail.store import history
 
 
 @click.group("state")
@@ -69,12 +69,12 @@ def state_rebuild(ctx: click.Context, dry_run: bool, verify_flag: bool) -> None:
         )
         sys.exit(EXIT_NO_CONFIG)
     if dry_run:
-        for log in changes.read_all(root):
+        for log in history.read_all(root):
             for cid, cs in derive_state(log).items():
                 click.echo(f"{cid}\t{cs.current_state}\t{cs.last_event_type}")
         sys.exit(EXIT_OK)
-    changes.refresh(root, full=True)
-    derived = changes.change_ids(root)
+    history.rebuild(root)
+    derived = history.change_ids(root)
     if ctx.obj.get("json"):
         click.echo(
             json_envelope(
@@ -108,7 +108,7 @@ def state_verify(ctx: click.Context) -> None:
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    logs = changes.read_all(root)
+    logs = history.read_all(root)
     violations: list[str] = []
     parsed_events = []
     for log in logs:

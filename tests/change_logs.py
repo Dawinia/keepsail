@@ -7,15 +7,19 @@ returns.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+import builtins
+import io
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.events import Actor, Event, serialize_event
 from keepsail.core.reducer import derive_state
 from keepsail.core.ulid import new_event_id
-from keepsail.store import _layout, changes
+from keepsail.store import _layout, changes, history
 from keepsail.store._switch import ensure_switched
 
 
@@ -116,7 +120,7 @@ def write_lines(root: Path, lines: Iterable[str]) -> None:
 def derive_all(root: Path) -> dict[str, Any]:
     """Every Change's derived state, keyed by Change id."""
     states: dict[str, Any] = {}
-    for one in changes.read_all(root):
+    for one in history.read_all(root):
         states.update(derive_state(one))
     return states
 
@@ -124,11 +128,29 @@ def derive_all(root: Path) -> dict[str, Any]:
 def all_lines(root: Path) -> list[str]:
     """Every non-blank line of every Change log, one log after another."""
     out: list[str] = []
-    for one in changes.read_all(root):
+    for one in history.read_all(root):
         out.extend(line.rstrip("\r\n") for line in one.lines if line.strip())
     return out
 
 
 def all_bytes(root: Path) -> bytes:
     """The concatenated bytes of every Change log (for `unchanged` assertions)."""
-    return b"".join(one.content for one in changes.read_all(root))
+    return b"".join(one.content for one in history.read_all(root))
+
+
+def refuse_to_open(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """The files whose path is added to the returned set are there, with their size, and
+    cannot be opened (file modes do not do that on every platform or for every user)."""
+    refused: set[str] = set()
+
+    def refusing(real: Callable) -> Callable:
+        def call(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+            if str(path) in refused:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, *args, **kwargs)
+
+        return call
+
+    for owner in (builtins, io, Path):
+        monkeypatch.setattr(owner, "open", refusing(owner.open))
+    return refused

@@ -31,7 +31,7 @@ from keepsail.exit_codes import (
     EXIT_OK,
     EXIT_VALIDATION,
 )
-from keepsail.store import changes
+from keepsail.store import history
 from tests.change_logs import seed
 
 
@@ -168,7 +168,7 @@ def test_gate_check_workspace_without_changes_allows(tmp_path: Path) -> None:
 def test_gate_check_blocks_when_the_change_cannot_be_read(tmp_path: Path) -> None:
     """Like the hook: not "no active change", but a block naming the Change."""
     log = seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     log.unlink()
     argv = ["gate", "check", "pre-tool-use", "--tool", "Edit", "--file", "a.py"]
     r = CliRunner().invoke(main, ["--workspace", str(tmp_path), *argv])

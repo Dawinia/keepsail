@@ -11,12 +11,13 @@ resume and done ask, so they never drift: the unfinished Change named by
 When that cannot be established the output says why and what to do (exit 2); it is
 never shown as "no active Change".
 
-This command never emits; listing shapes complete the derived caches they read.
+This command never emits. `--all` reads every Change's derived summary; the no-args shape
+is about the current work and leaves finished Changes closed. Both add to the derived
+caches what they had to read without them.
 """
 
 from __future__ import annotations
 
-import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -183,10 +184,11 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    from keepsail.store.changes import index_state, load_summaries
+    from keepsail.store.changes import index_state, load_summary
+    from keepsail.store.history import load_summaries
 
-    # Listing shapes (no Change, --all) read each Change's derived summary only
-    # (plan C1.2); `status <change>` reads that Change's own log.
+    # `--all` reads each Change's derived summary only (plan C1.2), no Change named the
+    # governing one's; `status <change>` reads that Change's own log.
     listed: dict[str, dict[str, Any]] | None = None
     one_log: ChangeLog | None = None
     if all_changes:
@@ -228,15 +230,12 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
             _echo_not_established(ctx, exc)
             sys.exit(EXIT_VALIDATION)
         target = [] if governing is None else [governing]
-        # Named: only that Change's files are looked at. Not named, the question was
-        # about the whole workspace, so its caches are completed like by any listing.
-        # What fails there does not matter to the answer: the Change's own log still tells.
-        named = (governing is not None
-                 and os.environ.get("KEEPSAIL_CHANGE_ID") == governing.change_id)
-        try:
-            listed = load_summaries(root, governing.change_id if governing and named else None)
-        except (OSError, EventSchemaError):
-            if governing is not None:
+        if governing is not None:
+            # A summary that cannot be had does not matter: the Change's own log still tells.
+            try:
+                summary = load_summary(root, governing.change_id)
+                listed = {} if summary is None else {governing.change_id: summary}
+            except (OSError, EventSchemaError):
                 one_log = changes.read(root, governing.change_id)
 
     def _summary(cs: Any) -> dict[str, Any] | None:

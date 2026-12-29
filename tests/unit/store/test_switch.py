@@ -10,14 +10,14 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.core.events import Event, serialize_event
-from keepsail.store import _layout, changes
+from keepsail.store import _layout, changes, history
 from keepsail.store._switch import (
     LogSwitchError,
     ensure_switched,
     switch_abandoning,
 )
 from keepsail.store._writer import ChangeWriter, EmitPreconditionError
-from keepsail.store.changes import load_change_index
+from keepsail.store.history import load_change_index
 from tests.change_logs import log as change_events_path
 from tests.unit.store.test_writer import _make_event
 
@@ -70,7 +70,7 @@ def test_former_log_with_only_finished_changes_switches_and_is_not_read_again(
     _append_legacy(legacy, _make_event("late", "intent_declared"))
     ensure_switched(tmp_path)
     changes.emit(tmp_path, _make_event("c1"))
-    assert "late" not in set(changes.change_ids(tmp_path))
+    assert "late" not in set(history.change_ids(tmp_path))
 
 
 def test_former_log_with_unfinished_changes_refuses_every_command(tmp_path: Path) -> None:
@@ -226,7 +226,7 @@ def test_work_on_one_change_reads_only_its_own_log(
         changes.emit(tmp_path, _make_event(f"old-{n}"))
         changes.emit(tmp_path, _make_event(f"old-{n}", "intent_abandoned"))
     changes.emit(tmp_path, _make_event("x"))
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     assert _logs_opened_while_working_on(tmp_path, monkeypatch) <= {"x"}
 
 
@@ -406,7 +406,7 @@ def test_a_former_state_yaml_is_neither_read_nor_changed(tmp_path: Path) -> None
     before = state.read_bytes()
     ensure_switched(tmp_path)
     changes.emit(tmp_path, _make_event("x"))
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     assert set(load_change_index(tmp_path)) == {"x"}
     result = CliRunner().invoke(main, ["--workspace", str(tmp_path), "--json", "status"])
     assert result.exit_code == 0, result.output
@@ -443,7 +443,7 @@ def test_status_of_one_change_reads_only_its_own_log(
     for n in range(5):
         changes.emit(tmp_path, _make_event(f"old-{n}"))
     changes.emit(tmp_path, _make_event("x"))
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     _layout.finished_changes(tmp_path).unlink()
     _layout.change_summary(tmp_path, "old-0").unlink()
     opened: set[str] = set()
@@ -483,7 +483,7 @@ def test_emitting_for_one_change_does_not_fold_other_changes(
     path for Change x still reads only x's log."""
     (tmp_path / ".harness").mkdir()
     changes.emit(tmp_path, _make_event("x"))
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     # Appended without a refresh (an interrupted post-emit refresh).
     changes.emit(tmp_path, _make_event("other"))
     assert _logs_opened_while_working_on(tmp_path, monkeypatch) <= {"x"}

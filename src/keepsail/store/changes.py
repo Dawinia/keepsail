@@ -12,8 +12,12 @@ Callers name a Change by id and get values:
   (`keepsail.store.governing`, which the PreToolUse hook loads on its own);
 - `refresh(root, change, after=...)` — brings that Change's derived caches up to
   date from the value an append returned;
-- listing (`change_ids`, `read_all`, `load_summaries`, ...) and the one-time
-  switch from the former single log.
+- `load_unfinished(root)` — every unfinished Change, for commands about the current
+  work; it leaves the finished ones closed;
+- the one-time switch from the former single log.
+
+What reads or rebuilds every Change ever made is in `keepsail.store.history`, which only
+the commands that are asked about past Changes may import. Nothing here does.
 
 Where the logs live, how they are locked and how a read stays consistent is
 decided only here (and in the private modules of this package). Consistency is
@@ -23,16 +27,24 @@ lock, and the lock order is Change-before-state, never nested.
 """
 from __future__ import annotations
 
+import contextlib
+import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Event
 from keepsail.core.paths import file_at
 from keepsail.core.state import ChangeState
-from keepsail.store import _index, _layout, _writer, governing
-from keepsail.store._index import index_state, load_summaries, refresh, state_record
+from keepsail.store import _layout, _writer, governing
+from keepsail.store._index import (
+    index_state,
+    load_summary,
+    load_unfinished,
+    refresh,
+    state_record,
+)
 from keepsail.store._summary import SUMMARY_FIELDS
 from keepsail.store._switch import (
     SWITCH_VERSION,
@@ -61,7 +73,6 @@ __all__ = [
     "LogUnreadable",
     "NotEstablished",
     "append",
-    "change_ids",
     "emit",
     "ensure_switched",
     "governing_change",
@@ -70,12 +81,10 @@ __all__ = [
     "index_state",
     "init_runtime_area",
     "knowledge_inputs",
-    "load_change_index",
-    "load_index",
-    "load_summaries",
+    "load_summary",
+    "load_unfinished",
     "open_legacy_changes",
     "read",
-    "read_all",
     "read_switch_record",
     "recover_completion",
     "refresh",
@@ -103,8 +112,13 @@ def read(root: Path, change_id: str) -> ChangeLog:
 def governing_change(root: Path) -> ChangeState | None:
     """The unfinished Change that governs the work, with its state; None when there is
     none; `NotEstablished` when that cannot be told. For a command that was not told
-    which Change it is about: like any first use, it decides the one-time switch."""
+    which Change it is about: like any first use, it decides the one-time switch. It first
+    brings the caches of the Changes the query will look at up to date (the hook asks the
+    query itself, which writes nothing)."""
     ensure_switched(root)
+    # Only caches: whatever fails here, the query meets again and says what it means.
+    with contextlib.suppress(Exception):
+        load_unfinished(root, named=os.environ.get("KEEPSAIL_CHANGE_ID"))
     return governing.governing_change(root)
 
 
@@ -172,35 +186,3 @@ def recover_completion(root: Path, change_id: str) -> ChangeLog | None:
     after the recovery (None when nothing was pending)."""
     ensure_switched(root)
     return _writer.ChangeWriter(root, change_id).recover_completion_view(change=change_id)
-
-
-def change_ids(root: Path) -> list[str]:
-    """Every Change that has a log, sorted by id (no log is read)."""
-    ensure_switched(root)
-    return _index.logged_change_ids(root)
-
-
-def read_all(root: Path) -> list[ChangeLog]:
-    """Every Change's log value, sorted by Change id (one read each).
-
-    For whole-history tools (`event` listing, `state verify`); listing commands
-    use the summaries instead.
-    """
-    return [read(root, cid) for cid in change_ids(root)]
-
-
-def load_index(root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    """(every Change's state summary, every Change log's report facts), from the
-    per-Change summaries."""
-    summaries = load_summaries(root)
-    return ({cid: s["state"] for cid, s in summaries.items() if isinstance(s["state"], dict)},
-            {cid: s["report"] for cid, s in summaries.items()})
-
-
-def load_change_index(root: Path) -> dict[str, ChangeState]:
-    """Every Change's current summary state (no fold of a log whose summary is current).
-
-    Unfinished Changes carry their full derived state; terminal ones only the
-    slim summary fields (the other fields keep their defaults).
-    """
-    return {cid: index_state(r) for cid, r in load_index(root)[0].items()}

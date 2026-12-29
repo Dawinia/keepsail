@@ -50,7 +50,10 @@ produced by a **pure fold** over the Change's log (`compute_target_state`), and 
 finished Changes (`changes/.finished.json`) records a fact that cannot expire, since no event
 leaves a terminal state. Neither can make a Change look absent: a summary that is damaged
 anywhere (its checksum tells), stale or of another form is re-folded, and a Change missing
-from the list is only read once more. Any state can be reproduced by replaying the log
+from the list is only read once more, and the command that read it adds it. The list also
+keeps the past out of the present: a question about the current work (which Change governs,
+which ones are unfinished) opens no file of a Change on it, and only commands asked about
+past Changes read them all, through `keepsail.store.history` (§10). Any state can be reproduced by replaying the log
 (`keepsail state rebuild`), which is also how correctness is checked (`state verify`).
 This is the backbone that makes the gates trustworthy — there is no hidden mutable state
 for an agent to corrupt; the trail is the truth.
@@ -327,6 +330,10 @@ explicitly; no module keeps ledger state.
   governs, when none is named, is a question about the workspace, like a listing: it looks
   at every unfinished Change, and lists the names of all (accepted by the owner on
   2026-12-15; the cost grows with the number of Changes, without opening finished ones).
+- **The past is asked for by name**: `keepsail.store.changes` answers about one Change or
+  about the current work. What reads or rebuilds every Change ever made is in
+  `keepsail.store.history`, and the `history-by-name` import contract lists the command
+  files that may import it. The contract works per file and on static imports.
 - **Fail-closed**: ambiguity blocks. A check that times out, can't run, or emits
   garbage counts as a failure, not a pass.
 - **Layered hardness**: soft local sensors for the cooperative agent, hard

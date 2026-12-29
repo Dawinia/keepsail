@@ -26,7 +26,7 @@ from keepsail.core.paths import (
     find_harness_root,
 )
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK
-from keepsail.store import changes
+from keepsail.store import changes, history
 
 
 @click.group("event")
@@ -65,7 +65,7 @@ def event_log(
         sys.exit(EXIT_NO_CONFIG)
     per_log: list[list[Event]] = []
     # One Change: its own log. No slug: every Change log (an explicit inspection).
-    logs = [changes.read(root, slug)] if slug else changes.read_all(root)
+    logs = [changes.read(root, slug)] if slug else history.read_all(root)
     for log in logs:
         events: list[Event] = []
         per_log.append(events)

@@ -1,9 +1,10 @@
 ---
 id: p-reuse-settled-results-v3
-status: ratified
+status: superseded
 ratified_by: keepsail-product-owner
 ratified_at: '2026-12-28T16:39:10.637072Z'
 supersedes: p-reuse-settled-results-v2
+superseded_by: p-reuse-settled-results-v4
 ratified_text_hash: sha256:eb7e6243f67daf2156b06fafdbbfa2ee190e9e0041b5306e5ee53921459604bf
 authority: constraint
 applies_to:
@@ -13,17 +14,17 @@ source:
   start shows only that; the exception accepted on 2026-12-15 (#179) is named (docs/plans/2026-12-28-settled-results-record.md)'
 - successor of p-reuse-settled-results-v2; signal docs/knowledge/signals/p-reuse-settled-results-v2.6349f8db.md
 recognition:
-  decision: ratify
+  decision: supersede
   by: keepsail-product-owner
   process: keepsail-owner-knowledge
-  at: '2026-12-28T16:39:17.260075Z'
-  change_id: 2026-12-28-settled-results-record
-  fields_digest: sha256:6ef406c8ceda5127232f139377241df1b24a7eb4a57db6372ccbf3eb62bc30ac
+  at: '2026-12-29T09:00:04.182453Z'
+  change_id: 2026-12-29-skip-finished-changes
+  fields_digest: sha256:aac480a8ef4089f536df01652fe80cf07d76683a39b5bc758dce17540b0a2b85
   human_authorization:
     by: keepsail-product-owner
-    at: '2026-12-28T16:39:17.260075Z'
-    statement: interactive confirmation 'recognize 2' of supersede for p-reuse-settled-results-v3
-      (applies_to, authority, status, superseded_by, supersedes, text_hash), p-reuse-settled-results-v2
+    at: '2026-12-29T09:00:04.182453Z'
+    statement: interactive confirmation 'recognize 2' of supersede for p-reuse-settled-results-v4
+      (applies_to, authority, status, superseded_by, supersedes, text_hash), p-reuse-settled-results-v3
       (status, superseded_by)
 proposed:
   change: 2026-12-28-settled-results-record

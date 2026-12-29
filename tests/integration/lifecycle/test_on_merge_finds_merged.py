@@ -18,7 +18,8 @@ import yaml
 
 from keepsail.cli import on_merge
 from keepsail.core.change_log import ChangeLog
-from keepsail.store import _writer
+from keepsail.store import _writer, changes, governing
+from tests.change_logs import append_raw, event_line, refuse_to_open, seed
 from tests.integration.lifecycle.policy_repo import OWNER_PROCESS, PolicyRepo, git, v2_policy
 from tests.integration.lifecycle.test_knowledge_gate import (
     build_gate_workspace,
@@ -400,6 +401,54 @@ def both_merged(repo: PolicyRepo) -> tuple[PolicyRepo, str, str]:
     commits = _merge_on_host(repo.root), _merge_on_host(repo.root, "second")
     git(repo.root, "fetch", "-q", "origin")
     return (repo, *commits)
+
+
+@pytest.mark.parametrize("damage", [
+    None, lambda path: path.unlink(), lambda path: path.write_bytes(b"{"),
+    lambda path: path.write_text(json.dumps({
+        "version": "finished-changes/v1", "changes": ["old-1"]}), encoding="utf-8")],
+    ids=["complete", "missing", "damaged", "incomplete"])
+def test_the_list_of_finished_changes_decides_nothing(
+        both_merged: tuple[PolicyRepo, str, str],
+        damage: Callable[[Path], object] | None) -> None:
+    """Past Changes are there, and one unfinished Change that cannot be read."""
+    repo, first, second = both_merged
+    for change, state in (("old-1", "ARCHIVED"), ("old-2", "ABANDONED")):
+        seed(repo.root, change, state)
+        changes.refresh(repo.root, change)
+    broken = append_raw(repo.root, "broken", event_line("broken", "intent_declared"))
+    broken.write_bytes(broken.read_bytes() + bytes([255, 10]))
+    finished = repo.root / ".harness/changes/.finished.json"
+    if damage is not None:
+        damage(finished)
+    rows = _on_merge_here(repo, code=1)
+    assert {change: (row["result"], row["commit_sha"]) for change, row in rows.items()} == {
+        "broken": ("refused", None), SLUG: ("archived", first), OTHER: ("archived", second)}
+    for change, commit in ((SLUG, first), (OTHER, second)):
+        _assert_archived(repo.root, change, commit)
+    listed = json.loads(finished.read_text(encoding="utf-8"))["changes"]
+    assert listed == sorted([SLUG, OTHER, "old-1", "old-2"])
+
+
+@pytest.mark.parametrize("state", ["PLAN_APPROVED", "ARCHIVED"])
+def test_a_current_summary_does_not_hide_a_log_that_cannot_be_opened(
+        both_merged: tuple[PolicyRepo, str, str], state: str,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate blocks because of it, before and after."""
+    repo, first, second = both_merged
+    log = seed(repo.root, "broken", state)
+    changes.refresh(repo.root, "broken")
+    finished = repo.root / ".harness/changes/.finished.json"
+    finished.unlink(missing_ok=True)
+    refuse_to_open(monkeypatch).add(str(log))
+    with pytest.raises(governing.NotEstablished, match="broken"):
+        governing.governing_change(repo.root)
+    rows = _on_merge_here(repo, code=1)
+    assert {change: (row["result"], row["commit_sha"]) for change, row in rows.items()} == {
+        "broken": ("refused", None), SLUG: ("archived", first), OTHER: ("archived", second)}
+    assert json.loads(finished.read_text(encoding="utf-8"))["changes"] == sorted([SLUG, OTHER])
+    with pytest.raises(governing.NotEstablished, match="broken"):
+        governing.governing_change(repo.root)
 
 
 @pytest.mark.parametrize("work, state, next_time", [

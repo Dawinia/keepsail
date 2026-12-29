@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from keepsail.store import _layout, changes
+from keepsail.store import _layout, changes, history
 from tests.change_logs import append_raw, event_line, seed
 from tests.conftest import fake_claude_cli_env
 from tests.e2e.conftest import _wait_for_returncode
@@ -157,7 +157,7 @@ def test_a_broken_cache_does_not_open_the_gate(tmp_path: Path, fault: object) ->
     allowing its own plan document, whatever happens to what is derived from its log."""
     seed(tmp_path, "c1", "PLAN_REJECTED", plan_artifacts=["docs/plans/c.md"])
     seed(tmp_path, "done", "ARCHIVED", at="2026-07-03T00:00:00Z")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     (tmp_path / "docs" / "plans").mkdir(parents=True)
     (tmp_path / "docs" / "plans" / "c.md").write_text("plan\n", encoding="utf-8")
     fault(tmp_path)  # type: ignore[operator]

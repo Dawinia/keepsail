@@ -125,10 +125,10 @@ def test_malformed_recorded_artifacts_do_not_open_the_gate(tmp_path: Path, monke
     """A summary whose plan_artifacts is not a list is not used: the log says which
     artifacts were recorded."""
     from keepsail.daemon import hook_entry
-    from keepsail.store import _layout, changes
+    from keepsail.store import _layout, history
 
     _init(tmp_path, "c1", "PLAN_REJECTED", plan_artifacts=["docs/plans/c.md"])
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
     summary = json.loads(path.read_text(encoding="utf-8"))
     summary["state"]["plan_artifacts"] = "src/x.py"

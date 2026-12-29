@@ -8,6 +8,8 @@
 # - core-is-base -> docs/knowledge/d-keepsail-core-is-base.md
 # - core-without-store, store-private -> §10, one owner module per runtime store
 #   (docs/knowledge/d-runtime-store-single-owner.md is proposed, not ratified)
+# - history-by-name -> §10, past Changes are read only by commands asked about them
+#   (docs/knowledge/p-reuse-settled-results-v4.md)
 # - core-acyclic, daemon-without-cli -> §10, core is the base layer
 #
 # All of them run in pytest: tests/unit/test_import_contracts.py.
@@ -57,6 +59,20 @@ forbidden_modules =
 # Only DIRECT imports are forbidden: the public owner modules (keepsail.store.changes,
 # .governing, .context, ...) naturally reach the private parts.
 allow_indirect_imports = True
+
+[importlinter:contract:history-by-name]
+name = only commands asked about past Changes may read every Change
+type = protected
+protected_modules =
+    keepsail.store.history
+# One file per command group. status and change also answer questions about the current
+# work: tests/integration/store/test_finished_changes_stay_closed.py watches those.
+allowed_importers =
+    keepsail.cli.change
+    keepsail.cli.event
+    keepsail.cli.report
+    keepsail.cli.state
+    keepsail.cli.status
 
 [importlinter:contract:core-acyclic]
 name = core modules form no import cycle, counting imports inside functions
