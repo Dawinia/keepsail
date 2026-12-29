@@ -57,7 +57,8 @@ from keepsail.store._summary import (
     usable_conclusions,
 )
 from keepsail.store._switch import ensure_switched
-from keepsail.store._writer import read_log_value
+from keepsail.store._writer import LogUnreadable, read_log_value
+from keepsail.store.governing import read_change
 
 
 def state_record(cs: ChangeState) -> dict[str, Any]:
@@ -120,16 +121,21 @@ def logged_change_ids(root: Path) -> list[str]:
 
 def fold(log: ChangeLog) -> dict[str, Any]:
     """The summary of one log value: state summary (or None), report facts, checks."""
-    from keepsail.core.check_conclusions import conclusions_by_tree
     from keepsail.core.reducer import derive_state
-    from keepsail.core.report_facts import report_summary
-    from keepsail.core.review_verdict import read_change_events
 
     states = derive_state(log)
     # A log that also holds another Change's events stands for neither: no state, so
     # the Change is neither listed nor recorded as finished. Before its first event is
     # completely written there is no Change.
-    derived = states.get(log.change_id) if len(states) == 1 and log.begun else None
+    return _summary_with(
+        log, states.get(log.change_id) if len(states) == 1 and log.begun else None)
+
+
+def _summary_with(log: ChangeLog, derived: ChangeState | None) -> dict[str, Any]:
+    from keepsail.core.check_conclusions import conclusions_by_tree
+    from keepsail.core.report_facts import report_summary
+    from keepsail.core.review_verdict import read_change_events
+
     events = read_change_events(log, log.change_id)
     return sealed({
         "version": SUMMARY_VERSION, "log_size": log.size,
@@ -231,16 +237,29 @@ def load_summary(root: Path, change_id: str) -> dict[str, Any] | None:
         return None if current is None else current[0]
 
 
+def _summary_of(root: Path, log: ChangeLog, state: ChangeState | None, *,
+                store: bool) -> dict[str, Any]:
+    """The summary of a log just read and folded to STATE: the stored one when it is
+    current, else a new one, stored unless STORE is false."""
+    stored = read_summary(root, log.change_id)
+    if stored is not None and stored["log_size"] == log.size:
+        return stored
+    summary = _summary_with(log, state)
+    if store:
+        _save(_layout.change_summary(root, log.change_id), summary)
+    return summary
+
+
 def load_unfinished(root: Path, *, named: str | None = None
                     ) -> tuple[dict[str, dict[str, Any]], dict[str, Exception]]:
     """(the summary of every Change not known to be finished, why the others among them
     cannot be read), both sorted by id: what a command about the current work asks.
 
-    No file of a Change on the list of finished ones is opened or looked at. The caches of
-    the others are brought up to date, so what the caches lacked is read once: one that
-    turns out to be finished is left out and added to the list. One that cannot be read
-    may be unfinished, so it is reported, never dropped. While NAMED is an unfinished
-    Change, it is the only one looked at, as in `governing`."""
+    What each Change is, and whether NAMED is the only one to look at, is told by the rule
+    of the edit gate (`governing.read_change`): no file of a Change on the list of finished
+    ones is opened or looked at, and one that cannot be read may be unfinished, so it is
+    reported, never dropped. Unlike the gate this brings the caches up to date from what it
+    read, so that is read once: one that turns out to be finished is added to the list."""
     ensure_switched(root)
     unfinished: dict[str, dict[str, Any]] = {}
     unreadable: dict[str, Exception] = {}
@@ -249,18 +268,19 @@ def load_unfinished(root: Path, *, named: str | None = None
         finished = set(known)
         names = names_not_finished(root, known)
         for change_id in sorted(names, key=lambda name: name != named):
-            try:
-                current = _current_summary(root, change_id, store=locked)
-            except (OSError, ValueError) as exc:
-                unreadable[change_id] = exc
-            else:
-                if current is None:
-                    continue
-                if _finished(current[0]["state"]):
-                    finished.add(change_id)
-                    continue
-                unfinished[change_id] = current[0]
-            if change_id == named:
+            reading = read_change(root, change_id)
+            if isinstance(reading.error, OSError):
+                unreadable[change_id] = LogUnreadable(change_id, reading.error)
+            elif reading.error is not None:
+                unreadable[change_id] = reading.error
+            elif reading.finished:
+                finished.add(change_id)
+            elif reading.log is not None:
+                unfinished[change_id] = _summary_of(root, reading.log, reading.state,
+                                                     store=locked)
+            elif reading.summary is not None:
+                unfinished[change_id] = reading.summary
+            if change_id == named and reading.settles:
                 break
         if locked and finished != known:
             _write_finished(root, frozenset(finished))

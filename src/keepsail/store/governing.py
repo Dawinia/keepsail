@@ -30,15 +30,19 @@ accepted cost); no file of a Change known to be finished is opened.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from keepsail.core.active_change import pick_active_change
 from keepsail.core.paths import file_at, path_mode
 from keepsail.core.state import TERMINAL_STATES, ChangeState
 from keepsail.store import _layout, _summary
 
-__all__ = ["NotEstablished", "governing_change"]
+if TYPE_CHECKING:
+    from keepsail.core.change_log import ChangeLog
+
+__all__ = ["NotEstablished", "Reading", "governing_change", "read_change"]
 
 _ROUNDS = 8
 
@@ -55,16 +59,26 @@ class NotEstablished(RuntimeError):
 
 
 @dataclass(frozen=True)
-class _Reading:
+class Reading:
     """What one Change's records said, and the size of the log content they said it for."""
 
     size: int | None  # None: it has no log
     state: ChangeState | None = None  # None: no event was completely written
     problem: NotEstablished | None = None
+    error: Exception | None = None  # what stopped the log from being read or folded
+    # Where the state is from: the current summary, else the log that was read.
+    summary: dict[str, Any] | None = None
+    log: ChangeLog | None = None
 
     @property
     def finished(self) -> bool:
         return self.state is not None and self.state.current_state in TERMINAL_STATES
+
+    @property
+    def settles(self) -> bool:
+        """Whether nothing else needs to be looked at when this Change was named: it is
+        unfinished, or it cannot be told whether it is."""
+        return self.problem is not None or (self.state is not None and not self.finished)
 
 
 def governing_change(root: Path, *, designated: str | None = None) -> ChangeState | None:
@@ -78,21 +92,21 @@ def governing_change(root: Path, *, designated: str | None = None) -> ChangeStat
     named = designated or os.environ.get("KEEPSAIL_CHANGE_ID")
     _require_switched(root)
     finished = _summary.read_finished(root) or frozenset()
-    readings: dict[str, _Reading] = {}
+    readings: dict[str, Reading] = {}
     for _ in range(_ROUNDS):
         names = _names(root, finished)
         if named in names:
             assert named is not None
             if named not in readings:
-                readings[named] = _read(root, named)
+                readings[named] = _state_only(root, named)
             reading = readings[named]
             if reading.problem is not None:
                 raise reading.problem
-            if reading.state is not None and not reading.finished:
+            if reading.settles:
                 return reading.state
         for name in names:
             if name not in readings:
-                readings[name] = _read(root, name)
+                readings[name] = _state_only(root, name)
         # The instant the answer is for: every reading below is checked against it.
         present = _names(root, finished)
         moved = [name for name in present
@@ -104,7 +118,12 @@ def governing_change(root: Path, *, designated: str | None = None) -> ChangeStat
     raise NotEstablished("the Changes kept changing while they were read", "Try again.")
 
 
-def _pick(readings: list[_Reading]) -> ChangeState | None:
+def _state_only(root: Path, change_id: str) -> Reading:
+    """The reading without the content it is from, which is not kept for every Change."""
+    return replace(read_change(root, change_id), summary=None, log=None)
+
+
+def _pick(readings: list[Reading]) -> ChangeState | None:
     for reading in readings:
         if reading.problem is not None:
             raise reading.problem
@@ -158,20 +177,23 @@ def _log_size(path: Path) -> int | None:
         return None
 
 
-def _read(root: Path, change_id: str) -> _Reading:
-    """One Change's state from its current summary, else from its log. Writes nothing."""
+def read_change(root: Path, change_id: str) -> Reading:
+    """One Change's state from its current summary, else from its log. Writes nothing.
+
+    The one rule for what a Change that is not on the list of finished ones is: the gate
+    and every command about the current work (`_index.load_unfinished`) use it."""
     shown = f".harness/changes/{change_id}/events.jsonl"
     try:
         path = _layout.change_log(root, change_id)
         size = _log_size(path)
         if size is None:
             if path_mode(_layout.change_summary(root, change_id), follow=False) is None:
-                return _Reading(None)
+                return Reading(None)
             # A summary is only ever written after its log: look once more, in case
             # both appeared since.
             size = _log_size(path)
             if size is None:
-                return _Reading(None, problem=NotEstablished(
+                return Reading(None, problem=NotEstablished(
                     f"Change {change_id!r} has a summary but its log {shown} is gone",
                     "Restore the log, or remove that Change's directory if it was "
                     "dropped on purpose.", change_id))
@@ -179,31 +201,31 @@ def _read(root: Path, change_id: str) -> _Reading:
         if summary is not None and summary["log_size"] == size:
             state = _summary.decode_state(change_id, summary["state"])
             if state is not None:
-                return _Reading(size, state)
+                return Reading(size, state, summary=summary)
         from keepsail.core.change_log import ChangeLog
         from keepsail.core.reducer import derive_state
 
         log = ChangeLog(root, change_id, path.read_bytes(), present=True)
         states = derive_state(log)
     except Exception as exc:  # whatever stops the log from being read or folded
-        return _Reading(None, problem=NotEstablished(
+        return Reading(None, problem=NotEstablished(
             f"the log of Change {change_id!r}, {shown}, cannot be read "
-            f"({type(exc).__name__}: {exc})", _way_out(root, change_id), change_id))
+            f"({type(exc).__name__}: {exc})", _way_out(root, change_id), change_id), error=exc)
     if not log.begun:
-        return _Reading(log.size)  # the first write stopped before its line was whole
+        return Reading(log.size, log=log)  # the first write stopped before its line was whole
     state = states.get(change_id)
     if state is None and any(line.strip() for line in log.content.split(b"\n")[:-1]):
-        return _Reading(log.size, problem=NotEstablished(
+        return Reading(log.size, problem=NotEstablished(
             f"the log of Change {change_id!r}, {shown}, holds complete lines but no "
             "event of that Change",
-            "Restore that log; `keepsail state verify` lists what is wrong.", change_id))
+            "Restore that log; `keepsail state verify` lists what is wrong.", change_id), log=log)
     others = sorted(set(states) - {change_id})
     if others:
-        return _Reading(log.size, problem=NotEstablished(
+        return Reading(log.size, problem=NotEstablished(
             f"the log of Change {change_id!r}, {shown}, also holds events of {others[0]!r}",
             "Two Changes share that log, which can happen where file names ignore case; keep "
-            "only the events of one there.", change_id))
-    return _Reading(log.size, state)
+            "only the events of one there.", change_id), log=log)
+    return Reading(log.size, state, log=log)
 
 
 def _way_out(root: Path, change_id: str) -> str:
@@ -216,7 +238,7 @@ def _way_out(root: Path, change_id: str) -> str:
     return "Make that log readable again or restore it."
 
 
-def _moved(root: Path, change_id: str, reading: _Reading) -> bool:
+def _moved(root: Path, change_id: str, reading: Reading) -> bool:
     """Whether the Change's log is no longer the content READING is about."""
     if reading.finished or reading.problem is not None:
         return False

@@ -588,7 +588,7 @@ def test_only_the_named_change_is_looked_at(tmp_path: Path) -> None:
 def _while_reading(monkeypatch: pytest.MonkeyPatch, change_id: str,
                    act: Callable[[], object], *, times: int = 1) -> None:
     """Run ACT right after CHANGE_ID was read, the first TIMES times."""
-    real = governing._read
+    real = governing.read_change
     done = {"n": 0}
 
     def reading(root: Path, name: str):  # type: ignore[no-untyped-def]
@@ -598,7 +598,7 @@ def _while_reading(monkeypatch: pytest.MonkeyPatch, change_id: str,
             act()
         return found
 
-    monkeypatch.setattr(governing, "_read", reading)
+    monkeypatch.setattr(governing, "read_change", reading)
 
 
 def _finish(root: Path, change_id: str) -> None:
