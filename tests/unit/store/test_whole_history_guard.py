@@ -6,9 +6,9 @@ command about the current work uses `changes.governing_change` or
 `changes.load_summary`. ALLOWED names every use there is; a new one fails here until
 someone decides that its question really is about the past Changes.
 
-The scan recognizes a call by the called name or the last name of its attribute, and
-`refresh` when it is given the workspace alone. A function reached under another name, or
-passed on without being called, is left to review.
+The scan recognizes a call by the called name or the last name of its attribute. `refresh`
+counts unless the call plainly is about one Change: a Change id is given and `full` is not.
+A function reached under another name, or passed on without being called, is left to review.
 """
 from __future__ import annotations
 
@@ -35,6 +35,14 @@ ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
 }
 
 
+def _refreshes_everything(call: ast.Call) -> bool:
+    given = {kw.arg: kw.value for kw in call.keywords}
+    change_id = call.args[1] if len(call.args) > 1 else given.get("change_id")
+    unclear = None in given or any(isinstance(arg, ast.Starred) for arg in call.args)
+    return (unclear or "full" in given or change_id is None
+            or (isinstance(change_id, ast.Constant) and change_id.value is None))
+
+
 def scan(source: str) -> list[str]:
     """The whole-history functions called in SOURCE, once per call."""
     found = []
@@ -43,9 +51,7 @@ def scan(source: str) -> list[str]:
             continue
         name = (node.func.id if isinstance(node.func, ast.Name)
                 else node.func.attr if isinstance(node.func, ast.Attribute) else None)
-        everything = (name == "refresh" and len(node.args) == 1
-                      and not any(kw.arg == "change_id" for kw in node.keywords))
-        if name in WHOLE_HISTORY or everything:
+        if name in WHOLE_HISTORY or (name == "refresh" and _refreshes_everything(node)):
             found.append(str(name))
     return found
 
@@ -70,6 +76,14 @@ def test_only_the_named_commands_read_the_whole_history() -> None:
     "changes.load_change_index(root)",
     "changes.refresh(root)",
     "changes.refresh(root, full=True)",
+    "changes.refresh(root=root)",
+    "changes.refresh(root, slug, full=True)",
+    "changes.refresh(root, change_id=slug, full=full)",
+    "changes.refresh(root, None)",
+    "changes.refresh(root, change_id=None, after=log)",
+    "changes.refresh(*args)",
+    "changes.refresh(root, **options)",
+    "changes.load_summaries(root=root)",
 ])
 def test_counterexample_is_caught(snippet: str) -> None:
     assert len(scan(snippet)) == 1
@@ -81,6 +95,7 @@ def test_counterexample_is_caught(snippet: str) -> None:
     "changes.governing_change(root)",
     "changes.refresh(root, slug, after=log)",
     "changes.refresh(root, change_id=slug)",
+    "changes.refresh(root=root, change_id=slug, after=log)",
 ])
 def test_reading_what_was_asked_for_passes(snippet: str) -> None:
     assert scan(snippet) == []

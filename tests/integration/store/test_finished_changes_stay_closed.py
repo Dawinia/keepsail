@@ -76,7 +76,10 @@ BROKEN = [_missing, _damaged, _incomplete]
 
 @contextmanager
 def _touched(root: Path) -> Iterator[set[str]]:
-    """The Changes whose directory, or anything in it, is opened, listed or stat'ed."""
+    """The Changes whose directory, or anything in it, is opened, listed or stat'ed.
+
+    A `stat` through an `os.DirEntry` is not seen; keepsail uses those only to list the
+    names, after leaving out the finished ones."""
     base = os.path.join(os.path.abspath(_layout.changes_dir(root)), "")
     names: set[str] = set()
 

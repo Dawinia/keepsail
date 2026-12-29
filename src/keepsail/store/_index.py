@@ -104,7 +104,8 @@ def keep_what_was_read(root: Path, finished: Iterable[str],
                        folded: Mapping[str, ChangeLog] | None = None) -> None:
     """Add the Changes read as FINISHED to the list and store the summaries of the FOLDED
     logs, so the next command need not read them again. Nothing is locked or written when
-    there is nothing to add. Only caches: whatever fails here fails no command."""
+    there is nothing to add. Only caches: whatever fails here fails no command; like every
+    refresh it waits while another process holds the state lock."""
     new, folded = frozenset(finished), folded or {}
     if not new and not folded:
         return
