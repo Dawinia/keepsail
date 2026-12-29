@@ -10,7 +10,7 @@ import pytest
 from click.testing import CliRunner, Result
 
 from keepsail.cli import main
-from keepsail.store import _layout, changes
+from keepsail.store import _layout, changes, history
 from tests.change_logs import append_raw, event_line, seed
 
 NEW_RECORD = ("knowledge", "new", "some-record", "--text", "text", "--authority", "guidance",
@@ -116,7 +116,7 @@ def test_status_survives_another_change_whose_log_a_listing_cannot_read(
 def _log_content_unreadable(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The Change can be chosen (its summary is current), then its log cannot be read."""
     log = seed(root, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(root)
+    history.load_summaries(root)
     real = Path.read_bytes
 
     def denied(self: Path) -> bytes:
@@ -197,7 +197,7 @@ def test_status_of_a_named_change_leaves_the_others_alone(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("fine", "other"):
         seed(tmp_path, name, "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     summary = _layout.change_summary(tmp_path, "other")
     summary.unlink()
     monkeypatch.setenv("KEEPSAIL_CHANGE_ID", "fine")

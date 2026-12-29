@@ -15,7 +15,7 @@ import pytest
 
 from keepsail.daemon import hook_entry
 from keepsail.gates.decisions import SUGGESTIONS
-from keepsail.store import _layout, changes
+from keepsail.store import _layout, changes, history
 from tests.change_logs import append_raw, seed, value
 
 ISSUE_179_SOURCE = "src/x.py"
@@ -127,7 +127,7 @@ def test_a_change_whose_state_cannot_be_established_blocks(
         in_workspace: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str], mode: str) -> None:
     log = seed(in_workspace, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(in_workspace)
+    history.load_summaries(in_workspace)
     log.unlink()  # its summary still says it exists
     reason = _blocked(mode, _run(monkeypatch, capsys, mode))
     assert "'c1'" in reason and "cannot be established" in reason
@@ -167,7 +167,7 @@ def test_a_former_log_not_switched_from_blocks(
 
 def test_scratch_of_the_unreadable_change_stays_writable(in_workspace: Path) -> None:
     log = seed(in_workspace, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(in_workspace)
+    history.load_summaries(in_workspace)
     log.unlink()
     scratch = in_workspace / ".harness" / "scratch"
     (scratch / "c1").mkdir(parents=True)
@@ -351,12 +351,12 @@ def test_bypass_public_evidence(knowledge_workspace, monkeypatch, links):
     payloads = [row["payload"] for row in snapshot["lifecycle"] if row["type"] == "gate_bypassed"]
     assert payloads == [{} for _ in range(len(cases) + 1)]
     restored = [parse_event_line(line) for line in expand_snapshot(snapshot)]
-    for history in (events(), restored):
-        assert gate_bypass_disclosure(history) == {
+    for stream in (events(), restored):
+        assert gate_bypass_disclosure(stream) == {
             "bypassed": len(cases) + 1, "disclosed": 1, "undisclosed": 1,
             "reasons": ["maintenance"],
         }
-        assert all(e.payload == {} for e in history if e.type == "gate_bypassed")
+        assert all(e.payload == {} for e in stream if e.type == "gate_bypassed")
     for public in ("".join(value(root, "change-a").lines), json.dumps(snapshot)):
         for marker in ("private-tool", "private-target.txt", "name@example.org", "after.txt",
                        json.dumps(str(root))[1:-1]):
@@ -373,7 +373,7 @@ def test_a_bypass_with_no_unfinished_change_bypasses_nothing(
 
 
 def _target_unknown(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
-    changes.refresh(root)
+    history.load_summaries(root)
     _layout.change_log(root, "c1").unlink()
     return "NOT recorded"
 
@@ -381,7 +381,7 @@ def _target_unknown(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
 def _log_unreadable(root: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     """Its summary is current, so it is the governing Change, but validating the append
     needs the content of its log."""
-    changes.refresh(root)
+    history.load_summaries(root)
     real = Path.read_bytes
 
     def denied(self: Path) -> bytes:
@@ -463,7 +463,7 @@ def test_the_bypass_is_not_written_to_another_change(
         capsys: pytest.CaptureFixture[str]) -> None:
     seed(in_workspace, "other", "IMPLEMENTATION_IN_PROGRESS")
     broken = seed(in_workspace, "c1", "INTENT_DECLARED", at="2026-07-03T00:00:00Z")
-    changes.refresh(in_workspace)
+    history.load_summaries(in_workspace)
     broken.unlink()
     _disable(in_workspace)
     assert "NOT recorded" in _told("claude-code", _run(monkeypatch, capsys, "claude-code"))

@@ -42,7 +42,7 @@ from keepsail.exit_codes import (
     EXIT_NO_CONFIG,
     EXIT_OK,
 )
-from keepsail.store import _layout, changes
+from keepsail.store import _layout, changes, history
 from tests.change_logs import all_lines
 
 # --------------------------------------------------------------------------- #
@@ -85,7 +85,7 @@ def _drive_to_ready_to_merge(root: Path, change_id: str) -> None:
     ]
     for evt_type, payload in sequence:
         changes.emit(root, _evt(change_id, evt_type, payload))
-    changes.refresh(root)
+    history.load_summaries(root)
 
 
 def _read_events(root: Path) -> list[dict[str, Any]]:

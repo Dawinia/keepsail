@@ -184,7 +184,8 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    from keepsail.store.changes import index_state, load_summaries, load_summary
+    from keepsail.store.changes import index_state, load_summary
+    from keepsail.store.history import load_summaries
 
     # `--all` reads each Change's derived summary only (plan C1.2), no Change named the
     # governing one's; `status <change>` reads that Change's own log.

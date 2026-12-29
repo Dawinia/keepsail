@@ -21,7 +21,7 @@ from keepsail.core.review_evidence import evidence_digest
 from keepsail.core.subject_builder import make_code_subject
 from keepsail.core.ulid import new_event_id
 from keepsail.sensors import Activity, WorkspaceContext
-from keepsail.store import changes
+from keepsail.store import changes, history
 from tests.change_logs import derive_all
 from tests.change_logs import log as change_log
 
@@ -485,7 +485,7 @@ def test_external_plan_and_code_evidence_drive_only_matching_subjects(tmp_path: 
     assert imported_code.exit_code == 0, imported_code.output
     assert derive_all(root)["c"].current_state == "READY_TO_MERGE"
 
-    changes.refresh(root)
+    history.load_summaries(root)
     assert derive_all(root)["c"].evidence_references
 
 

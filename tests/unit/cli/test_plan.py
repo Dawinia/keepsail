@@ -30,7 +30,7 @@ from keepsail.core.events import Actor, Event
 from keepsail.core.reducer import derive_state
 from keepsail.core.ulid import new_event_id
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
-from keepsail.store import changes
+from keepsail.store import changes, history
 from tests.change_logs import all_lines, derive_all
 
 
@@ -48,7 +48,7 @@ def _seed(ws: Path, slug: str, *types: str) -> None:
                 payload={},
             )
         )
-    changes.refresh(ws)
+    history.load_summaries(ws)
 
 
 def _state(ws: Path, slug: str) -> str | None:

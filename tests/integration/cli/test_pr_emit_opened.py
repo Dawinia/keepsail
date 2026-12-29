@@ -55,7 +55,7 @@ from keepsail.exit_codes import (
     EXIT_NO_CONFIG,
     EXIT_OK,
 )
-from keepsail.store import changes
+from keepsail.store import changes, history
 from tests.change_logs import all_lines
 
 # Mock at the SENSOR import site (Phase 12 pattern): the dispatcher
@@ -489,7 +489,7 @@ def test_invalid_slug_exits_1_before_emit(tmp_path: Path) -> None:
     assert "invalid change" in err
     assert "feature/foo" in err
     # No event file should have been touched (gate fires before the store append).
-    assert all(not log.content.strip() for log in changes.read_all(tmp_path))
+    assert all(not log.content.strip() for log in history.read_all(tmp_path))
 
 
 def test_decorator_derives_metadata_from_the_appended_value(tmp_path: Path) -> None:

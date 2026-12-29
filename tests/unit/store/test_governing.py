@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from keepsail.core.reducer import derive_state
-from keepsail.store import _layout, changes, governing
+from keepsail.store import _layout, changes, governing, history
 from keepsail.store._summary import sealed
 from keepsail.store.governing import NotEstablished, governing_change
 from tests.change_logs import EVENTS_TO, append_raw, event_line, seed, value
@@ -77,7 +77,7 @@ def test_only_finished_changes(tmp_path: Path, cached: bool) -> None:
     seed(tmp_path, "a", "ARCHIVED")
     seed(tmp_path, "b", "ABANDONED")
     if cached:
-        changes.refresh(tmp_path)
+        history.load_summaries(tmp_path)
     assert governing_change(tmp_path) is None
 
 
@@ -92,9 +92,9 @@ def test_a_directory_without_a_complete_event_is_not_a_change(
     if content is not None:
         append_raw(tmp_path, "c1", content)
     if cached:
-        changes.refresh(tmp_path)
+        history.load_summaries(tmp_path)
     assert governing_change(tmp_path) is None
-    assert changes.load_change_index(tmp_path) == {}
+    assert history.load_change_index(tmp_path) == {}
     seed(tmp_path, "c2", "PLAN_REJECTED")
     assert _id(tmp_path) == "c2"
 
@@ -106,7 +106,7 @@ def test_a_directory_without_a_complete_event_is_not_a_change(
 def test_every_unfinished_state(tmp_path: Path, state: str, cached: bool) -> None:
     seed(tmp_path, "c1", state, plan_artifacts=["docs/plans/c.md"])
     if cached:
-        changes.refresh(tmp_path)
+        history.load_summaries(tmp_path)
     found = governing_change(tmp_path)
     assert found is not None and found.current_state == state
     assert found == derive_state(value(tmp_path, "c1"))["c1"]
@@ -195,7 +195,7 @@ LIST_FAULTS: dict[str, Callable[[Path], object]] = {
 def test_unusable_caches_change_nothing(tmp_path: Path, fault: str, listed: str) -> None:
     seed(tmp_path, "c1", "PLAN_REJECTED", plan_artifacts=["docs/plans/c.md"])
     seed(tmp_path, "done", "ARCHIVED", at="2026-07-03T00:00:00Z")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     SUMMARY_FAULTS[fault](tmp_path)
     LIST_FAULTS[listed](tmp_path)
     found = governing_change(tmp_path)
@@ -208,12 +208,12 @@ def test_a_malformed_claim_to_be_finished_does_not_reach_the_list(tmp_path: Path
     from keepsail.store._summary import SUMMARY_FIELDS
 
     seed(tmp_path, "c1", "PLAN_REJECTED")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     summary = _summary(tmp_path)
     slim = {name: summary["state"][name] for name in SUMMARY_FIELDS}
     _write_summary(tmp_path, {**summary, "state": {
         **slim, "current_state": "ABANDONED", "framework": "WAT"}})
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     assert _id(tmp_path) == "c1"
 
 
@@ -221,7 +221,7 @@ def test_a_malformed_claim_to_be_finished_does_not_reach_the_list(tmp_path: Path
 
 def test_an_event_whose_refresh_never_ran(tmp_path: Path) -> None:
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     append_raw(tmp_path, "c1", event_line("c1", "implementation_complete"))
     found = governing_change(tmp_path)
     assert found is not None and found.current_state == "AWAITING_CODE_REVIEW"
@@ -241,7 +241,7 @@ def test_a_first_write_cut_off_after_any_byte(tmp_path: Path) -> None:
 
 def test_a_last_event_that_stopped_half_way(tmp_path: Path) -> None:
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     append_raw(tmp_path, "c1", event_line("c1", "implementation_complete")[:40])
     found = governing_change(tmp_path)
     assert found is not None and found.current_state == "IMPLEMENTATION_IN_PROGRESS"
@@ -250,7 +250,7 @@ def test_a_last_event_that_stopped_half_way(tmp_path: Path) -> None:
 @pytest.mark.parametrize("summary_written", [True, False])
 def test_a_finishing_event_not_yet_in_the_list(tmp_path: Path, summary_written: bool) -> None:
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     before = _layout.finished_changes(tmp_path).read_bytes()
     append_raw(tmp_path, "c1", event_line("c1", "intent_abandoned"))
     if summary_written:
@@ -267,7 +267,7 @@ def test_an_unreadable_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                            summary: str | None, listed: str) -> None:
     """A current summary does not stand in for a log that cannot be read."""
     log = seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     if summary is not None:
         SUMMARY_FAULTS[summary](tmp_path)
     LIST_FAULTS[listed](tmp_path)
@@ -282,7 +282,7 @@ def test_an_unreadable_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 
 def test_a_log_that_is_gone_while_its_summary_is_not(tmp_path: Path) -> None:
     log = seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     log.unlink()
     with pytest.raises(NotEstablished, match=r"has a summary but its log .* is gone"):
         governing_change(tmp_path)
@@ -310,7 +310,7 @@ def test_a_log_two_changes_share(tmp_path: Path, cached: bool) -> None:
     append_raw(tmp_path, "foo", event_line("Foo", "intent_declared")
                + event_line("foo", "intent_declared") + event_line("foo", "intent_abandoned"))
     if cached:
-        changes.refresh(tmp_path)
+        history.load_summaries(tmp_path)
         changes.refresh(tmp_path, "foo")
     with pytest.raises(NotEstablished, match="also holds events of 'Foo'"):
         governing_change(tmp_path)
@@ -322,11 +322,11 @@ def test_a_summary_an_older_release_wrote_for_a_shared_log(tmp_path: Path) -> No
 
     append_raw(tmp_path, "foo", event_line("Foo", "intent_declared")
                + event_line("foo", "intent_declared") + event_line("foo", "intent_abandoned"))
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     old = state_record(derive_state(value(tmp_path, "foo"))["foo"])
     assert old["current_state"] == "ABANDONED"
     _write_summary(tmp_path, {**_summary(tmp_path, "foo"), "state": old}, "foo")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     changes.refresh(tmp_path, "foo")
     with pytest.raises(NotEstablished, match="also holds events of 'Foo'"):
         governing_change(tmp_path)
@@ -398,7 +398,7 @@ def test_every_field_of_a_summary_is_decoded(tmp_path: Path) -> None:
 
     seed(tmp_path, "c1", "PLAN_REJECTED")
     append_raw(tmp_path, "c1", event_line("c1", "gate_bypassed"))
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     job = {"name": "lint", "run_id": 1, "url": "u", "head_sha": "h", "conclusion": "success",
            "status": "completed", "workflow_run_id": 2}
     ci = _conclusions(
@@ -457,7 +457,7 @@ def test_a_former_log_that_cannot_be_looked_at_is_not_absent(
 def test_a_summary_that_cannot_be_looked_at_is_not_absent(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed(tmp_path, "c1", "PLAN_REJECTED")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     _layout.change_log(tmp_path, "c1").unlink()
     _cannot_stat(monkeypatch, _layout.change_summary(tmp_path, "c1"))
     with pytest.raises(NotEstablished, match="access denied"):
@@ -498,7 +498,7 @@ def test_a_finished_change_is_not_needed_any_more(tmp_path: Path,
     """Once in the list, what becomes of its files does not matter."""
     log = seed(tmp_path, "done", "ARCHIVED")
     seed(tmp_path, "c1", "PLAN_REJECTED")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     _deny(monkeypatch, log)
     assert _id(tmp_path) == "c1"
 
@@ -561,7 +561,7 @@ def test_the_named_one_while_unfinished_else_the_most_recently_active(
         cached: bool) -> None:
     _three(tmp_path)
     if cached:
-        changes.refresh(tmp_path)
+        history.load_summaries(tmp_path)
     if named is not None:
         assert _id(tmp_path, designated=named) == expected
         monkeypatch.setenv("KEEPSAIL_CHANGE_ID", named)
@@ -672,13 +672,13 @@ def test_answers_while_the_caches_are_rebuilt(tmp_path: Path) -> None:
 
     seed(tmp_path, "c1", "PLAN_REJECTED")
     seed(tmp_path, "done", "ARCHIVED", at="2026-07-03T00:00:00Z")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
 
     def rebuild() -> None:
         for _ in range(20):
             for cid in ("c1", "done"):
                 _layout.change_summary(tmp_path, cid).write_text("{", encoding="utf-8")
-            changes.refresh(tmp_path)
+            history.load_summaries(tmp_path)
 
     def ask() -> set[tuple[str, str]]:
         answers = set()
@@ -715,7 +715,7 @@ def test_the_files_opened_do_not_grow_with_finished_changes(
             append_raw(root, f"done-{n}", event_line(f"done-{n}", "intent_declared")
                        + event_line(f"done-{n}", "intent_abandoned"))
         seed(root, "c1", "IMPLEMENTATION_IN_PROGRESS")
-        changes.refresh(root)
+        history.load_summaries(root)
         opened.append(_opened(root, monkeypatch))
         _layout.finished_changes(root).unlink()
         assert _id(root) == "c1"

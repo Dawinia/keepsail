@@ -19,7 +19,7 @@ from keepsail.core.completion_transaction import (
 from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Actor, Event, EventSchemaError, serialize_event
 from keepsail.core.reducer import derive_state
-from keepsail.store import changes
+from keepsail.store import changes, history
 from keepsail.store._writer import ChangeWriter
 from tests.change_logs import as_log
 
@@ -129,7 +129,7 @@ def test_event_log_and_state_cache_include_transaction_events(tmp_path: Path):
     (tmp_path / _LOG).parent.mkdir(parents=True)
     (tmp_path / _LOG).write_bytes(_prefix() + encode_completion(pair()))
     summary = (tmp_path / _LOG).with_name("summary.json")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     assert json.loads(summary.read_text(encoding="utf-8"))["state"]["last_event_id"] == "two"
     runner = CliRunner()
     result = runner.invoke(main, ["--workspace", str(tmp_path), "--json", "event", "log"])

@@ -24,7 +24,8 @@ from keepsail.engineering.value_report import (
     build_value_report_from_summaries,
 )
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK
-from keepsail.store.changes import index_state, load_index
+from keepsail.store.changes import index_state
+from keepsail.store.history import load_index
 
 
 def _fmt_tokens(n: int | None) -> str:

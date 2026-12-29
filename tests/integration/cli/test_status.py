@@ -189,7 +189,7 @@ def test_status_shows_next_step_for_blocking_state(tmp_path: Path) -> None:
 def _seed_awaiting_plan_review(tmp_path: Path, slug: str) -> None:
     from keepsail.core.events import Actor, Event
     from keepsail.core.ulid import new_event_id
-    from keepsail.store import changes
+    from keepsail.store import changes, history
 
     for t in ("intent_declared", "plan_ready"):
         changes.emit(
@@ -201,13 +201,13 @@ def _seed_awaiting_plan_review(tmp_path: Path, slug: str) -> None:
                 framework="plain", payload={},
             )
         )
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
 
 
 def _seed_awaiting_code_review(tmp_path: Path, slug: str) -> None:
     from keepsail.core.events import Actor, Event
     from keepsail.core.ulid import new_event_id
-    from keepsail.store import changes
+    from keepsail.store import changes, history
 
     for t in (
         "intent_declared",
@@ -226,7 +226,7 @@ def _seed_awaiting_code_review(tmp_path: Path, slug: str) -> None:
                 framework="plain", payload={},
             )
         )
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
 
 
 def test_status_pending_review_without_historical_governance(tmp_path: Path) -> None:

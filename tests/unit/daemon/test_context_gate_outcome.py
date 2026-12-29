@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from keepsail.store import changes
+from keepsail.store import history
 from tests.change_logs import append_raw, event_line, seed, value
 
 SESSION = "bound-session"
@@ -181,5 +181,5 @@ def test_a_bound_change_that_finished_still_governs_its_session(
     """The edit is blocked on the finished Change; the later one is not chosen instead."""
     mode, run = bound
     append_raw(tmp_path, "change-a", event_line("change-a", "intent_abandoned"))
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     assert _blocked(mode, run())

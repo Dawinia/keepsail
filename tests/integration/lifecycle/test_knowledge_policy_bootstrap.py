@@ -20,7 +20,7 @@ from keepsail.core.recognition import recognition_policy_digest
 from keepsail.core.reducer import derive_state
 from keepsail.core.subject_builder import make_code_subject
 from keepsail.engineering.attestation import parse_name_status, verify_attestations
-from keepsail.store import _layout, changes
+from keepsail.store import _layout, changes, history
 from tests.change_logs import all_bytes, as_log
 from tests.change_logs import log as change_log
 from tests.unit.core.test_knowledge import Workspace, git, policy
@@ -229,7 +229,7 @@ def test_first_candidate_completes_normal_delivery_without_authority(tmp_path, b
     w.cli("implementation", "start", "change-b")
     candidate.unlink()
     w.cli("knowledge", "show", code=3)
-    for change_id in changes.change_ids(tmp_path):
+    for change_id in history.change_ids(tmp_path):
         _layout.change_log(tmp_path, change_id).unlink()
     (tmp_path / ".harness/state.yaml").unlink(missing_ok=True)
     verdict = verify_attestations(tmp_path, diff, base=inactive_base, head="HEAD")

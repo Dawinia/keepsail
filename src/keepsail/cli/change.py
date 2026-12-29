@@ -52,7 +52,7 @@ from keepsail.core.slug import SlugError, validate_slug
 from keepsail.core.state import STATES, TERMINAL_STATES, ChangeState
 from keepsail.core.ulid import new_event_id
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
-from keepsail.store import changes
+from keepsail.store import changes, history
 from keepsail.store.changes import ChangeLog, LogSwitchError, LogUnreadable, NotEstablished
 
 # v0.1 default recent-event window for `change resume`. The number 20 mirrors
@@ -263,7 +263,7 @@ def list_cmd(
         derived = {cid: changes.index_state(s["state"]) for cid, s in unfinished.items()
                    if isinstance(s["state"], dict)}
     else:
-        derived = changes.load_change_index(root)
+        derived = history.load_change_index(root)
     rows = []
     for _cid, cs in derived.items():
         if state_filter and cs.current_state != state_filter:

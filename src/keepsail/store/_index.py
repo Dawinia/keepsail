@@ -1,6 +1,7 @@
 """Writing the derived caches of the Change records: private to `keepsail.store`.
 
-Public through `keepsail.store.changes` (plan C1.2 of the delivery-cost redesign).
+Public through `keepsail.store.changes` (one Change, the current work) and
+`keepsail.store.history` (every Change ever made).
 
 Each Change keeps a derived cache next to its log (its summary): the log size it
 was folded at, the Change's state summary (its full derived state while
@@ -192,19 +193,14 @@ def _refresh_all(root: Path, *, full: bool) -> tuple[dict[str, dict[str, Any]], 
     return summaries, refolded
 
 
-def refresh(root: Path, change_id: str | None = None, *, full: bool = False,
-            after: ChangeLog | None = None) -> int:
-    """Bring the derived caches up to date; returns how many logs were re-folded.
+def refresh(root: Path, change_id: str, *, after: ChangeLog | None = None) -> int:
+    """Bring one Change's derived caches up to date; returns how many logs were re-folded.
 
-    With `change_id`, only that Change's log, summary and list entry are looked at
-    (a command about one Change); `after` is the log value its append returned.
-    Without it, every Change's summary is read and a stale one re-folded (a listing
-    command). `full=True` re-folds every Change log.
+    Only that Change's log, summary and list entry are looked at; `after` is the log
+    value its append returned.
     """
     ensure_switched(root)
     with exclusive_file_lock(_layout.state_lock(root)):
-        if change_id is None or full:
-            return _refresh_all(root, full=full)[1]
         if _log_size(root, change_id) is None:
             return 0
         summary, folded = _current_summary(root, change_id, after=after)
@@ -258,3 +254,11 @@ def load_summaries(root: Path) -> dict[str, dict[str, Any]]:
     ensure_switched(root)
     with exclusive_file_lock(_layout.state_lock(root)):
         return _refresh_all(root, full=False)[0]
+
+
+def rebuild(root: Path) -> int:
+    """Fold every Change's log again and rewrite its summary and the list of finished
+    Changes; returns how many logs were folded."""
+    ensure_switched(root)
+    with exclusive_file_lock(_layout.state_lock(root)):
+        return _refresh_all(root, full=True)[1]

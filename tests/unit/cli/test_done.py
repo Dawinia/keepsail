@@ -33,7 +33,7 @@ from keepsail.exit_codes import (
     EXIT_OK,
     EXIT_VALIDATION,
 )
-from keepsail.store import _layout, changes
+from keepsail.store import _layout, changes, history
 from tests.change_logs import all_lines
 from tests.unit.cli.test_verify import drifted_workspace
 
@@ -146,7 +146,7 @@ def _drive_to_in_progress(ws: Path, slug: str) -> None:
         "implementation_started",
     ):
         _emit(ws, slug, evt_type)
-    changes.refresh(ws)
+    history.load_summaries(ws)
 
 
 def _init_in_progress(ws: Path, *, yaml_text: str, slug: str = "my-change") -> None:
@@ -213,7 +213,7 @@ def test_done_wrong_state_exit_2(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir(parents=True, exist_ok=True)
     (tmp_path / ".harness" / "verification.yaml").write_text(_PASS_YAML, encoding="utf-8")
     _emit(tmp_path, "my-change", "intent_declared")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     r = CliRunner().invoke(
         main, ["--workspace", str(tmp_path), "done", "my-change"]
     )
@@ -247,7 +247,7 @@ def test_done_too_early_plan_approved_no_orphan_vp(tmp_path: Path) -> None:
     (tmp_path / ".harness" / "verification.yaml").write_text(_PASS_YAML, encoding="utf-8")
     for evt in ("intent_declared", "plan_ready", "plan_approved"):
         _emit(tmp_path, "my-change", evt)
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     r = CliRunner().invoke(
         main, ["--workspace", str(tmp_path), "done", "my-change"]
     )

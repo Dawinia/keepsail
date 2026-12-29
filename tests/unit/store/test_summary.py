@@ -10,7 +10,7 @@ from typing import Any, Literal, get_args, get_origin, get_type_hints
 import pytest
 
 from keepsail.core.state import TERMINAL_STATES, ChangeState
-from keepsail.store import _layout, _summary, changes
+from keepsail.store import _layout, _summary, changes, history
 from tests.change_logs import EVENTS_TO, seed, value
 
 
@@ -30,7 +30,7 @@ def _positions(value: object, path: tuple = ()) -> list[tuple]:
 def test_damage_at_any_depth_makes_a_summary_unusable(tmp_path: Path) -> None:
     """Most of an unfinished Change's state is payload content with no form checked here."""
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
     good = json.loads(path.read_text(encoding="utf-8"))
     row = {"status": "M", "path": "src/a.py", "old": {"mode": "100644", "blob": "b"}, "new": {}}
@@ -71,7 +71,7 @@ def test_a_summary_of_another_version_is_folded_again(
         tmp_path: Path, state: str, version: str) -> None:
     """Whatever it says, and whether or not it has a checksum (v1 had none)."""
     seed(tmp_path, "c1", state)
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
     data = json.loads(path.read_text(encoding="utf-8"))
     other = {k: v for k, v in data.items() if k != "checksum"} | {"version": version}
@@ -85,7 +85,7 @@ def test_a_summary_of_another_version_is_folded_again(
 @pytest.mark.parametrize("depth", [100, 300, 500, 900, 5000, 100_000])
 def test_a_deeply_nested_summary_is_only_unusable(tmp_path: Path, depth: int) -> None:
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
     data = json.loads(path.read_text(encoding="utf-8"))
     data["state"]["scope"] = {"files": "here"}
@@ -113,7 +113,7 @@ def test_a_written_summary_is_read_back_as_the_fold(tmp_path: Path, state: str) 
     from keepsail.core.reducer import derive_state
 
     seed(tmp_path, "c1", state, plan_artifacts=["docs/plans/c.md"])
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     stored = _summary.read_summary(tmp_path, "c1")
     assert stored is not None
     found = _summary.decode_state("c1", stored["state"])
@@ -129,7 +129,7 @@ def test_a_written_summary_is_read_back_as_the_fold(tmp_path: Path, state: str) 
 @pytest.mark.parametrize("name", _summary.STATE_FIELDS)
 def test_a_value_of_the_wrong_type_is_refused(tmp_path: Path, name: str) -> None:
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     record = json.loads(_layout.change_summary(tmp_path, "c1").read_text(encoding="utf-8"))["state"]
     assert _summary.decode_state("c1", record) is not None
     assert _summary.decode_state("c1", {**record, name: 1.5}) is None
@@ -142,7 +142,7 @@ def test_a_value_of_the_wrong_type_is_refused(tmp_path: Path, name: str) -> None
 def test_a_summary_with_another_malformed_part_is_refused(
         tmp_path: Path, field: str, bad: object) -> None:
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
     data = json.loads(path.read_text(encoding="utf-8"))
     _store(path, {**data, field: bad})
@@ -162,7 +162,7 @@ _EVENT = {"id": "e", "type": "gate_bypassed", "ts": "t", "actor": ["human", "x"]
                                         "payload": {}})])
 def test_malformed_report_facts_are_refused(tmp_path: Path, part: str, bad: object) -> None:
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
     data = json.loads(path.read_text(encoding="utf-8"))
     _store(path, {**data, "report": {**data["report"], "events": [_EVENT]}})
@@ -175,10 +175,10 @@ def test_malformed_report_facts_are_refused(tmp_path: Path, part: str, bad: obje
 def test_conclusions_status_could_not_show_are_folded_again(
         tmp_path: Path, conclusions: dict) -> None:
     seed(tmp_path, "c1", "IMPLEMENTATION_IN_PROGRESS")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     path = _layout.change_summary(tmp_path, "c1")
     data = json.loads(path.read_text(encoding="utf-8"))
     _store(path, {**data, "checks": {
         "tree": {"event_id": "e", "check_conclusions": conclusions}}})
-    assert changes.load_summaries(tmp_path)["c1"] == data
+    assert history.load_summaries(tmp_path)["c1"] == data
     assert json.loads(path.read_text(encoding="utf-8")) == data

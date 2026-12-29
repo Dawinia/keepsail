@@ -7,8 +7,23 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CONTRACTS = {"core-is-base", "core-without-store", "store-private", "core-acyclic",
-             "daemon-without-cli"}
+CONTRACTS = {"core-is-base", "core-without-store", "store-private", "history-by-name",
+             "core-acyclic", "daemon-without-cli"}
+
+HISTORY_IMPORTS = {  # file -> an import of the history module it may not have
+    "cli/on_merge.py": "from keepsail.store import history",
+    "cli/done.py": "def late():\n    from keepsail.store.history import load_summaries as past",
+    "gates/__init__.py": "import keepsail.store.history as current",
+    "store/changes.py": "from keepsail.store.history import read_all",
+}
+
+
+def _lint(source: Path, *options: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", "from importlinter.cli import lint_imports_command as c; c()",
+         "--config", str(ROOT / ".importlinter"), "--no-cache", *options],
+        cwd=source.parent, env={**os.environ, "PYTHONPATH": str(source), "PYTHONUTF8": "1"},
+        capture_output=True, text=True, encoding="utf-8")
 
 
 def test_import_contracts_hold():
@@ -16,9 +31,30 @@ def test_import_contracts_hold():
     config.read(ROOT / ".importlinter", encoding="utf-8")
     declared = {name.rsplit(":", 1)[1] for name in config.sections() if ":contract:" in name}
     assert declared == CONTRACTS
-    run = subprocess.run(
-        [sys.executable, "-c", "from importlinter.cli import lint_imports_command as c; c()",
-         "--config", str(ROOT / ".importlinter"), "--no-cache"],
-        cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONUTF8": "1"},
-        capture_output=True, text=True, encoding="utf-8")
+    run = _lint(ROOT / "src")
     assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_history_contract_catches_every_form_of_import(tmp_path):
+    # The real contract on a tree that has only the files it is about.
+    config = configparser.ConfigParser()
+    config.read(ROOT / ".importlinter", encoding="utf-8")
+    allowed = config["importlinter:contract:history-by-name"]["allowed_importers"].split()
+    source = tmp_path / "src"
+    files = {name.replace(".", "/") + ".py": "from keepsail.store import history"
+             for name in allowed}
+    files |= {"keepsail/store/history.py": "", "keepsail/store/__init__.py": "",
+              "keepsail/cli/__init__.py": "", "keepsail/__init__.py": ""}
+    for name, content in files.items():
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        (source / name).write_text(content + "\n", encoding="utf-8")
+    kept = _lint(source, "--contract", "history-by-name")
+    assert kept.returncode == 0, kept.stdout + kept.stderr
+    for name, added in HISTORY_IMPORTS.items():
+        (source / "keepsail" / name).parent.mkdir(exist_ok=True)
+        (source / "keepsail" / name).write_text(added + "\n", encoding="utf-8")
+    run = _lint(source, "--contract", "history-by-name")
+    assert run.returncode != 0
+    for name in HISTORY_IMPORTS:
+        module = "keepsail." + name.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+        assert f"{module} -> keepsail.store.history" in run.stdout, run.stdout

@@ -18,7 +18,7 @@ import pytest
 from click.testing import CliRunner
 
 from keepsail.cli import main
-from keepsail.store import _layout, changes, governing
+from keepsail.store import _layout, governing, history
 from tests.change_logs import seed
 
 OLD = ("old-0", "old-1", "old-2")
@@ -48,7 +48,7 @@ def root(tmp_path: Path) -> Path:
         seed(tmp_path, change, state)
     seed(tmp_path, "first", "PLAN_APPROVED", at="2026-07-03T00:00:00Z")
     seed(tmp_path, "second", "INTENT_DECLARED", at="2026-07-02T12:00:00Z")
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     assert _listed(tmp_path) == list(OLD)
     return tmp_path
 

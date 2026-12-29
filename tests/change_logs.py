@@ -15,7 +15,7 @@ from keepsail.core.change_log import ChangeLog
 from keepsail.core.events import Actor, Event, serialize_event
 from keepsail.core.reducer import derive_state
 from keepsail.core.ulid import new_event_id
-from keepsail.store import _layout, changes
+from keepsail.store import _layout, changes, history
 from keepsail.store._switch import ensure_switched
 
 
@@ -116,7 +116,7 @@ def write_lines(root: Path, lines: Iterable[str]) -> None:
 def derive_all(root: Path) -> dict[str, Any]:
     """Every Change's derived state, keyed by Change id."""
     states: dict[str, Any] = {}
-    for one in changes.read_all(root):
+    for one in history.read_all(root):
         states.update(derive_state(one))
     return states
 
@@ -124,11 +124,11 @@ def derive_all(root: Path) -> dict[str, Any]:
 def all_lines(root: Path) -> list[str]:
     """Every non-blank line of every Change log, one log after another."""
     out: list[str] = []
-    for one in changes.read_all(root):
+    for one in history.read_all(root):
         out.extend(line.rstrip("\r\n") for line in one.lines if line.strip())
     return out
 
 
 def all_bytes(root: Path) -> bytes:
     """The concatenated bytes of every Change log (for `unchanged` assertions)."""
-    return b"".join(one.content for one in changes.read_all(root))
+    return b"".join(one.content for one in history.read_all(root))

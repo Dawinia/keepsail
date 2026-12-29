@@ -14,11 +14,10 @@ Callers name a Change by id and get values:
   date from the value an append returned;
 - `load_unfinished(root)` — every unfinished Change, for commands about the current
   work; it leaves the finished ones closed;
-- the whole history (`change_ids`, `read_all`, `load_summaries`, `load_index`,
-  `load_change_index`): takes time in proportion to all past Changes, so only commands
-  that are asked about them may use it (`tests/unit/store/test_whole_history_guard.py`
-  names them);
 - the one-time switch from the former single log.
+
+What reads or rebuilds every Change ever made is in `keepsail.store.history`, which only
+the commands that are asked about past Changes may import. Nothing here does.
 
 Where the logs live, how they are locked and how a read stays consistent is
 decided only here (and in the private modules of this package). Consistency is
@@ -29,7 +28,7 @@ lock, and the lock order is Change-before-state, never nested.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.emit_validation import EmitPreconditionError
@@ -39,7 +38,6 @@ from keepsail.core.state import ChangeState
 from keepsail.store import _index, _layout, _writer, governing
 from keepsail.store._index import (
     index_state,
-    load_summaries,
     load_summary,
     load_unfinished,
     refresh,
@@ -73,7 +71,6 @@ __all__ = [
     "LogUnreadable",
     "NotEstablished",
     "append",
-    "change_ids",
     "emit",
     "ensure_switched",
     "governing_change",
@@ -82,14 +79,10 @@ __all__ = [
     "index_state",
     "init_runtime_area",
     "knowledge_inputs",
-    "load_change_index",
-    "load_index",
-    "load_summaries",
     "load_summary",
     "load_unfinished",
     "open_legacy_changes",
     "read",
-    "read_all",
     "read_switch_record",
     "recover_completion",
     "refresh",
@@ -192,35 +185,3 @@ def recover_completion(root: Path, change_id: str) -> ChangeLog | None:
     after the recovery (None when nothing was pending)."""
     ensure_switched(root)
     return _writer.ChangeWriter(root, change_id).recover_completion_view(change=change_id)
-
-
-def change_ids(root: Path) -> list[str]:
-    """Every Change that has a log, sorted by id (no log is read)."""
-    ensure_switched(root)
-    return _index.logged_change_ids(root)
-
-
-def read_all(root: Path) -> list[ChangeLog]:
-    """Every Change's log value, sorted by Change id (one read each).
-
-    For whole-history tools (`event` listing, `state verify`); listing commands
-    use the summaries instead.
-    """
-    return [read(root, cid) for cid in change_ids(root)]
-
-
-def load_index(root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    """(every Change's state summary, every Change log's report facts), from the
-    per-Change summaries."""
-    summaries = load_summaries(root)
-    return ({cid: s["state"] for cid, s in summaries.items() if isinstance(s["state"], dict)},
-            {cid: s["report"] for cid, s in summaries.items()})
-
-
-def load_change_index(root: Path) -> dict[str, ChangeState]:
-    """Every Change's current summary state (no fold of a log whose summary is current).
-
-    Unfinished Changes carry their full derived state; terminal ones only the
-    slim summary fields (the other fields keep their defaults).
-    """
-    return {cid: index_state(r) for cid, r in load_index(root)[0].items()}

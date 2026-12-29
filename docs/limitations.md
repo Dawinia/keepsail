@@ -65,9 +65,9 @@ number, but it opens no file of a Change already listed as finished. A finished
 Change missing from the list is read like any other; the gate itself writes
 nothing, and the next command that asks adds it to the list.
 
-**What commands about the current work do not see:** `on-merge` without `--change`,
-`status` without a Change, and `change list` with `--active` or an unfinished
-`--state` skip every Change on the list of finished ones, like the gate:
+**What commands about the current work do not see:** `on-merge` without `--change`
+or `--commit`, `status` without a Change, and `change list` with `--active` or an
+unfinished `--state` skip every Change on the list of finished ones, like the gate:
 - They do not notice that the log of a finished Change broke later.
   `keepsail state verify` checks the logs that are there; it cannot tell that a
   whole log was deleted.

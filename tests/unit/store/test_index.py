@@ -9,13 +9,15 @@ Listing commands bring every Change's caches up to date.
 import builtins
 import io
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
 from keepsail.cli import main
-from keepsail.store import _layout, changes
+from keepsail.store import _layout, changes, history
+from tests.change_logs import seed
 from tests.unit.store.test_writer import _make_event
 
 finished_path = _layout.finished_changes
@@ -34,7 +36,7 @@ def _finished(root: Path) -> list[str]:
 def test_refresh_writes_the_summary(tmp_path: Path):
     (tmp_path / ".harness").mkdir()
     changes.emit(tmp_path, _make_event("c1"))
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     assert _state(tmp_path, "c1")["current_state"] == "INTENT_DECLARED"
     assert _finished(tmp_path) == []
     assert not (tmp_path / ".harness" / "state.yaml").exists()
@@ -43,10 +45,22 @@ def test_refresh_writes_the_summary(tmp_path: Path):
 def test_refresh_without_any_change(tmp_path: Path):
     """A refresh must not fail when no Change log exists yet (a refused first emit)."""
     (tmp_path / ".harness").mkdir()
-    changes.refresh(tmp_path)
+    history.load_summaries(tmp_path)
     changes.refresh(tmp_path, "c1")
     assert _finished(tmp_path) == []
     assert not summary_path(tmp_path, "c1").exists()
+
+
+@pytest.mark.parametrize("nothing", [None, ""])
+@pytest.mark.parametrize("ask", [changes.read, changes.refresh, changes.load_summary,
+                                 changes.has_log])
+def test_a_question_about_one_change_needs_that_change(
+        tmp_path: Path, ask: Callable[..., object], nothing: str | None) -> None:
+    """An empty id is refused; it never means every Change."""
+    seed(tmp_path, "c1", "PLAN_APPROVED")
+    with pytest.raises(ValueError, match="not a usable Change id"):
+        ask(tmp_path, nothing)
+    assert not _layout.change_summary(tmp_path, "c1").exists()
 
 
 def test_refresh_serializes_multiple_calls(tmp_path: Path):
@@ -59,7 +73,7 @@ def test_refresh_serializes_multiple_calls(tmp_path: Path):
     for t in ("intent_declared", "plan_ready", "plan_approved"):
         changes.emit(tmp_path, _make_event("c1", t))
     for _ in range(3):
-        changes.refresh(tmp_path)
+        history.load_summaries(tmp_path)
     assert _state(tmp_path, "c1")["current_state"] == "PLAN_APPROVED"
 
 
@@ -141,7 +155,7 @@ def _workspace(root: Path, finished: int) -> None:
         changes.emit(root, _make_event(f"old-{n}"))
         changes.emit(root, _make_event(f"old-{n}", "intent_abandoned"))
     changes.emit(root, _make_event("x"))
-    changes.refresh(root)  # a listing refresh: every summary is current
+    history.load_summaries(root)  # a listing refresh: every summary is current
 
 
 def _work_on_x(root: Path, monkeypatch: pytest.MonkeyPatch) -> set[str]:

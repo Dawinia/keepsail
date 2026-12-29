@@ -434,9 +434,9 @@ def test_bypass_window_membership_is_keyed_by_change_and_event_id(tmp_path):
     (tmp_path / ".harness").mkdir()
     write_lines(tmp_path, [_bypass("e1", "a", "2026-07-01T00:00:00Z"),
                            _bypass("e1", "b", "2026-07-10T00:00:00Z")])
-    from keepsail.store import changes
+    from keepsail.store import history
 
-    report = build_value_report(changes.read_all(tmp_path), since="2026-07-05", until=None,
+    report = build_value_report(history.read_all(tmp_path), since="2026-07-05", until=None,
                                 workspace_root=tmp_path)
     assert report.undisclosed_bypasses == 1
 
@@ -495,19 +495,19 @@ def _rich_lines() -> list[str]:
 
 def _files(root: Path, lines: list[str]) -> list:
     """The per-Change log values of these lines."""
-    from keepsail.store import changes
+    from keepsail.store import history
     from tests.change_logs import write_lines
 
     (root / ".harness").mkdir(parents=True)
     write_lines(root, lines)
-    return changes.read_all(root)
+    return history.read_all(root)
 
 
 def test_retired_review_records_do_not_stop_the_report(tmp_path):
     """No promise about the numbers of such a log; the report still reads it, and a
     summary an earlier version wrote, which also has facts of these records."""
     from keepsail.engineering.value_report import build_value_report_from_summaries
-    from keepsail.store.changes import load_index
+    from keepsail.store.history import load_index
 
     logs = _files(tmp_path, [*_rich_lines(), *_retired_lines()])
     _, summaries = load_index(tmp_path)
@@ -528,7 +528,7 @@ def test_retired_review_records_do_not_stop_the_report(tmp_path):
 def test_a_rejected_code_review_folds_to_the_same_facts_as_before(tmp_path):
     """The report summary keeps its version, so what a log without records of the
     retired review rounds folds to must stay what it was."""
-    from keepsail.store.changes import load_index
+    from keepsail.store.history import load_index
 
     _files(tmp_path, [
         _ev("i1", "a", "2026-07-01T00:00:00Z", "intent_declared"),
@@ -550,8 +550,8 @@ def test_report_summaries_reproduce_the_report_over_full_logs(tmp_path):
     from keepsail.core.completion_transaction import encode_completion
     from keepsail.core.events import Actor, Event
     from keepsail.engineering.value_report import build_value_report_from_summaries
-    from keepsail.store import changes
-    from keepsail.store.changes import load_index
+    from keepsail.store import history
+    from keepsail.store.history import load_index
     from tests.change_logs import log, write_lines
 
     (tmp_path / ".harness").mkdir()
@@ -570,7 +570,7 @@ def test_report_summaries_reproduce_the_report_over_full_logs(tmp_path):
     assert set(summaries) == {"a", "b", "c"}
     for since, until in [(None, None), ("2026-07-03", None), (None, "2026-07-04"),
                          ("2026-07-04", "2026-07-05"), ("2026-07-07", "2026-07-31")]:
-        full = build_value_report(changes.read_all(tmp_path), since=since, until=until,
+        full = build_value_report(history.read_all(tmp_path), since=since, until=until,
                                   workspace_root=tmp_path)
         compact = build_value_report_from_summaries(summaries, since=since, until=until,
                                                     workspace_root=tmp_path)

@@ -31,7 +31,7 @@ from keepsail.exit_codes import (
     EXIT_OK,
     EXIT_VALIDATION,
 )
-from keepsail.store import changes
+from keepsail.store import changes, history
 from tests.change_logs import all_lines
 
 # A verification.yaml with baseline disabled (keeps fixtures simple — no
@@ -121,7 +121,7 @@ def _drive_to_in_progress(ws: Path, slug: str) -> None:
                 payload={},
             )
         )
-    changes.refresh(ws)
+    history.load_summaries(ws)
 
 
 def _read_event_types(ws: Path) -> list[str]:
@@ -208,7 +208,7 @@ def drifted_workspace(ws: Path) -> str:
                                timestamp="2026-05-29T00:00:00Z",
                                actor=Actor(type="human", identifier="cli"), framework="plain",
                                payload=payload))
-    changes.refresh(ws)
+    history.load_summaries(ws)
     return f"main (local branch) at {git('rev-parse', 'main')[:12]}"
 
 
@@ -808,7 +808,7 @@ def _drive_openspec_in_progress(ws: Path, slug: str) -> None:
                 payload={},
             )
         )
-    changes.refresh(ws)
+    history.load_summaries(ws)
 
 
 def test_verify_resolves_spec_path_for_openspec_change(tmp_path: Path) -> None:
