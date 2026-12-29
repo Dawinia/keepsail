@@ -27,6 +27,8 @@ lock, and the lock order is Change-before-state, never nested.
 """
 from __future__ import annotations
 
+import contextlib
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -110,15 +112,19 @@ def read(root: Path, change_id: str) -> ChangeLog:
 def governing_change(root: Path) -> ChangeState | None:
     """The unfinished Change that governs the work, with its state; None when there is
     none; `NotEstablished` when that cannot be told. For a command that was not told
-    which Change it is about: like any first use, it decides the one-time switch. What it
-    had to read because the caches lacked it is added to them (the hook's own use of the
-    query writes nothing)."""
+    which Change it is about: like any first use, it decides the one-time switch. It first
+    brings the caches of the Changes the query will look at up to date (the hook asks the
+    query itself, which writes nothing)."""
     ensure_switched(root)
-    found = governing.Found()
-    try:
-        return governing.governing_change(root, found=found)
-    finally:
-        _index.keep_what_was_read(root, found.finished, found.folded)
+    # Only caches: whatever fails here, the query meets again and says what it means.
+    with contextlib.suppress(Exception):
+        named, summary = os.environ.get("KEEPSAIL_CHANGE_ID"), None
+        if named:
+            with contextlib.suppress(ValueError):  # not a Change id: nothing is named
+                summary = load_summary(root, named)
+        if summary is None or _index.is_finished(summary["state"]):
+            load_unfinished(root)
+    return governing.governing_change(root)
 
 
 def has_log(root: Path, change_id: str) -> bool:

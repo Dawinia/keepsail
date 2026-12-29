@@ -17,8 +17,7 @@ and then only that one is looked at; otherwise the most recently active one
 (`core.active_change`). When nothing is named, one Change that cannot be read makes
 the whole answer "cannot be established": it may be the one that governs.
 
-No lock is taken and nothing is written; what was read along the way and is missing from
-the caches is handed to a caller that asks for it (`Found`). The answer held at one instant of the
+No lock is taken and nothing is written. The answer held at one instant of the
 call, the start of the last listing of the Changes: a Change already read as
 finished still is (no event leaves a terminal state); every other reading is
 compared, after that instant, with the log's size then, and a log only ever grows;
@@ -31,19 +30,15 @@ accepted cost); no file of a Change known to be finished is opened.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from keepsail.core.active_change import pick_active_change
 from keepsail.core.paths import file_at, path_mode
 from keepsail.core.state import TERMINAL_STATES, ChangeState
 from keepsail.store import _layout, _summary
 
-if TYPE_CHECKING:
-    from keepsail.core.change_log import ChangeLog
-
-__all__ = ["Found", "NotEstablished", "governing_change"]
+__all__ = ["NotEstablished", "governing_change"]
 
 _ROUNDS = 8
 
@@ -59,21 +54,6 @@ class NotEstablished(RuntimeError):
         super().__init__(f"{self.message}. {hint}")
 
 
-@dataclass
-class Found:
-    """What the query read that the caches lack: Changes that are finished but not on the
-    list, and the logs of unfinished ones that had no current summary."""
-
-    finished: set[str] = field(default_factory=set)
-    folded: dict[str, ChangeLog] = field(default_factory=dict)
-
-    def note(self, change_id: str, reading: _Reading) -> None:
-        if reading.finished:
-            self.finished.add(change_id)
-        elif reading.folded is not None:
-            self.folded[change_id] = reading.folded
-
-
 @dataclass(frozen=True)
 class _Reading:
     """What one Change's records said, and the size of the log content they said it for."""
@@ -81,23 +61,20 @@ class _Reading:
     size: int | None  # None: it has no log
     state: ChangeState | None = None  # None: no event was completely written
     problem: NotEstablished | None = None
-    folded: ChangeLog | None = None  # the log, when an unfinished Change's was folded
 
     @property
     def finished(self) -> bool:
         return self.state is not None and self.state.current_state in TERMINAL_STATES
 
 
-def governing_change(root: Path, *, designated: str | None = None,
-                     found: Found | None = None) -> ChangeState | None:
+def governing_change(root: Path, *, designated: str | None = None) -> ChangeState | None:
     """The unfinished Change that governs the work in ROOT, with its state; None when
     there is none. Raises `NotEstablished` when that cannot be told.
 
     DESIGNATED is a Change named on a command line; it wins over
     `KEEPSAIL_CHANGE_ID`. A named Change that is finished or unknown counts as not
-    named. FOUND, when given, receives what the caches lack, also when this raises.
+    named.
     """
-    found = Found() if found is None else found
     named = designated or os.environ.get("KEEPSAIL_CHANGE_ID")
     _require_switched(root)
     finished = _summary.read_finished(root) or frozenset()
@@ -108,7 +85,6 @@ def governing_change(root: Path, *, designated: str | None = None,
             assert named is not None
             if named not in readings:
                 readings[named] = _read(root, named)
-                found.note(named, readings[named])
             reading = readings[named]
             if reading.problem is not None:
                 raise reading.problem
@@ -117,7 +93,6 @@ def governing_change(root: Path, *, designated: str | None = None,
         for name in names:
             if name not in readings:
                 readings[name] = _read(root, name)
-                found.note(name, readings[name])
         # The instant the answer is for: every reading below is checked against it.
         present = _names(root, finished)
         moved = [name for name in present
@@ -228,8 +203,7 @@ def _read(root: Path, change_id: str) -> _Reading:
             f"the log of Change {change_id!r}, {shown}, also holds events of {others[0]!r}",
             "Two Changes share that log, which can happen where file names ignore case; keep "
             "only the events of one there.", change_id))
-    reading = _Reading(log.size, state)
-    return reading if state is None or reading.finished else replace(reading, folded=log)
+    return _Reading(log.size, state)
 
 
 def _way_out(root: Path, change_id: str) -> str:

@@ -63,7 +63,15 @@ format (a summary carries a checksum of its content). Outside that guarantee:
 The gate lists the directory names of all Changes, so its cost grows with their
 number, but it opens no file of a Change already listed as finished. A finished
 Change missing from the list is read like any other; the gate itself writes
-nothing, and the next command that asks adds it to the list.
+nothing, and the next command that asks adds it to the list (not while
+`KEEPSAIL_CHANGE_ID` names an unfinished Change: then only that one is looked at).
+
+**Replacing a Change by hand:** keepsail has no command that removes a Change. If its
+directory is deleted by hand and a Change of the same name started while another
+command is writing the caches, they can keep what the old one said: a summary, when
+the new log is exactly as long as the old one, or an entry in the list of finished
+Changes. The gate and the commands below then answer from that until the caches are
+refreshed. `keepsail state rebuild` writes them all again from the logs.
 
 **What commands about the current work do not see:** `on-merge` without `--change`
 or `--commit`, `status` without a Change, and `change list` with `--active` or an

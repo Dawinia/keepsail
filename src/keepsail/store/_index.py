@@ -19,9 +19,10 @@ answer. How both are read is `_summary`'s.
 A command about one Change (every emit path, `status <change>`) reads and writes
 only that Change's log, its summary and its entry in the list; after an append the
 caller hands over the log value the append returned, so the log is not read again
-when its size still matches. A command about the current work (`load_unfinished`, the
-governing Change) leaves every Change on the list closed; a finished one it had to read
-because the list lacks it is added, so it is read once. A command about past Changes
+when its size still matches. A command about the current work (`load_unfinished`,
+also before the governing Change is asked for) leaves every Change on the list closed and
+does the same for the others; a finished one the list lacks is added, so it is read once.
+A command about past Changes
 (`status --all`, `report`, `change list` when it shows finished ones) reads every
 Change's summary, re-folds only a missing or stale one, and completes the list.
 `state rebuild` rebuilds every summary and the list.
@@ -32,9 +33,7 @@ refreshes); never nested.
 """
 from __future__ import annotations
 
-import contextlib
 import json
-from collections.abc import Iterable, Mapping
 from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
@@ -67,7 +66,7 @@ def state_record(cs: ChangeState) -> dict[str, Any]:
     return full
 
 
-def _finished(record: object) -> bool:
+def is_finished(record: object) -> bool:
     return isinstance(record, dict) and record.get("current_state") in TERMINAL_STATES
 
 
@@ -103,31 +102,6 @@ def _note_finished(root: Path, change_id: str, finished: bool) -> None:
     known = read_finished(root) or frozenset()
     if finished != (change_id in known):
         _write_finished(root, known | {change_id} if finished else known - {change_id})
-
-
-def keep_what_was_read(root: Path, finished: Iterable[str],
-                       folded: Mapping[str, ChangeLog] | None = None) -> None:
-    """Complete the caches of the Changes a query read as FINISHED or FOLDED because the
-    caches lacked them, so the next command need not read them again.
-
-    The query held no lock, so what it read only says which Changes to look at: what is
-    written is what their files say now, under the lock, as in `refresh`. Nothing is
-    locked or written when there is none. Only caches: whatever fails here fails no
-    command; like every refresh it waits while another process holds the state lock."""
-    logs: dict[str, ChangeLog | None] = {**dict.fromkeys(finished), **(folded or {})}
-    if not logs:
-        return
-    with contextlib.suppress(Exception), exclusive_file_lock(_layout.state_lock(root)):
-        now: dict[str, bool] = {}
-        for change_id, log in logs.items():
-            with contextlib.suppress(OSError, ValueError):
-                current = _current_summary(root, change_id, after=log)
-                if current is not None:
-                    now[change_id] = _finished(current[0]["state"])
-        known = read_finished(root) or frozenset()
-        listed = (known - now.keys()) | {cid for cid, is_finished in now.items() if is_finished}
-        if listed != known:
-            _write_finished(root, listed)
 
 
 # --- Per-Change summaries ---------------------------------------------------------------
@@ -207,7 +181,7 @@ def _refresh_all(root: Path, *, full: bool) -> tuple[dict[str, dict[str, Any]], 
         if current is not None:
             summaries[cid] = current[0]
             refolded += current[1]
-    finished = frozenset(cid for cid, s in summaries.items() if _finished(s["state"]))
+    finished = frozenset(cid for cid, s in summaries.items() if is_finished(s["state"]))
     if read_finished(root) != finished:
         _write_finished(root, finished, strict=full)
     return summaries, refolded
@@ -224,7 +198,7 @@ def refresh(root: Path, change_id: str, *, after: ChangeLog | None = None) -> in
         current = _current_summary(root, change_id, after=after)
         if current is None:
             return 0
-        _note_finished(root, change_id, _finished(current[0]["state"]))
+        _note_finished(root, change_id, is_finished(current[0]["state"]))
         return int(current[1])
 
 
@@ -241,28 +215,30 @@ def load_unfinished(root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, Ex
     """(the summary of every Change not known to be finished, why the others among them
     cannot be read), both sorted by id: what a command about the current work asks.
 
-    No file of a Change on the list of finished ones is opened or looked at. One that
+    No file of a Change on the list of finished ones is opened or looked at. The caches of
+    the others are brought up to date, so what the caches lacked is read once: one that
     turns out to be finished is left out and added to the list. One that cannot be read
     may be unfinished, so it is reported, never dropped."""
     ensure_switched(root)
     unfinished: dict[str, dict[str, Any]] = {}
     unreadable: dict[str, Exception] = {}
-    finished = []
-    for change_id in names_not_finished(root, read_finished(root) or frozenset()):
-        try:
-            if not file_at(_layout.changes_dir(root) / change_id / _layout.LOG_FILE):
+    with exclusive_file_lock(_layout.state_lock(root)):
+        known = read_finished(root) or frozenset()
+        finished = set(known)
+        for change_id in names_not_finished(root, known):
+            try:
+                current = _current_summary(root, change_id)
+            except (OSError, ValueError) as exc:
+                unreadable[change_id] = exc
                 continue
-            summary = load_summary(root, change_id)
-        except (OSError, ValueError) as exc:
-            unreadable[change_id] = exc
-            continue
-        if summary is None:
-            continue
-        if _finished(summary["state"]):
-            finished.append(change_id)
-        else:
-            unfinished[change_id] = summary
-    keep_what_was_read(root, finished)
+            if current is None:
+                continue
+            if is_finished(current[0]["state"]):
+                finished.add(change_id)
+            else:
+                unfinished[change_id] = current[0]
+        if finished != known:
+            _write_finished(root, frozenset(finished))
     return unfinished, unreadable
 
 

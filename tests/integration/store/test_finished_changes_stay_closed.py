@@ -78,30 +78,53 @@ BROKEN = [_missing, _damaged, _incomplete]
 
 @contextmanager
 def _touched(root: Path) -> Iterator[set[str]]:
-    """The Changes whose directory, or anything in it, is opened, listed or stat'ed.
-
-    A `stat` through an `os.DirEntry` is not seen; keepsail uses those only to list the
-    names, after leaving out the finished ones."""
+    """The Changes whose directory, or anything in it, is opened, listed or stat'ed, or
+    whose entry in a listing is asked for more than its name."""
     base = os.path.join(os.path.abspath(_layout.changes_dir(root)), "")
     names: set[str] = set()
 
+    def note(path: object) -> None:
+        if isinstance(path, (str, os.PathLike)):
+            full = os.path.abspath(os.fspath(path))
+            if full.startswith(base):
+                names.add(full[len(base):].split(os.sep)[0])
+
     def watching(real: Callable) -> Callable:
         def call(path=".", *args, **kwargs):  # type: ignore[no-untyped-def]
-            if isinstance(path, (str, os.PathLike)):
-                full = os.path.abspath(os.fspath(path))
-                if full.startswith(base):
-                    names.add(full[len(base):].split(os.sep)[0])
+            note(path)
             return real(path, *args, **kwargs)
 
         return call
 
+    class Entry:
+        """An `os.DirEntry`: some systems answer `is_dir` only with a `stat`."""
+
+        def __init__(self, entry: os.DirEntry) -> None:
+            self._entry, self.name, self.path = entry, entry.name, entry.path
+
+        def __fspath__(self) -> str:
+            return self.path
+
+        def __getattr__(self, asked: str) -> object:
+            note(self.path)
+            return getattr(self._entry, asked)
+
+    real_scandir = os.scandir
+
+    @contextmanager
+    def scandir(path: str | os.PathLike[str] = ".") -> Iterator[Iterator[Entry]]:
+        note(path)
+        with real_scandir(path) as entries:
+            yield (Entry(entry) for entry in entries)
+
     with pytest.MonkeyPatch.context() as patch:
         # Path's own methods too: Python 3.10 bound the os functions at import.
         for owner, attributes in ((builtins, ["open"]), (io, ["open"]),
-                                  (os, ["open", "stat", "lstat", "scandir", "listdir"]),
+                                  (os, ["open", "stat", "lstat", "listdir"]),
                                   (Path, ["open", "stat", "lstat", "iterdir"])):
             for name in attributes:
                 patch.setattr(owner, name, watching(getattr(owner, name)))
+        patch.setattr(os, "scandir", scandir)
         yield names
 
 
@@ -126,17 +149,29 @@ def _break_log(root: Path, change: str) -> None:
         log.write(bytes([255, 10]))
 
 
+def _entries(folder: Path) -> list[os.DirEntry]:
+    with os.scandir(folder) as entries:
+        return list(entries)
+
+
 def test_the_watcher_sees_every_kind_of_access(root: Path) -> None:
     log = _layout.change_log(root, "old-0")
     for access in (log.read_bytes, log.stat, log.exists, lambda: os.stat(log),
                    lambda: open(log, "rb").close(), lambda: list(log.parent.iterdir()),
-                   lambda: list(os.scandir(log.parent)), lambda: os.path.getsize(log)):
+                   lambda: _entries(log.parent), lambda: os.path.getsize(log)):
         with _touched(root) as names:
             access()
         assert names == {"old-0"}
     with _touched(root) as names:
-        list(os.scandir(_layout.changes_dir(root)))
+        listed = _entries(_layout.changes_dir(root))
     assert names <= {""}
+    for ask in ("is_dir", "stat"):
+        with _touched(root) as names:
+            entries = _entries(_layout.changes_dir(root))
+            [entry] = [entry for entry in entries if entry.name == "old-0"]
+            getattr(entry, ask)()
+        assert names - {""} == {"old-0"}
+    assert set(OLD) <= {entry.name for entry in listed}
 
 
 def test_the_watcher_sees_a_command_about_the_history(root: Path) -> None:
@@ -205,31 +240,54 @@ def test_a_lost_summary_of_an_unfinished_change_is_stored_again(root: Path) -> N
 
 # --- A Change that is removed or started again while a command runs -------------------------
 
-def _meanwhile(monkeypatch: pytest.MonkeyPatch, happens: Callable[[], object]) -> None:
-    """HAPPENS after a command has read the Changes and before it completes the caches."""
+def _just_before_the_caches_are_locked(
+        monkeypatch: pytest.MonkeyPatch, happens: Callable[[], object]) -> None:
     from keepsail.store import _index
 
-    keep = _index.keep_what_was_read
+    lock, waiting = _index.exclusive_file_lock, [happens]
 
-    def late(*args: object) -> None:
+    def late(path: Path) -> object:
+        while waiting:
+            waiting.pop()()
+        return lock(path)
+
+    monkeypatch.setattr(_index, "exclusive_file_lock", late)
+
+
+def _just_after_the_caches_are_written(
+        monkeypatch: pytest.MonkeyPatch, happens: Callable[[], object]) -> None:
+    load = changes.load_unfinished
+
+    def then(root: Path) -> object:
+        loaded = load(root)
         happens()
-        keep(*args)  # type: ignore[arg-type]
+        return loaded
 
-    monkeypatch.setattr(_index, "keep_what_was_read", late)
+    monkeypatch.setattr(changes, "load_unfinished", then)
 
 
+MOMENTS = [_just_before_the_caches_are_locked, _just_after_the_caches_are_written]
+
+
+@pytest.mark.parametrize("moment", MOMENTS)
 @pytest.mark.parametrize("gone", ["second", "old-1"])
 @pytest.mark.parametrize("argv", [*CURRENT, RESUME], ids=" ".join)
 def test_a_change_removed_meanwhile_is_not_brought_back(
-        root: Path, argv: list[str], gone: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        root: Path, argv: list[str], gone: str, moment: Callable[..., None],
+        monkeypatch: pytest.MonkeyPatch) -> None:
     """A summary without a log would make the gate block."""
     _missing(root)
     _layout.change_summary(root, gone).unlink()
-    folder = _layout.change_dir(root, gone)
-    _meanwhile(monkeypatch, lambda: shutil.rmtree(folder, ignore_errors=True))
+    folder, removed = _layout.change_dir(root, gone), []
+
+    def remove() -> None:
+        shutil.rmtree(folder)
+        removed.append(gone)
+
+    moment(monkeypatch, remove)
     _run(root, argv)
+    assert removed == [gone]
     assert not folder.exists()
-    assert gone not in _listed(root)
     state = governing.governing_change(root)
     assert state is not None and state.change_id == "first"
 
@@ -242,7 +300,7 @@ def test_a_change_removed_while_its_summary_is_made_is_not_brought_back(
 
     def slow(log: ChangeLog) -> dict[str, object]:
         if log.change_id == "second":
-            shutil.rmtree(folder, ignore_errors=True)
+            shutil.rmtree(folder)
         return fold(log)
 
     _layout.change_summary(root, "second").unlink()
@@ -251,17 +309,39 @@ def test_a_change_removed_while_its_summary_is_made_is_not_brought_back(
     assert not folder.exists()
 
 
+@pytest.mark.parametrize("change", ["second", "old-1"])
 @pytest.mark.parametrize("argv", [*CURRENT, RESUME], ids=" ".join)
-def test_a_finished_change_started_again_meanwhile_is_not_listed(
-        root: Path, argv: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_change_started_again_before_the_caches_are_locked_is_the_new_one(
+        root: Path, argv: list[str], change: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also when the new log is exactly as long as the old one."""
+    log, at = _layout.change_log(root, change), "2026-07-01T00:00:00Z"
+    size = log.stat().st_size
+
     def start_again() -> None:
-        shutil.rmtree(_layout.change_dir(root, "old-1"))
-        seed(root, "old-1", "INTENT_DECLARED", at="2026-07-01T00:00:00Z")
+        shutil.rmtree(log.parent)
+        seed(root, change, "INTENT_DECLARED", at=at)
+        assert change != "second" or log.stat().st_size == size
 
     _missing(root)
-    _meanwhile(monkeypatch, start_again)
+    _layout.change_summary(root, change).unlink()
+    _just_before_the_caches_are_locked(monkeypatch, start_again)
     _run(root, argv)
-    assert _listed(root) == ["old-0", "old-2"]
+    assert _listed(root) == [name for name in OLD if name != change]
+    stored = json.loads(_layout.change_summary(root, change).read_text(encoding="utf-8"))
+    assert stored["state"]["last_event_at"] == at
+
+
+@pytest.mark.parametrize("named", ["second", "old-1", "unknown", "no/id"])
+def test_a_named_change_does_not_keep_the_list_from_being_completed(
+        root: Path, named: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only while it is unfinished is it the only one looked at."""
+    _missing(root)
+    monkeypatch.setenv("KEEPSAIL_CHANGE_ID", named)
+    assert _run(root, RESUME)[0] == 0
+    if named == "second":
+        assert not _layout.finished_changes(root).exists()
+    else:
+        assert _listed(root) == list(OLD)
 
 
 # --- Logs that broke after their Change was finished ---------------------------------------
