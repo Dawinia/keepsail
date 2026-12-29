@@ -56,7 +56,7 @@ from keepsail.store._summary import (
     usable_conclusions,
 )
 from keepsail.store._switch import ensure_switched
-from keepsail.store._writer import read_log_bytes
+from keepsail.store._writer import read_log_value
 
 
 def state_record(cs: ChangeState) -> dict[str, Any]:
@@ -79,10 +79,13 @@ def index_state(record: dict[str, Any]) -> ChangeState:
 
 # --- The list of finished Changes -------------------------------------------------------
 
-def _save(path: Path, value: dict[str, Any], *, strict: bool = False) -> None:
+def _save(path: Path, value: dict[str, Any], *, strict: bool = False,
+          make_folder: bool = False) -> None:
     """Replace one cache file. A cache that cannot be written makes the next reader
     slower and nothing else, so that fails no command but a requested rebuild."""
     try:
+        if make_folder:
+            path.parent.mkdir(parents=True, exist_ok=True)
         replace_bytes(path, json.dumps(value, sort_keys=True).encode("utf-8"))
     except OSError:
         if strict:
@@ -91,7 +94,8 @@ def _save(path: Path, value: dict[str, Any], *, strict: bool = False) -> None:
 
 def _write_finished(root: Path, finished: frozenset[str], *, strict: bool = False) -> None:
     _save(_layout.finished_changes(root),
-          {"version": FINISHED_VERSION, "changes": sorted(finished)}, strict=strict)
+          {"version": FINISHED_VERSION, "changes": sorted(finished)}, strict=strict,
+          make_folder=True)
 
 
 def _note_finished(root: Path, change_id: str, finished: bool) -> None:
@@ -103,19 +107,27 @@ def _note_finished(root: Path, change_id: str, finished: bool) -> None:
 
 def keep_what_was_read(root: Path, finished: Iterable[str],
                        folded: Mapping[str, ChangeLog] | None = None) -> None:
-    """Add the Changes read as FINISHED to the list and store the summaries of the FOLDED
-    logs, so the next command need not read them again. Nothing is locked or written when
-    there is nothing to add. Only caches: whatever fails here fails no command; like every
-    refresh it waits while another process holds the state lock."""
-    new, folded = frozenset(finished), folded or {}
-    if not new and not folded:
+    """Complete the caches of the Changes a query read as FINISHED or FOLDED because the
+    caches lacked them, so the next command need not read them again.
+
+    The query held no lock, so what it read only says which Changes to look at: what is
+    written is what their files say now, under the lock, as in `refresh`. Nothing is
+    locked or written when there is none. Only caches: whatever fails here fails no
+    command; like every refresh it waits while another process holds the state lock."""
+    logs: dict[str, ChangeLog | None] = {**dict.fromkeys(finished), **(folded or {})}
+    if not logs:
         return
     with contextlib.suppress(Exception), exclusive_file_lock(_layout.state_lock(root)):
+        now: dict[str, bool] = {}
+        for change_id, log in logs.items():
+            with contextlib.suppress(OSError, ValueError):
+                current = _current_summary(root, change_id, after=log)
+                if current is not None:
+                    now[change_id] = _finished(current[0]["state"])
         known = read_finished(root) or frozenset()
-        if not new <= known:
-            _write_finished(root, known | new)
-        for change_id, log in folded.items():
-            _current_summary(root, change_id, after=log)
+        listed = (known - now.keys()) | {cid for cid, is_finished in now.items() if is_finished}
+        if listed != known:
+            _write_finished(root, listed)
 
 
 # --- Per-Change summaries ---------------------------------------------------------------
@@ -159,13 +171,16 @@ def _log_size(root: Path, change_id: str) -> int | None:
 
 
 def _current_summary(root: Path, change_id: str, *, force: bool = False,
-                     after: ChangeLog | None = None) -> tuple[dict[str, Any], bool]:
+                     after: ChangeLog | None = None) -> tuple[dict[str, Any], bool] | None:
     """(the Change's summary, whether its log was re-folded): the stored summary
     when its log size still matches, else a fresh fold written back. A fold uses
     `after` (the value an append returned) when it is the whole current log;
-    otherwise the log is read once."""
+    otherwise the log is read once. None when the Change has no log: a summary without
+    one would say that its log was lost, so none is written."""
     path = _layout.change_summary(root, change_id)
     size = _log_size(root, change_id)
+    if size is None:
+        return None
     if not force:
         stored = read_summary(root, change_id)
         if stored is not None and stored["log_size"] == size:
@@ -173,7 +188,10 @@ def _current_summary(root: Path, change_id: str, *, force: bool = False,
     if after is not None and after.change_id == change_id and after.size == size:
         log = after
     else:
-        log = ChangeLog(root, change_id, read_log_bytes(_layout.change_log(root, change_id)))
+        content = read_log_value(_layout.change_log(root, change_id))
+        if content is None:
+            return None
+        log = ChangeLog(root, change_id, content)
     summary = fold(log)
     _save(path, summary, strict=force)
     return summary, True
@@ -185,8 +203,10 @@ def _refresh_all(root: Path, *, full: bool) -> tuple[dict[str, dict[str, Any]], 
     summaries: dict[str, dict[str, Any]] = {}
     refolded = 0
     for cid in logged_change_ids(root):
-        summaries[cid], folded = _current_summary(root, cid, force=full)
-        refolded += folded
+        current = _current_summary(root, cid, force=full)
+        if current is not None:
+            summaries[cid] = current[0]
+            refolded += current[1]
     finished = frozenset(cid for cid, s in summaries.items() if _finished(s["state"]))
     if read_finished(root) != finished:
         _write_finished(root, finished, strict=full)
@@ -201,11 +221,11 @@ def refresh(root: Path, change_id: str, *, after: ChangeLog | None = None) -> in
     """
     ensure_switched(root)
     with exclusive_file_lock(_layout.state_lock(root)):
-        if _log_size(root, change_id) is None:
+        current = _current_summary(root, change_id, after=after)
+        if current is None:
             return 0
-        summary, folded = _current_summary(root, change_id, after=after)
-        _note_finished(root, change_id, _finished(summary["state"]))
-        return int(folded)
+        _note_finished(root, change_id, _finished(current[0]["state"]))
+        return int(current[1])
 
 
 def load_summary(root: Path, change_id: str) -> dict[str, Any] | None:
@@ -213,9 +233,8 @@ def load_summary(root: Path, change_id: str) -> dict[str, Any] | None:
     at. A stale or missing summary is rebuilt from its log."""
     ensure_switched(root)
     with exclusive_file_lock(_layout.state_lock(root)):
-        if _log_size(root, change_id) is None:
-            return None
-        return _current_summary(root, change_id)[0]
+        current = _current_summary(root, change_id)
+        return None if current is None else current[0]
 
 
 def load_unfinished(root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, Exception]]:

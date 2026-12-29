@@ -7,12 +7,12 @@ from pathlib import Path
 
 
 def replace_bytes(path: Path, data: bytes) -> None:
-    """Write `data` to a sibling temp file, then replace `path` with it.
+    """Write `data` to a sibling temp file, then replace `path` with it. The directory
+    must be there: making it here could bring back one that was just removed.
 
     A reader sees either the old or the new content, never a partial one
     (same-filesystem rename; not on network filesystems).
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_bytes(data)
     _replace(tmp, path)

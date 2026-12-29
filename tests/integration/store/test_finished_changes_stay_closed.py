@@ -10,6 +10,7 @@ import builtins
 import io
 import json
 import os
+import shutil
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -18,7 +19,8 @@ import pytest
 from click.testing import CliRunner
 
 from keepsail.cli import main
-from keepsail.store import _layout, governing, history
+from keepsail.core.change_log import ChangeLog
+from keepsail.store import _layout, changes, governing, history
 from tests.change_logs import seed
 
 OLD = ("old-0", "old-1", "old-2")
@@ -199,6 +201,67 @@ def test_a_lost_summary_of_an_unfinished_change_is_stored_again(root: Path) -> N
     _layout.change_summary(root, "second").unlink()
     _run(root, RESUME)
     assert _layout.change_summary(root, "second").is_file()
+
+
+# --- A Change that is removed or started again while a command runs -------------------------
+
+def _meanwhile(monkeypatch: pytest.MonkeyPatch, happens: Callable[[], object]) -> None:
+    """HAPPENS after a command has read the Changes and before it completes the caches."""
+    from keepsail.store import _index
+
+    keep = _index.keep_what_was_read
+
+    def late(*args: object) -> None:
+        happens()
+        keep(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(_index, "keep_what_was_read", late)
+
+
+@pytest.mark.parametrize("gone", ["second", "old-1"])
+@pytest.mark.parametrize("argv", [*CURRENT, RESUME], ids=" ".join)
+def test_a_change_removed_meanwhile_is_not_brought_back(
+        root: Path, argv: list[str], gone: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A summary without a log would make the gate block."""
+    _missing(root)
+    _layout.change_summary(root, gone).unlink()
+    folder = _layout.change_dir(root, gone)
+    _meanwhile(monkeypatch, lambda: shutil.rmtree(folder, ignore_errors=True))
+    _run(root, argv)
+    assert not folder.exists()
+    assert gone not in _listed(root)
+    state = governing.governing_change(root)
+    assert state is not None and state.change_id == "first"
+
+
+def test_a_change_removed_while_its_summary_is_made_is_not_brought_back(
+        root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from keepsail.store import _index
+
+    folder, fold = _layout.change_dir(root, "second"), _index.fold
+
+    def slow(log: ChangeLog) -> dict[str, object]:
+        if log.change_id == "second":
+            shutil.rmtree(folder, ignore_errors=True)
+        return fold(log)
+
+    _layout.change_summary(root, "second").unlink()
+    monkeypatch.setattr(_index, "fold", slow)
+    changes.refresh(root, "second")
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("argv", [*CURRENT, RESUME], ids=" ".join)
+def test_a_finished_change_started_again_meanwhile_is_not_listed(
+        root: Path, argv: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    def start_again() -> None:
+        shutil.rmtree(_layout.change_dir(root, "old-1"))
+        seed(root, "old-1", "INTENT_DECLARED", at="2026-07-01T00:00:00Z")
+
+    _missing(root)
+    _meanwhile(monkeypatch, start_again)
+    _run(root, argv)
+    assert _listed(root) == ["old-0", "old-2"]
 
 
 # --- Logs that broke after their Change was finished ---------------------------------------
