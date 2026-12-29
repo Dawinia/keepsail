@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 
@@ -63,15 +64,26 @@ def test_root_command_order_is_stable() -> None:
 
 
 def test_root_help_lists_commands_without_importing_command_modules() -> None:
-    for module_name in COMMAND_MODULES:
-        sys.modules.pop(module_name, None)
+    # A fresh process: removing modules here would leave later tests with stale ones.
+    code = """
+import json
+import sys
+from click.testing import CliRunner
+from keepsail.cli import main
 
-    result = CliRunner().invoke(main, ["--help"])
+result = CliRunner().invoke(main, ["--help"])
+print(json.dumps([result.exit_code, result.output, list(sys.modules)]))
+"""
 
-    assert result.exit_code == 0
-    positions = [result.output.index(f"  {name}") for name in COMMAND_NAMES]
+    probe = subprocess.run(
+        [sys.executable, "-c", code], check=True, stdout=subprocess.PIPE, encoding="utf-8"
+    )
+    exit_code, output, loaded = json.loads(probe.stdout)
+
+    assert exit_code == 0
+    positions = [output.index(f"  {name}") for name in COMMAND_NAMES]
     assert positions == sorted(positions)
-    assert COMMAND_MODULES.isdisjoint(sys.modules)
+    assert COMMAND_MODULES.intersection(loaded) == set()
 
 
 def test_resolving_init_does_not_import_posix_lifecycle_modules() -> None:
