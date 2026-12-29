@@ -82,6 +82,7 @@ def _touched(root: Path) -> Iterator[set[str]]:
     whose entry in a listing is asked for more than its name."""
     base = os.path.join(os.path.abspath(_layout.changes_dir(root)), "")
     names: set[str] = set()
+    changes_there = [name for name in os.listdir(base) if not name.startswith(".")]
 
     def note(path: object) -> None:
         if isinstance(path, (str, os.PathLike)):
@@ -92,6 +93,15 @@ def _touched(root: Path) -> Iterator[set[str]]:
     def watching(real: Callable) -> Callable:
         def call(path=".", *args, **kwargs):  # type: ignore[no-untyped-def]
             note(path)
+            return real(path, *args, **kwargs)
+
+        return call
+
+    def globbing(real: Callable) -> Callable:
+        def call(path: Path, *args, **kwargs):  # type: ignore[no-untyped-def]
+            note(path)
+            if base.startswith(os.path.join(os.path.abspath(path), "")):
+                names.update(changes_there)  # it may look into any of them
             return real(path, *args, **kwargs)
 
         return call
@@ -125,6 +135,8 @@ def _touched(root: Path) -> Iterator[set[str]]:
             for name in attributes:
                 patch.setattr(owner, name, watching(getattr(owner, name)))
         patch.setattr(os, "scandir", scandir)
+        for name in ("glob", "rglob"):  # bound to os.scandir at import on some versions
+            patch.setattr(Path, name, globbing(getattr(Path, name)))
         yield names
 
 
@@ -156,8 +168,8 @@ def _entries(folder: Path) -> list[os.DirEntry]:
 
 def test_the_watcher_sees_every_kind_of_access(root: Path) -> None:
     log = _layout.change_log(root, "old-0")
-    # Looked up while watching, as a command does: Python 3.10's own methods call the os
-    # functions they bound at import.
+    # Looked up while watching, as a command does: some versions of Python bind the os
+    # functions their own methods call at import.
     for access in (lambda: log.read_bytes(), lambda: log.stat(), lambda: log.exists(),
                    lambda: list(log.parent.glob("*")), lambda: os.stat(log),
                    lambda: open(log, "rb").close(), lambda: list(log.parent.iterdir()),
@@ -165,6 +177,9 @@ def test_the_watcher_sees_every_kind_of_access(root: Path) -> None:
         with _touched(root) as names:
             access()
         assert names == {"old-0"}
+    with _touched(root) as names:
+        list(_layout.changes_dir(root).glob("*/events.jsonl"))
+    assert set(OLD) <= names
     with _touched(root) as names:
         listed = _entries(_layout.changes_dir(root))
     assert names <= {""}
