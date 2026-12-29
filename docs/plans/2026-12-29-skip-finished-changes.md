@@ -45,10 +45,17 @@ stage: plan
 
 ### SAME 结果不变
 
-除下面一处外，上述命令对同样的 Change 日志给出的归档、拒绝与不确定的结果、输出、JSON 和退出码都与现在相同。
+除下面第一处变化外，CURRENT 的命令对同样的 Change 日志给出的归档、拒绝与不确定的结果、输出、JSON 和退出码都与现在相同。除第二处外，编辑门禁的
+决定与现在相同。两处变化都只在一个**确实已完成**的 Change 的日志后来损坏或读不了时出现，owner 于 2026-12-29 逐条同意。
 
-**唯一的变化（owner 于 2026-12-29 同意）**：列表里某个已完成 Change 的文件后来损坏或读不了时，`on-merge` 和只列未完成的 `change list` 不再
-因此失败，因为它们不再看那些文件。日志是否还读得了、内容是否正确，由 `keepsail state verify` 检查；它不发现整个被删掉的日志。
+1. **命令不再因它失败。** 列表里某个已完成 Change 的文件后来损坏或读不了时，`on-merge` 和只列未完成的 `change list` 不再
+因此失败，因为它们不再看那些文件。检查日志用 `keepsail state verify`：它检查现有的日志能否解析、
+   状态转换是否成立，不发现整个被删掉的日志。
+
+2. **门禁可能更早不再因它阻止。** 门禁怎样判断不变：跳过列表里的 Change，读其余的，读不了就阻止。变的是列表由哪些命令补齐：现在是无参数的
+   `status`、`change list` 和 `report`，以后还有 CURRENT 的命令和 `change resume` 等查询当前 Change 的命令。所以一个漏记的已完成 Change
+   可能更早进入列表；此后它的日志再坏掉，门禁跳过它，现在则会阻止。今天在日志坏掉之前运行一次 `status`，结果也是放行。已完成的 Change 不管着
+   任何编辑。不在列表里又读不了的 Change，门禁照旧阻止。
 
 ### HEAL 谁读到，谁记下
 
@@ -79,9 +86,7 @@ recorded result to exactly what it depends on so that such a change is detectabl
 What may be read of past Changes follows from the question, not from the command:
 
 - Any command may list the directory names of all Changes and read the list of finished Changes.
-- A question about current work opens no file of a Change that the list names as finished. A
-  Change missing from the list is read; when it is finished, the command that read it adds it to
-  the list. The edit hook asks the same question but writes nothing.
+- A question about current work opens no file of a Change that the list names as finished.
 - A command given one Change may read that Change's files, whatever its state.
 - A question about past Changes may take time in proportion to the Changes it covers. It reads the
   recorded summary of each, and a log only when its summary is missing or out of date.
@@ -89,6 +94,7 @@ What may be read of past Changes follows from the question, not from the command
 ```
 
 与 v3 相比：第二段一字不改；第一段允许问过去 Change 的命令随它们变慢；最后一段的单个例外换成按问题划分的规则。v3 的例外包含在前两条里。
+列表由谁补齐是做法，不写进记录。
 
 ## 限制
 
@@ -96,14 +102,12 @@ What may be read of past Changes follows from the question, not from the command
 - 列目录名和读已完成列表的时间仍随 Change 总数增长，按上表每 1000 个约 5 毫秒。列表丢失后，第一条查询的命令要读一遍所有 Change；编辑门禁在有命令
   补齐列表之前也要读。列表写不进去（例如只读的目录）时，每条命令都要重读，答案不变。
 - 用 `KEEPSAIL_CHANGE_ID` 指定了未完成的 Change 时，查询当前 Change 只看那一个，所以既不变慢，也不补列表。
-- 列表格式完好、内容却错把未完成的 Change 写成已完成时，`on-merge` 和 `change list --active` 会漏掉它。这是新增的依赖。编辑门禁今天已有同样的
+- 列表格式完好、内容却错把未完成的 Change 写成已完成时，`on-merge` 和只列未完成的 `change list` 会漏掉它。这是新增的依赖。编辑门禁今天已有同样的
   前提。keepsail 只在读到完成状态后写入；`state rebuild` 重建列表。写入 `docs/limitations.md`。
 - GUARD 只识别按名字直接调用，不识别改名或间接调用，那些由评审负责。它也不检查 Change 日志以外的历史数据，例如交付记录。
 - 不移动已完成的 Change，不改事件格式、追加方式、状态折叠、列表与摘要的格式。
 - 不改 v3 的正文；旧计划和旧交付记录里的编号是历史，不改。
-- 编辑门禁怎样判断不变：跳过列表里的 Change，读其余的，读不了就阻止。变的只是列表由哪些命令补齐：现在是无参数的 `status`、`change list` 和
-  `report`，以后多了 CURRENT 的命令和 `change resume` 等查询当前 Change 的命令。所以一个漏记的已完成 Change 可能更早进入列表；此后它的日志
-  再坏掉，门禁不再因它阻止。今天运行一次 `status` 就是这个结果，而且这个 Change 确实已完成，不会管着任何编辑。
+- `p-caches-hold-lasting-facts` 说缓存缺失只会使答案变慢、不会不同，这以日志读得了为前提，owner 认可它时已经知道；本 Change 不改它。
 - 认可策略、必需检查和 CI workflow 不变，所以没有 `RISK-BOUNDARY` 承诺。
 
 ## 文件范围（估计）
@@ -119,7 +123,8 @@ What may be read of past Changes follows from the question, not from the command
 
 1. **CURRENT**：测试记录实际的文件访问（打开与 stat），在有多个已完成 Change 的工作区运行 CURRENT 列出的每一个命令，没有一次访问落在列表里的
    Change 的目录内。把基线的命令代码放回去，测试失败。有测试证明：一个读不了的未完成 Change 被 `on-merge` 报出来，另一个已合并的仍归档。
-2. **SAME**：现有的 `on-merge`、`status`、`change list` 测试继续通过，不放宽断言。新测试覆盖那一处变化。
+2. **SAME**：现有的 `on-merge`、`status`、`change list` 测试继续通过，不放宽断言。新测试覆盖那两处变化：对第二处，列表
+   补齐之后已完成 Change 的日志再坏掉，门禁的查询仍给出当前的 Change；没有补齐时，仍是“无法确立”。门禁的现有测试继续通过。
 3. **HEAL**：各日志都读得了时，列表完整、缺失、损坏、漏记四种情况下，CURRENT 的每个命令的输出和退出码都相同，该归档的 Change 都归档。缺失、损坏和
    漏记时，运行其中任一命令，或无参数的 `change resume`，列表就补齐，第二次运行不再访问已完成的 Change。已完成的 Change 既不在列表里、日志又读
    不了时，`on-merge` 报出它，已合并的其他 Change 仍归档。`status`、`change list` 和 `change resume` 运行前后，所有 Change 的日志逐字节相同。
