@@ -15,6 +15,9 @@ stage: plan
 任务由 owner 给出。owner 于 2026-12-29 要求从产品架构找根因，不局限于原来的两个命令，并同意下面的根因、做法、扩大的范围和一处行为变化。
 以下在基线 7d7d353 上核对过。
 
+**第四版（2026-12-29）**：代码评审两次拒绝了按调用写法识别的守护测试，每次都找到它漏认的写法。原因是过去和现在在代码里没有边界。owner 同意改为分开的
+模块加导入规则，只有 GUARD 和与它有关的限制、文件范围、验收改了，其他承诺不变。
+
 **根因**
 
 1. “已完成”是永久的事实，但存储层只让命令读“一个 Change”或“全部 Change”。按已完成列表跳过已完成的 Change，只有
@@ -66,9 +69,12 @@ stage: plan
   该归档的 Change，“限制”里写明的错误列表除外。
 - 编辑门禁的 hook 仍然只读，不写列表。上述命令只写缓存，不因此写任何事件。
 
-### GUARD 新的命令默认受约束
+### GUARD 过去和现在分开，新的命令默认只看得到现在
 
-有测试列明哪些命令可以使用“全部 Change”的读取方式。命令代码在这个名单之外直接调用它们时，测试失败。
+- 读取或重建全部 Change 的函数放在存储层单独的一个公开模块里。回答指定的 Change 和当前工作的公开模块不再提供它们，也没有哪个公开函数因为少给或
+  给空一个参数就变成读取全部 Change。
+- 仓库现有的导入规则（`.importlinter`，由测试运行）列明哪些命令文件可以导入这个模块：`cli/change.py`、`cli/event.py`、`cli/report.py`、
+  `cli/state.py`、`cli/status.py`。名单以外的模块直接导入它，不论换什么名字、写在哪里，测试都失败。
 
 ### RECORD 用 v4 取代 v3
 
@@ -104,7 +110,9 @@ What may be read of past Changes follows from the question, not from the command
 - 用 `KEEPSAIL_CHANGE_ID` 指定了未完成的 Change 时，查询当前 Change 只看那一个，所以既不变慢，也不补列表。
 - 列表格式完好、内容却错把未完成的 Change 写成已完成时，`on-merge` 和只列未完成的 `change list` 会漏掉它。这是新增的依赖。编辑门禁今天已有同样的
   前提。keepsail 只在读到完成状态后写入；`state rebuild` 重建列表。写入 `docs/limitations.md`。
-- GUARD 只识别按名字直接调用，不识别改名或间接调用，那些由评审负责。它也不检查 Change 日志以外的历史数据，例如交付记录。
+- GUARD 管到文件，不管文件里的每个命令：上面五个文件里问当前工作的命令，由 CURRENT 的文件访问测试覆盖，新加的由评审负责。它不管按名字动态导入，也
+  不管 Change 日志以外的历史数据，例如交付记录。
+- 写完事件后更新缓存，现在靠每个调用方记得调用 `refresh`，有两处没有调用。这只影响快慢，不影响答案；owner 同意另开 Change 处理，这里不改。
 - 不移动已完成的 Change，不改事件格式、追加方式、状态折叠、列表与摘要的格式。
 - 不改 v3 的正文；旧计划和旧交付记录里的编号是历史，不改。
 - `p-caches-hold-lasting-facts` 说缓存缺失只会使答案变慢、不会不同，这以日志读得了为前提，owner 认可它时已经知道；本 Change 不改它。
@@ -112,9 +120,11 @@ What may be read of past Changes follows from the question, not from the command
 
 ## 文件范围（估计）
 
-- `src/keepsail/store/`：`governing.py`、`_index.py`、`_summary.py`、`changes.py`
-- `src/keepsail/cli/`：`on_merge.py`、`status.py`、`change.py`
-- `tests/integration/store/test_finished_changes_stay_closed.py`、`tests/unit/store/test_whole_history_guard.py`（新增），以及受影响的现有测试
+- `src/keepsail/store/`：`governing.py`、`_index.py`、`_summary.py`、`changes.py`、`history.py`（新增）
+- `src/keepsail/cli/`：`on_merge.py`、`status.py`、`change.py`、`event.py`、`report.py`、`state.py`
+- `.importlinter`、`tests/unit/test_import_contracts.py`
+- `tests/integration/store/test_finished_changes_stay_closed.py`（新增）、`tests/integration/lifecycle/test_on_merge_finds_merged.py`，以及
+  使用被移动函数的现有测试（只改导入和函数名，不改断言）
 - `docs/limitations.md`、`docs/implementation-architecture.md`，以及其他描述这些命令读取方式的文档
 - `docs/knowledge/p-reuse-settled-results-v4.md`（新增）、`docs/knowledge/p-reuse-settled-results-v3.md`
 - 本计划；交付时另加交付记录
@@ -129,7 +139,8 @@ What may be read of past Changes follows from the question, not from the command
    漏记时，运行其中任一命令，或无参数的 `change resume`，列表就补齐，第二次运行不再访问已完成的 Change。已完成的 Change 既不在列表里、日志又读
    不了时，`on-merge` 报出它，已合并的其他 Change 仍归档。`status`、`change list` 和 `change resume` 运行前后，所有 Change 的日志逐字节相同。
    编辑门禁的查询不改变任何文件。
-4. **GUARD**：当前代码通过；在名单以外的命令里加入一处调用，测试失败。
+4. **GUARD**：导入规则在当前代码上通过；在名单以外的命令里加入一处导入（包括写在函数里的、换了名字的），检查失败。读取一个 Change 的公开函数
+   收到空的 Change 时拒绝，不读取其他 Change。
 5. **RECORD**：v4 的正文与本计划逐字相同，状态 ratified；v3 是 superseded 且指向 v4，正文未变；两者都带 owner 对本 Change 的认可。
 6. 用同一个脚本给出改动前后在 0 / 1000 / 3000 个已完成 Change 下的耗时，写入 PR。不用耗时做测试断言。
 7. 完整测试、ruff、mypy、`keepsail knowledge check` 和 `keepsail doc check` 在本地通过。PR 上的 CI 和合并门禁通过；CI 失败时先查明原因，不直接重跑。
