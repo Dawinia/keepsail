@@ -156,7 +156,10 @@ def _entries(folder: Path) -> list[os.DirEntry]:
 
 def test_the_watcher_sees_every_kind_of_access(root: Path) -> None:
     log = _layout.change_log(root, "old-0")
-    for access in (log.read_bytes, log.stat, log.exists, lambda: os.stat(log),
+    # Looked up while watching, as a command does: Python 3.10's own methods call the os
+    # functions they bound at import.
+    for access in (lambda: log.read_bytes(), lambda: log.stat(), lambda: log.exists(),
+                   lambda: list(log.parent.glob("*")), lambda: os.stat(log),
                    lambda: open(log, "rb").close(), lambda: list(log.parent.iterdir()),
                    lambda: _entries(log.parent), lambda: os.path.getsize(log)):
         with _touched(root) as names:
