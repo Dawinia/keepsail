@@ -17,6 +17,8 @@ stage: plan
 
 - 任务由 owner 给出。owner 于 2026-12-28 看过 v3 全文和下列事实后决定：写明 #179 的例外；一并认可 `p-caches-hold-lasting-facts`；
   知识队列里的另外两项（`d-events-per-change-append-only-v2` 的 doubt、候选 `d-runtime-store-single-owner`）不动。
+- 第一版计划的验收写的是输出中没有 `p-reuse-settled-results-v2`。代码评审指出，本 Change 进行中时它作为文件名出现在文件范围里。owner 于
+  2026-12-29 同意把验收改为“v2 不再作为适用的记录出现”。承诺和记录不变。
 - **例外的来源。** 2026-12-15（#179，`docs/plans/2026-12-08-gate-source-of-truth.md`）owner 接受：查找当前 Change 时列出所有 Change 的目录名，
   并读取已结束 Change 的列表。v2 没有写，只留下 signal `docs/knowledge/signals/p-reuse-settled-results-v2.6349f8db.md`。
 - **例外在基线 main 285cfca 上仍成立。** 查找在 `src/keepsail/store/governing.py` 的 `governing_change`，不打开已知结束的 Change 的文件。
@@ -95,9 +97,10 @@ owner 在交互终端运行 `keepsail knowledge recognize`，在 `done` 之前�
 2. **RECOGNIZE**：v3 和 `p-caches-hold-lasting-facts` 的状态是 ratified，v2 是 superseded 且指向 v3；三个文件都带 owner 对本 Change 的认可和
    `human_authorization`；`p-caches-hold-lasting-facts` 的正文与基线相同；`keepsail knowledge queue` 不再列出它和 v2 的 signal，
    另外两项仍在。
-3. **会话开始**：在本仓库实际运行 `keepsail change resume`（不带 slug），有进行中的 Change 和没有进行中的 Change 各一次。输出中 v3 的规则含
-   “do not recompute it”和“must not grow with the number of past Changes”，没有 `p-reuse-settled-results-v2`，适用记录共 12 条，
-   总长不超过 10,000 字符。
+3. **会话开始**：实际运行 `keepsail change resume`（不带 slug）两次：本 Change 进行中时在本仓库运行；没有进行中的 Change 时，在可信基线已含
+   本 Change 的克隆中运行，代表合并后的状态。两次输出中 v3 的规则都含“do not recompute it”和“must not grow with the number of past Changes”，
+   适用记录共 12 条，其中没有 `p-reuse-settled-results-v2`，总长不超过 10,000 字符。本 Change 进行中时，v2 的文件名会出现在它的文件范围里，
+   因为本 Change 修改那个文件；这不算作适用的记录。
 4. **ONLY**：与基线相比，改动的文件只有上面列出的那些（交付时加交付记录）。
 5. `keepsail knowledge check`、`keepsail doc check` 和完整测试通过；PR 上的合并门禁通过。
 6. 计划与代码按当前认可流程评审。push 和开 PR 之前先问 owner，合并由 owner 做。
