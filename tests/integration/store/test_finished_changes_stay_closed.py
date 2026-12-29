@@ -21,7 +21,7 @@ from click.testing import CliRunner
 from keepsail.cli import main
 from keepsail.core.change_log import ChangeLog
 from keepsail.store import _layout, changes, governing, history
-from tests.change_logs import seed
+from tests.change_logs import event_line, seed
 
 OLD = ("old-0", "old-1", "old-2")
 #: Commands that ask about the current work without naming a Change.
@@ -383,6 +383,26 @@ def test_a_finished_change_on_the_list_is_not_checked(root: Path, argv: list[str
     assert _run(root, argv) == expected
     result = CliRunner().invoke(main, ["--workspace", str(root), "state", "verify"])
     assert result.exit_code != 0
+
+
+@pytest.mark.parametrize("lose", [
+    lambda log: log.unlink(),
+    lambda log: log.write_bytes(
+        log.read_bytes() + event_line("other", "intent_declared").encode())],
+    ids=["gone", "shared"])
+@pytest.mark.parametrize("argv", [*CURRENT, RESUME], ids=" ".join)
+def test_a_listed_change_stays_listed_whatever_becomes_of_its_log(
+        root: Path, argv: list[str], lose: Callable[[Path], object]) -> None:
+    """Only a command about past Changes looks at it again, and then the gate does too."""
+    lose(_layout.change_log(root, "old-1"))
+    _run(root, argv)
+    assert _listed(root) == list(OLD)
+    state = governing.governing_change(root)
+    assert state is not None and state.change_id == "first"
+    _run(root, ["status", "--all"])
+    assert _listed(root) == ["old-0", "old-2"]
+    with pytest.raises(governing.NotEstablished, match="old-1"):
+        governing.governing_change(root)
 
 
 def test_an_unlisted_change_that_cannot_be_read_is_reported(root: Path) -> None:

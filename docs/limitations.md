@@ -76,9 +76,9 @@ refreshed. `keepsail state rebuild` writes them all again from the logs.
 **What commands about the current work do not see:** `on-merge` without `--change`
 or `--commit`, `status` without a Change, and `change list` with `--active` or an
 unfinished `--state` skip every Change on the list of finished ones, like the gate:
-- They do not notice that the log of a finished Change broke later.
-  `keepsail state verify` checks the logs that are there; it cannot tell that a
-  whole log was deleted.
+- They do not notice that the log of a finished Change broke later, and leave it on
+  the list, so the gate skips it too. `keepsail state verify` checks the logs that are
+  there; it cannot tell that a whole log was deleted.
 - A list that is well-formed but wrongly names an unfinished Change as finished
   hides that Change from them. keepsail lists a Change only after reading that it
   is finished; `keepsail state rebuild` writes the list again from the logs.

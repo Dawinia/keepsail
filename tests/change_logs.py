@@ -7,9 +7,13 @@ returns.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+import builtins
+import io
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.events import Actor, Event, serialize_event
@@ -132,3 +136,21 @@ def all_lines(root: Path) -> list[str]:
 def all_bytes(root: Path) -> bytes:
     """The concatenated bytes of every Change log (for `unchanged` assertions)."""
     return b"".join(one.content for one in history.read_all(root))
+
+
+def refuse_to_open(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """The files whose path is added to the returned set are there, with their size, and
+    cannot be opened (file modes do not do that on every platform or for every user)."""
+    refused: set[str] = set()
+
+    def refusing(real: Callable) -> Callable:
+        def call(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+            if str(path) in refused:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, *args, **kwargs)
+
+        return call
+
+    for owner in (builtins, io, Path):
+        monkeypatch.setattr(owner, "open", refusing(owner.open))
+    return refused

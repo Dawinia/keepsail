@@ -18,8 +18,8 @@ import yaml
 
 from keepsail.cli import on_merge
 from keepsail.core.change_log import ChangeLog
-from keepsail.store import _writer, changes
-from tests.change_logs import append_raw, event_line, seed
+from keepsail.store import _writer, changes, governing
+from tests.change_logs import append_raw, event_line, refuse_to_open, seed
 from tests.integration.lifecycle.policy_repo import OWNER_PROCESS, PolicyRepo, git, v2_policy
 from tests.integration.lifecycle.test_knowledge_gate import (
     build_gate_workspace,
@@ -428,6 +428,27 @@ def test_the_list_of_finished_changes_decides_nothing(
         _assert_archived(repo.root, change, commit)
     listed = json.loads(finished.read_text(encoding="utf-8"))["changes"]
     assert listed == sorted([SLUG, OTHER, "old-1", "old-2"])
+
+
+@pytest.mark.parametrize("state", ["PLAN_APPROVED", "ARCHIVED"])
+def test_a_current_summary_does_not_hide_a_log_that_cannot_be_opened(
+        both_merged: tuple[PolicyRepo, str, str], state: str,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate blocks because of it, before and after."""
+    repo, first, second = both_merged
+    log = seed(repo.root, "broken", state)
+    changes.refresh(repo.root, "broken")
+    finished = repo.root / ".harness/changes/.finished.json"
+    finished.unlink(missing_ok=True)
+    refuse_to_open(monkeypatch).add(str(log))
+    with pytest.raises(governing.NotEstablished, match="broken"):
+        governing.governing_change(repo.root)
+    rows = _on_merge_here(repo, code=1)
+    assert {change: (row["result"], row["commit_sha"]) for change, row in rows.items()} == {
+        "broken": ("refused", None), SLUG: ("archived", first), OTHER: ("archived", second)}
+    assert json.loads(finished.read_text(encoding="utf-8"))["changes"] == sorted([SLUG, OTHER])
+    with pytest.raises(governing.NotEstablished, match="broken"):
+        governing.governing_change(repo.root)
 
 
 @pytest.mark.parametrize("work, state, next_time", [

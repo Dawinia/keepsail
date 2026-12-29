@@ -6,18 +6,15 @@ answer of the gate.
 """
 from __future__ import annotations
 
-import builtins
-import io
 import itertools
 import json
 import shutil
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from keepsail.store import _index, _layout, changes, governing, history
-from tests.change_logs import seed
+from tests.change_logs import refuse_to_open, seed
 
 LOG = ["whole", "empty", "cut-off", "damaged", "unopenable", "shared", "gone", "foreign"]
 SUMMARY = ["current", "stale", "missing"]
@@ -27,20 +24,7 @@ NAMED = [None, "x", "live", "old"]
 
 @pytest.fixture
 def unopenable(monkeypatch: pytest.MonkeyPatch) -> set[str]:
-    """Logs that are there, with their size, and cannot be opened."""
-    refused: set[str] = set()
-
-    def refusing(real: Callable) -> Callable:
-        def call(path, *args, **kwargs):  # type: ignore[no-untyped-def]
-            if str(path) in refused:
-                raise PermissionError(13, "Permission denied", str(path))
-            return real(path, *args, **kwargs)
-
-        return call
-
-    for owner in (builtins, io, Path):
-        monkeypatch.setattr(owner, "open", refusing(owner.open))
-    return refused
+    return refuse_to_open(monkeypatch)
 
 
 def _workspace(root: Path, state: str, log: str, summary: str, listed: bool,
