@@ -18,6 +18,7 @@ This module only reads, and stays light because the PreToolUse hook loads it.
 from __future__ import annotations
 
 import json
+import os
 import zlib
 from collections.abc import Callable
 from pathlib import Path
@@ -205,6 +206,18 @@ def read_summary(root: Path, change_id: str) -> dict[str, Any] | None:
             or (data["state"] is not None and _names_another_change(data["report"]))):
         return None
     return data
+
+
+def names_not_finished(root: Path, finished: frozenset[str]) -> list[str]:
+    """The name of every Change directory but those in FINISHED, sorted; nothing in any
+    of them is opened or looked at. The one way to leave finished Changes closed."""
+    try:
+        with os.scandir(_layout.changes_dir(root)) as entries:
+            return sorted(entry.name for entry in entries
+                          if not entry.name.startswith(".") and entry.name not in finished
+                          and entry.is_dir())
+    except FileNotFoundError:
+        return []
 
 
 def read_finished(root: Path) -> frozenset[str] | None:

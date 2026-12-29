@@ -50,7 +50,10 @@ produced by a **pure fold** over the Change's log (`compute_target_state`), and 
 finished Changes (`changes/.finished.json`) records a fact that cannot expire, since no event
 leaves a terminal state. Neither can make a Change look absent: a summary that is damaged
 anywhere (its checksum tells), stale or of another form is re-folded, and a Change missing
-from the list is only read once more. Any state can be reproduced by replaying the log
+from the list is only read once more, and the command that read it adds it. The list also
+keeps the past out of the present: a question about the current work (which Change governs,
+which ones are unfinished) opens no file of a Change on it, and only commands asked about
+past Changes read them all. Any state can be reproduced by replaying the log
 (`keepsail state rebuild`), which is also how correctness is checked (`state verify`).
 This is the backbone that makes the gates trustworthy — there is no hidden mutable state
 for an agent to corrupt; the trail is the truth.

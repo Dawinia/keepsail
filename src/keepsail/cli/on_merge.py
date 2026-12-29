@@ -44,6 +44,7 @@ import contextlib
 import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -153,14 +154,21 @@ def _archive_merged(ctx: click.Context, root: Path, change: str | None) -> None:
         rows.append({"change_id": change_id, "result": result, "commit_sha": commit,
                      "reason": reason})
 
-    ready = []
-    for change_id in changes.change_ids(root) if change is None else [change]:
+    summaries: Mapping[str, dict[str, Any] | None] = {}
+    unreadable: dict[str, Exception] = {}
+    if change is None:
+        # Only an unfinished Change can be READY_TO_MERGE.
+        summaries, unreadable = changes.load_unfinished(root)
+    else:
         try:
-            summary = changes.load_summaries(root, change_id).get(change_id, {})
+            summaries = {change: changes.load_summary(root, change)}
         except (OSError, ValueError) as e:
-            report(change_id, "refused", str(e))
-            continue
-        state = (summary.get("state") or {}).get("current_state")
+            unreadable = {change: e}
+    for change_id, why in unreadable.items():
+        report(change_id, "refused", str(why))
+    ready = []
+    for change_id, summary in summaries.items():
+        state = ((summary or {}).get("state") or {}).get("current_state")
         if state == "READY_TO_MERGE":
             ready.append(change_id)
         elif change is not None:

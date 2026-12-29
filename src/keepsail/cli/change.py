@@ -5,10 +5,10 @@ Per cli-command-surface §3.2:
   change's history). Like every emit it refreshes that Change's derived caches,
   so the next reader need not fold the log again.
 - `change abandon <slug>` — emits `intent_abandoned`. Same post-emit refresh.
-- `change list` — replays events.jsonl through the reducer (no disk write) and
-  prints per-change current_state. Supports `--state`, `--active`, `--archived`,
-  `--abandoned` filters (mutually compatible — the `--active` shortcut excludes
-  terminal states; the others positively select a state).
+- `change list` — prints per-change current_state from the derived summaries. Asked only
+  for unfinished Changes, it leaves the finished ones closed. Supports `--state`,
+  `--active`, `--archived`, `--abandoned` filters (mutually compatible — the `--active`
+  shortcut excludes terminal states; the others positively select a state).
 - `change resume <slug>` — emits an agent-ready Markdown context dump (current
   state + recent ~20 events + scope + pending sensors) consumed by Ralph Loop /
   adapter `inject_context` (adapter-architecture §3.5). v0.1 `pending_sensors`
@@ -49,7 +49,7 @@ from keepsail.core.paths import (
 )
 from keepsail.core.reducer import derive_state
 from keepsail.core.slug import SlugError, validate_slug
-from keepsail.core.state import STATES, ChangeState
+from keepsail.core.state import STATES, TERMINAL_STATES, ChangeState
 from keepsail.core.ulid import new_event_id
 from keepsail.exit_codes import EXIT_NO_CONFIG, EXIT_OK, EXIT_VALIDATION
 from keepsail.store import changes
@@ -255,7 +255,15 @@ def list_cmd(
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    derived = changes.load_change_index(root)
+    if active or (state_filter and state_filter not in TERMINAL_STATES):
+        # About the current work: finished Changes stay closed.
+        unfinished, unreadable = changes.load_unfinished(root)
+        for why in unreadable.values():
+            raise why
+        derived = {cid: changes.index_state(s["state"]) for cid, s in unfinished.items()
+                   if isinstance(s["state"], dict)}
+    else:
+        derived = changes.load_change_index(root)
     rows = []
     for _cid, cs in derived.items():
         if state_filter and cs.current_state != state_filter:

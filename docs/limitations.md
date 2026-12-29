@@ -61,7 +61,20 @@ format (a summary carries a checksum of its content). Outside that guarantee:
 - A file system that leaves out long-existing entries when a directory is listed.
 
 The gate lists the directory names of all Changes, so its cost grows with their
-number, but it opens no file of a Change already listed as finished.
+number, but it opens no file of a Change already listed as finished. A finished
+Change missing from the list is read like any other; the gate itself writes
+nothing, and the next command that asks adds it to the list.
+
+**What commands about the current work do not see:** `on-merge` without `--change`,
+`status` without a Change, and `change list` with `--active` or an unfinished
+`--state` skip every Change on the list of finished ones, like the gate:
+- They do not notice that the log of a finished Change broke later.
+  `keepsail state verify` checks the logs that are there; it cannot tell that a
+  whole log was deleted.
+- A list that is well-formed but wrongly names an unfinished Change as finished
+  hides that Change from them. keepsail lists a Change only after reading that it
+  is finished; `keepsail state rebuild` writes the list again from the logs.
+- A Change that is not on the list and cannot be read is reported, never skipped.
 
 **What `on-merge` finds:** Without `--commit` it archives a Change when the target
 branch, as last fetched, holds a delivery record of the Change's latest completion.
@@ -98,9 +111,10 @@ else `origin/main`, else the local `main`.
 - User-level agent configuration usually lies outside, so the gate does not judge it.
 - Hard links are not recognized.
 
-**Derived Change summaries:** Listing commands (`change list`, `status`,
-`report`) read each Change's derived `.harness/changes/<id>/summary.json`; a
-deleted or stale derived summary is rebuilt from its log once.
+**Derived Change summaries:** Commands about past Changes (`status --all`,
+`report`, and `change list` when it shows finished ones) read each Change's derived
+`.harness/changes/<id>/summary.json`, so they take longer the more Changes there
+are; a deleted or stale derived summary is rebuilt from its log once.
 
 **Framework adapters (v0.2+):**
 - Spec Kit framework adapter

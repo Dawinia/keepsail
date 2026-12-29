@@ -12,8 +12,13 @@ Callers name a Change by id and get values:
   (`keepsail.store.governing`, which the PreToolUse hook loads on its own);
 - `refresh(root, change, after=...)` — brings that Change's derived caches up to
   date from the value an append returned;
-- listing (`change_ids`, `read_all`, `load_summaries`, ...) and the one-time
-  switch from the former single log.
+- `load_unfinished(root)` — every unfinished Change, for commands about the current
+  work; it leaves the finished ones closed;
+- the whole history (`change_ids`, `read_all`, `load_summaries`, `load_index`,
+  `load_change_index`): takes time in proportion to all past Changes, so only commands
+  that are asked about them may use it (`tests/unit/store/test_whole_history_guard.py`
+  names them);
+- the one-time switch from the former single log.
 
 Where the logs live, how they are locked and how a read stays consistent is
 decided only here (and in the private modules of this package). Consistency is
@@ -32,7 +37,14 @@ from keepsail.core.events import Event
 from keepsail.core.paths import file_at
 from keepsail.core.state import ChangeState
 from keepsail.store import _index, _layout, _writer, governing
-from keepsail.store._index import index_state, load_summaries, refresh, state_record
+from keepsail.store._index import (
+    index_state,
+    load_summaries,
+    load_summary,
+    load_unfinished,
+    refresh,
+    state_record,
+)
 from keepsail.store._summary import SUMMARY_FIELDS
 from keepsail.store._switch import (
     SWITCH_VERSION,
@@ -73,6 +85,8 @@ __all__ = [
     "load_change_index",
     "load_index",
     "load_summaries",
+    "load_summary",
+    "load_unfinished",
     "open_legacy_changes",
     "read",
     "read_all",
@@ -103,9 +117,15 @@ def read(root: Path, change_id: str) -> ChangeLog:
 def governing_change(root: Path) -> ChangeState | None:
     """The unfinished Change that governs the work, with its state; None when there is
     none; `NotEstablished` when that cannot be told. For a command that was not told
-    which Change it is about: like any first use, it decides the one-time switch."""
+    which Change it is about: like any first use, it decides the one-time switch. What it
+    had to read because the caches lacked it is added to them (the hook's own use of the
+    query writes nothing)."""
     ensure_switched(root)
-    return governing.governing_change(root)
+    found = governing.Found()
+    try:
+        return governing.governing_change(root, found=found)
+    finally:
+        _index.keep_what_was_read(root, found.finished, found.folded)
 
 
 def has_log(root: Path, change_id: str) -> bool:

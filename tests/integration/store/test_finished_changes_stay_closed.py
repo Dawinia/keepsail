@@ -1,0 +1,250 @@
+"""A command about the current work leaves finished Changes closed.
+
+What is checked is the actual file access (opening, listing and `stat`), never the time.
+A list of finished Changes that is missing, damaged or incomplete makes such a command
+slower once and changes nothing it says; the command then completes the list.
+"""
+from __future__ import annotations
+
+import builtins
+import io
+import json
+import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from keepsail.cli import main
+from keepsail.store import _layout, changes, governing
+from tests.change_logs import seed
+
+OLD = ("old-0", "old-1", "old-2")
+#: Commands that ask about the current work without naming a Change.
+CURRENT = [
+    ["status"],
+    ["--json", "status"],
+    ["on-merge"],
+    ["--json", "on-merge"],
+    ["change", "list", "--active"],
+    ["--json", "change", "list", "--active"],
+    ["change", "list", "--state", "PLAN_APPROVED"],
+]
+RESUME = ["change", "resume"]
+
+
+@pytest.fixture(autouse=True)
+def _nothing_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KEEPSAIL_CHANGE_ID", raising=False)
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    """Three finished and two unfinished Changes, every cache complete."""
+    (tmp_path / ".harness").mkdir()
+    for change, state in zip(OLD, ("ARCHIVED", "ABANDONED", "ARCHIVED"), strict=True):
+        seed(tmp_path, change, state)
+    seed(tmp_path, "first", "PLAN_APPROVED", at="2026-07-03T00:00:00Z")
+    seed(tmp_path, "second", "INTENT_DECLARED", at="2026-07-02T12:00:00Z")
+    changes.refresh(tmp_path)
+    assert _listed(tmp_path) == list(OLD)
+    return tmp_path
+
+
+def _listed(root: Path) -> list[str]:
+    return json.loads(_layout.finished_changes(root).read_text(encoding="utf-8"))["changes"]
+
+
+def _missing(root: Path) -> None:
+    _layout.finished_changes(root).unlink()
+
+
+def _damaged(root: Path) -> None:
+    _layout.finished_changes(root).write_bytes(b'{"version": "finished-ch')
+
+
+def _incomplete(root: Path) -> None:
+    path = _layout.finished_changes(root)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**data, "changes": ["old-1"]}), encoding="utf-8")
+
+
+BROKEN = [_missing, _damaged, _incomplete]
+
+
+@contextmanager
+def _touched(root: Path) -> Iterator[set[str]]:
+    """The Changes whose directory, or anything in it, is opened, listed or stat'ed."""
+    base = os.path.join(os.path.abspath(_layout.changes_dir(root)), "")
+    names: set[str] = set()
+
+    def watching(real: Callable) -> Callable:
+        def call(path=".", *args, **kwargs):  # type: ignore[no-untyped-def]
+            if isinstance(path, (str, os.PathLike)):
+                full = os.path.abspath(os.fspath(path))
+                if full.startswith(base):
+                    names.add(full[len(base):].split(os.sep)[0])
+            return real(path, *args, **kwargs)
+
+        return call
+
+    with pytest.MonkeyPatch.context() as patch:
+        # Path's own methods too: Python 3.10 bound the os functions at import.
+        for owner, attributes in ((builtins, ["open"]), (io, ["open"]),
+                                  (os, ["open", "stat", "lstat", "scandir", "listdir"]),
+                                  (Path, ["open", "stat", "lstat", "iterdir"])):
+            for name in attributes:
+                patch.setattr(owner, name, watching(getattr(owner, name)))
+        yield names
+
+
+def _run(root: Path, argv: list[str]) -> tuple[int, str]:
+    result = CliRunner().invoke(main, ["--workspace", str(root), *argv])
+    assert result.exception is None or isinstance(result.exception, SystemExit), argv
+    return result.exit_code, result.output
+
+
+def _logs(root: Path) -> dict[str, bytes]:
+    return {path.parent.name: path.read_bytes()
+            for path in _layout.changes_dir(root).glob("*/events.jsonl")}
+
+
+def _files(root: Path) -> dict[str, tuple[bytes, int]]:
+    return {path.relative_to(root).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in (root / ".harness").rglob("*") if path.is_file()}
+
+
+def _break_log(root: Path, change: str) -> None:
+    with _layout.change_log(root, change).open("ab") as log:
+        log.write(bytes([255, 10]))
+
+
+def test_the_watcher_sees_every_kind_of_access(root: Path) -> None:
+    log = _layout.change_log(root, "old-0")
+    for access in (log.read_bytes, log.stat, log.exists, lambda: os.stat(log),
+                   lambda: open(log, "rb").close(), lambda: list(log.parent.iterdir()),
+                   lambda: list(os.scandir(log.parent)), lambda: os.path.getsize(log)):
+        with _touched(root) as names:
+            access()
+        assert names == {"old-0"}
+    with _touched(root) as names:
+        list(os.scandir(_layout.changes_dir(root)))
+    assert names <= {""}
+
+
+def test_the_watcher_sees_a_command_about_the_history(root: Path) -> None:
+    with _touched(root) as names:
+        assert _run(root, ["status", "--all"])[0] == 0
+    assert set(OLD) <= names
+
+
+@pytest.mark.parametrize("argv", [*CURRENT, RESUME], ids=" ".join)
+def test_a_command_about_the_current_work_touches_no_finished_change(
+        root: Path, argv: list[str]) -> None:
+    before = _logs(root)
+    with _touched(root) as names:
+        _run(root, argv)
+    assert "first" in names  # it did look at the unfinished ones
+    assert not names & set(OLD)
+    assert _logs(root) == before
+
+
+@pytest.mark.parametrize("argv", [*CURRENT, RESUME], ids=" ".join)
+@pytest.mark.parametrize("break_list", BROKEN)
+def test_a_broken_list_changes_no_answer_and_is_completed(
+        root: Path, argv: list[str], break_list: Callable[[Path], None]) -> None:
+    expected, logs = _run(root, argv), _logs(root)
+    break_list(root)
+    assert _run(root, argv) == expected
+    assert _listed(root) == list(OLD)
+    with _touched(root) as names:
+        assert _run(root, argv) == expected
+    assert not names & set(OLD)
+    assert _logs(root) == logs
+
+
+@pytest.mark.parametrize("argv", [*CURRENT, RESUME], ids=" ".join)
+def test_a_list_that_cannot_be_written_changes_no_answer(
+        root: Path, argv: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    from keepsail.store import _index
+
+    def refuse(*_: object) -> None:
+        raise PermissionError("read-only")
+
+    expected = _run(root, argv)
+    _missing(root)
+    monkeypatch.setattr(_index, "replace_bytes", refuse)
+    assert _run(root, argv) == _run(root, argv) == expected
+    assert not _layout.finished_changes(root).exists()
+
+
+def test_the_answers_are_right(root: Path) -> None:
+    assert _run(root, ["status"])[1].startswith("first: PLAN_APPROVED\n")
+    listed = _run(root, ["change", "list", "--active"])[1].splitlines()
+    assert [line.split("\t")[:2] for line in listed] == [
+        ["first", "PLAN_APPROVED"], ["second", "INTENT_DECLARED"]]
+    only = _run(root, ["change", "list", "--state", "INTENT_DECLARED"])[1].splitlines()
+    assert [line.split("\t")[0] for line in only] == ["second"]
+    everything = _run(root, ["change", "list"])[1].splitlines()
+    assert [line.split("\t")[0] for line in everything] == ["first", *OLD, "second"]
+
+
+def test_a_lost_summary_of_an_unfinished_change_is_stored_again(root: Path) -> None:
+    """Else the edit hook, which writes nothing, folds that log on every edit."""
+    _layout.change_summary(root, "second").unlink()
+    _run(root, RESUME)
+    assert _layout.change_summary(root, "second").is_file()
+
+
+# --- Logs that broke after their Change was finished ---------------------------------------
+
+@pytest.mark.parametrize("argv", CURRENT, ids=" ".join)
+def test_a_finished_change_on_the_list_is_not_checked(root: Path, argv: list[str]) -> None:
+    """The change the owner accepted on 2026-12-29; `state verify` checks the logs."""
+    expected = _run(root, argv)
+    _break_log(root, "old-1")
+    assert _run(root, argv) == expected
+    result = CliRunner().invoke(main, ["--workspace", str(root), "state", "verify"])
+    assert result.exit_code != 0
+
+
+def test_an_unlisted_change_that_cannot_be_read_is_reported(root: Path) -> None:
+    """It may be unfinished: it is never taken for finished, whatever its log was."""
+    _break_log(root, "old-1")
+    _missing(root)
+    code, said = _run(root, ["--json", "on-merge"])
+    [row] = json.loads(said)["data"]["changes"]
+    assert (code, row["change_id"], row["result"]) == (1, "old-1", "refused")
+    assert _listed(root) == ["old-0", "old-2"]
+    assert _run(root, ["status"])[0] == 2
+    result = CliRunner().invoke(main, ["--workspace", str(root), "change", "list", "--active"])
+    assert result.exit_code != 0
+
+
+# --- The edit gate -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("break_list", BROKEN)
+def test_the_gate_writes_nothing(root: Path, break_list: Callable[[Path], None]) -> None:
+    break_list(root)
+    _layout.change_summary(root, "second").unlink()
+    before = _files(root)
+    state = governing.governing_change(root)
+    assert state is not None and state.change_id == "first"
+    assert _files(root) == before
+
+
+@pytest.mark.parametrize("completed", [True, False])
+def test_the_gate_skips_a_finished_change_that_broke_after_it_was_listed(
+        root: Path, completed: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Which commands complete the list is what changed; how the gate decides is not."""
+    from keepsail.daemon.hook_entry import _decide
+
+    _missing(root)
+    if completed:
+        _run(root, RESUME)
+    _break_log(root, "old-1")
+    monkeypatch.chdir(root)
+    decision = _decide("Edit", str(root / "product.txt")).decision
+    assert decision == ("allow" if completed else "block")

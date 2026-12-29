@@ -18,9 +18,12 @@ answer. How both are read is `_summary`'s.
 A command about one Change (every emit path, `status <change>`) reads and writes
 only that Change's log, its summary and its entry in the list; after an append the
 caller hands over the log value the append returned, so the log is not read again
-when its size still matches. Listing commands (`change list`, `status` when no Change
-is named, `report`) read every Change's summary, re-fold only a missing or stale
-one, and complete the list. `state rebuild` rebuilds every summary and the list.
+when its size still matches. A command about the current work (`load_unfinished`, the
+governing Change) leaves every Change on the list closed; a finished one it had to read
+because the list lacks it is added, so it is read once. A command about past Changes
+(`status --all`, `report`, `change list` when it shows finished ones) reads every
+Change's summary, re-folds only a missing or stale one, and completes the list.
+`state rebuild` rebuilds every summary and the list.
 
 Concurrency: an exclusive lock on the state lock serializes refreshes. Lock order
 is Change-before-state (an append releases its Change lock before the caller
@@ -28,7 +31,9 @@ refreshes); never nested.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
@@ -43,6 +48,7 @@ from keepsail.store._summary import (
     FINISHED_VERSION,
     SUMMARY_FIELDS,
     SUMMARY_VERSION,
+    names_not_finished,
     read_finished,
     read_summary,
     sealed,
@@ -92,6 +98,22 @@ def _note_finished(root: Path, change_id: str, finished: bool) -> None:
     known = read_finished(root) or frozenset()
     if finished != (change_id in known):
         _write_finished(root, known | {change_id} if finished else known - {change_id})
+
+
+def keep_what_was_read(root: Path, finished: Iterable[str],
+                       folded: Mapping[str, ChangeLog] | None = None) -> None:
+    """Add the Changes read as FINISHED to the list and store the summaries of the FOLDED
+    logs, so the next command need not read them again. Nothing is locked or written when
+    there is nothing to add. Only caches: whatever fails here fails no command."""
+    new, folded = frozenset(finished), folded or {}
+    if not new and not folded:
+        return
+    with contextlib.suppress(Exception), exclusive_file_lock(_layout.state_lock(root)):
+        known = read_finished(root) or frozenset()
+        if not new <= known:
+            _write_finished(root, known | new)
+        for change_id, log in folded.items():
+            _current_summary(root, change_id, after=log)
 
 
 # --- Per-Change summaries ---------------------------------------------------------------
@@ -189,14 +211,49 @@ def refresh(root: Path, change_id: str | None = None, *, full: bool = False,
         return int(folded)
 
 
-def load_summaries(root: Path, change_id: str | None = None) -> dict[str, dict[str, Any]]:
-    """Every Change's summary (a listing command): stale or missing ones are
-    rebuilt from their own log once; no current summary's log is read. With
-    CHANGE_ID only that Change's files are looked at."""
+def load_summary(root: Path, change_id: str) -> dict[str, Any] | None:
+    """One Change's summary, None when it has no log; only that Change's files are looked
+    at. A stale or missing summary is rebuilt from its log."""
     ensure_switched(root)
     with exclusive_file_lock(_layout.state_lock(root)):
-        if change_id is None:
-            return _refresh_all(root, full=False)[0]
         if _log_size(root, change_id) is None:
-            return {}
-        return {change_id: _current_summary(root, change_id)[0]}
+            return None
+        return _current_summary(root, change_id)[0]
+
+
+def load_unfinished(root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, Exception]]:
+    """(the summary of every Change not known to be finished, why the others among them
+    cannot be read), both sorted by id: what a command about the current work asks.
+
+    No file of a Change on the list of finished ones is opened or looked at. One that
+    turns out to be finished is left out and added to the list. One that cannot be read
+    may be unfinished, so it is reported, never dropped."""
+    ensure_switched(root)
+    unfinished: dict[str, dict[str, Any]] = {}
+    unreadable: dict[str, Exception] = {}
+    finished = []
+    for change_id in names_not_finished(root, read_finished(root) or frozenset()):
+        try:
+            if not file_at(_layout.changes_dir(root) / change_id / _layout.LOG_FILE):
+                continue
+            summary = load_summary(root, change_id)
+        except (OSError, ValueError) as exc:
+            unreadable[change_id] = exc
+            continue
+        if summary is None:
+            continue
+        if _finished(summary["state"]):
+            finished.append(change_id)
+        else:
+            unfinished[change_id] = summary
+    keep_what_was_read(root, finished)
+    return unfinished, unreadable
+
+
+def load_summaries(root: Path) -> dict[str, dict[str, Any]]:
+    """Every Change's summary, finished ones included: for a command about past Changes.
+    Stale or missing ones are rebuilt from their own log once; no current summary's log
+    is read."""
+    ensure_switched(root)
+    with exclusive_file_lock(_layout.state_lock(root)):
+        return _refresh_all(root, full=False)[0]
