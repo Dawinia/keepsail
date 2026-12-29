@@ -180,9 +180,14 @@ def test_the_watcher_sees_a_command_about_the_history(root: Path) -> None:
     assert set(OLD) <= names
 
 
+@pytest.mark.parametrize("named", [None, "old-0", "unknown", "no/id"])
 @pytest.mark.parametrize("argv", [*CURRENT, RESUME], ids=" ".join)
 def test_a_command_about_the_current_work_touches_no_finished_change(
-        root: Path, argv: list[str]) -> None:
+        root: Path, argv: list[str], named: str | None,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nor when the environment still names one that has finished since."""
+    if named is not None:
+        monkeypatch.setenv("KEEPSAIL_CHANGE_ID", named)
     before = _logs(root)
     with _touched(root) as names:
         _run(root, argv)
@@ -218,6 +223,30 @@ def test_a_list_that_cannot_be_written_changes_no_answer(
     monkeypatch.setattr(_index, "replace_bytes", refuse)
     assert _run(root, argv) == _run(root, argv) == expected
     assert not _layout.finished_changes(root).exists()
+
+
+@pytest.mark.parametrize("argv", [*CURRENT, RESUME], ids=" ".join)
+def test_a_lock_that_cannot_be_opened_changes_no_answer(root: Path, argv: list[str]) -> None:
+    """As where nothing may be written: the caches are read, and left as they are."""
+    expected = _run(root, argv)
+    _missing(root)
+    _layout.change_summary(root, "second").unlink()
+    _layout.state_lock(root).unlink()
+    _layout.state_lock(root).mkdir()
+    before = _files(root)
+    assert _run(root, argv) == expected
+    assert _files(root) == before
+
+
+@pytest.mark.parametrize("argv", [["on-merge"], ["change", "list", "--active"], ["status"]],
+                         ids=" ".join)
+def test_a_lock_that_cannot_be_opened_does_not_matter_without_any_change(
+        tmp_path: Path, argv: list[str]) -> None:
+    (tmp_path / ".harness").mkdir()
+    expected = _run(tmp_path, argv)
+    _layout.state_lock(tmp_path).unlink(missing_ok=True)
+    _layout.state_lock(tmp_path).mkdir()
+    assert _run(tmp_path, argv) == expected
 
 
 def test_the_answers_are_right(root: Path) -> None:
@@ -258,8 +287,8 @@ def _just_after_the_caches_are_written(
         monkeypatch: pytest.MonkeyPatch, happens: Callable[[], object]) -> None:
     load = changes.load_unfinished
 
-    def then(root: Path) -> object:
-        loaded = load(root)
+    def then(root: Path, **named: str | None) -> object:
+        loaded = load(root, **named)
         happens()
         return loaded
 

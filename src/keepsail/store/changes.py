@@ -37,7 +37,7 @@ from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Event
 from keepsail.core.paths import file_at
 from keepsail.core.state import ChangeState
-from keepsail.store import _index, _layout, _writer, governing
+from keepsail.store import _layout, _writer, governing
 from keepsail.store._index import (
     index_state,
     load_summary,
@@ -118,12 +118,7 @@ def governing_change(root: Path) -> ChangeState | None:
     ensure_switched(root)
     # Only caches: whatever fails here, the query meets again and says what it means.
     with contextlib.suppress(Exception):
-        named, summary = os.environ.get("KEEPSAIL_CHANGE_ID"), None
-        if named:
-            with contextlib.suppress(ValueError):  # not a Change id: nothing is named
-                summary = load_summary(root, named)
-        if summary is None or _index.is_finished(summary["state"]):
-            load_unfinished(root)
+        load_unfinished(root, named=os.environ.get("KEEPSAIL_CHANGE_ID"))
     return governing.governing_change(root)
 
 

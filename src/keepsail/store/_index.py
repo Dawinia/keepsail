@@ -33,7 +33,9 @@ refreshes); never nested.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+from collections.abc import Iterator
 from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
@@ -66,7 +68,7 @@ def state_record(cs: ChangeState) -> dict[str, Any]:
     return full
 
 
-def is_finished(record: object) -> bool:
+def _finished(record: object) -> bool:
     return isinstance(record, dict) and record.get("current_state") in TERMINAL_STATES
 
 
@@ -145,12 +147,14 @@ def _log_size(root: Path, change_id: str) -> int | None:
 
 
 def _current_summary(root: Path, change_id: str, *, force: bool = False,
-                     after: ChangeLog | None = None) -> tuple[dict[str, Any], bool] | None:
+                     after: ChangeLog | None = None,
+                     store: bool = True) -> tuple[dict[str, Any], bool] | None:
     """(the Change's summary, whether its log was re-folded): the stored summary
     when its log size still matches, else a fresh fold written back. A fold uses
     `after` (the value an append returned) when it is the whole current log;
     otherwise the log is read once. None when the Change has no log: a summary without
-    one would say that its log was lost, so none is written."""
+    one would say that its log was lost, so none is written. STORE is false when the caller
+    does not hold the state lock: then nothing is written at all."""
     path = _layout.change_summary(root, change_id)
     size = _log_size(root, change_id)
     if size is None:
@@ -167,7 +171,8 @@ def _current_summary(root: Path, change_id: str, *, force: bool = False,
             return None
         log = ChangeLog(root, change_id, content)
     summary = fold(log)
-    _save(path, summary, strict=force)
+    if store:
+        _save(path, summary, strict=force)
     return summary, True
 
 
@@ -181,7 +186,7 @@ def _refresh_all(root: Path, *, full: bool) -> tuple[dict[str, dict[str, Any]], 
         if current is not None:
             summaries[cid] = current[0]
             refolded += current[1]
-    finished = frozenset(cid for cid, s in summaries.items() if is_finished(s["state"]))
+    finished = frozenset(cid for cid, s in summaries.items() if _finished(s["state"]))
     if read_finished(root) != finished:
         _write_finished(root, finished, strict=full)
     return summaries, refolded
@@ -198,46 +203,66 @@ def refresh(root: Path, change_id: str, *, after: ChangeLog | None = None) -> in
         current = _current_summary(root, change_id, after=after)
         if current is None:
             return 0
-        _note_finished(root, change_id, is_finished(current[0]["state"]))
+        _note_finished(root, change_id, _finished(current[0]["state"]))
         return int(current[1])
+
+
+@contextlib.contextmanager
+def _asking(root: Path) -> Iterator[bool]:
+    """Hold the state lock for a question about Changes; yields whether it is held. Where
+    it cannot be had (nothing can be written there), the caches are only read, so the
+    answer takes longer and is the same."""
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(exclusive_file_lock(_layout.state_lock(root)))
+        except OSError:
+            locked = False
+        else:
+            locked = True
+        yield locked
 
 
 def load_summary(root: Path, change_id: str) -> dict[str, Any] | None:
     """One Change's summary, None when it has no log; only that Change's files are looked
     at. A stale or missing summary is rebuilt from its log."""
     ensure_switched(root)
-    with exclusive_file_lock(_layout.state_lock(root)):
-        current = _current_summary(root, change_id)
+    with _asking(root) as locked:
+        current = _current_summary(root, change_id, store=locked)
         return None if current is None else current[0]
 
 
-def load_unfinished(root: Path) -> tuple[dict[str, dict[str, Any]], dict[str, Exception]]:
+def load_unfinished(root: Path, *, named: str | None = None
+                    ) -> tuple[dict[str, dict[str, Any]], dict[str, Exception]]:
     """(the summary of every Change not known to be finished, why the others among them
     cannot be read), both sorted by id: what a command about the current work asks.
 
     No file of a Change on the list of finished ones is opened or looked at. The caches of
     the others are brought up to date, so what the caches lacked is read once: one that
     turns out to be finished is left out and added to the list. One that cannot be read
-    may be unfinished, so it is reported, never dropped."""
+    may be unfinished, so it is reported, never dropped. While NAMED is an unfinished
+    Change, it is the only one looked at, as in `governing`."""
     ensure_switched(root)
     unfinished: dict[str, dict[str, Any]] = {}
     unreadable: dict[str, Exception] = {}
-    with exclusive_file_lock(_layout.state_lock(root)):
+    with _asking(root) as locked:
         known = read_finished(root) or frozenset()
         finished = set(known)
-        for change_id in names_not_finished(root, known):
+        names = names_not_finished(root, known)
+        for change_id in sorted(names, key=lambda name: name != named):
             try:
-                current = _current_summary(root, change_id)
+                current = _current_summary(root, change_id, store=locked)
             except (OSError, ValueError) as exc:
                 unreadable[change_id] = exc
-                continue
-            if current is None:
-                continue
-            if is_finished(current[0]["state"]):
-                finished.add(change_id)
             else:
+                if current is None:
+                    continue
+                if _finished(current[0]["state"]):
+                    finished.add(change_id)
+                    continue
                 unfinished[change_id] = current[0]
-        if finished != known:
+            if change_id == named:
+                break
+        if locked and finished != known:
             _write_finished(root, frozenset(finished))
     return unfinished, unreadable
 
