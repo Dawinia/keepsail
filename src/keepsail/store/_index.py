@@ -258,8 +258,11 @@ def load_unfinished(root: Path, *, named: str | None = None
     What each Change is, and whether NAMED is the only one to look at, is told by the rule
     of the edit gate (`governing.read_change`): no file of a Change on the list of finished
     ones is opened or looked at, and one that cannot be read may be unfinished, so it is
-    reported, never dropped. Unlike the gate this brings the caches up to date from what it
-    read, so that is read once: one that turns out to be finished is added to the list."""
+    reported, never dropped. A log that can be read and does not tell one Change's state
+    (it holds another Change's events), and a summary whose log is gone, are no listing
+    entry here, as before; the gate blocks because of them. Unlike the gate this brings the
+    caches up to date from what it read, so that is read once: one that turns out to be
+    finished is added to the list."""
     ensure_switched(root)
     unfinished: dict[str, dict[str, Any]] = {}
     unreadable: dict[str, Exception] = {}
