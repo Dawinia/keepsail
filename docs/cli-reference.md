@@ -148,7 +148,7 @@ keepsail attest write [OPTIONS] SLUG
 | Param | Type | Default | Description |
 |-------|------|---------|-------------|
 | `SLUG` | text | *required* |  |
-| `--disclose-gate-bypass` | text | — | Disclose+justify that the gate was bypassed during this change (clears the merge-gate blocker). |
+| `--disclose-gate-bypass` | text | — | Disclose+justify that the gate was bypassed during this change (clears the merge-gate blocker). Recorded only when the delivery record can be written. |
 
 **Exit codes:**
 

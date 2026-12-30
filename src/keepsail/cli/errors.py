@@ -25,6 +25,15 @@ Examples (all current call sites follow this shape):
 - ``"See cli-command-surface §3.2 for slug rules."``
 """
 
+from __future__ import annotations
+
+import os
+import re
+import shlex
+from pathlib import Path
+
+import click
+
 DOCS_BASE = "https://github.com/Dawinia/keepsail/blob/main/docs/cli-reference.md"
 
 
@@ -52,3 +61,25 @@ def format_error(
     if docs_anchor:
         lines.append(f"  Docs: {DOCS_BASE}#keepsail-{docs_anchor.replace(' ', '-')}")
     return "\n".join(lines)
+
+
+def keepsail_command(*args: str) -> str:
+    """The `keepsail` command line a hint tells the user to run, for the workspace the running
+    command was given: it names the same one from any directory."""
+    ctx = click.get_current_context(silent=True)
+    workspace = ((ctx.find_root().obj or {}).get("workspace")) if ctx is not None else None
+    options = [] if workspace is None else ["--workspace", Path(workspace).resolve().as_posix()]
+    return " ".join(["keepsail", *map(_quoted, [*options, *args])])
+
+
+def events_command(change_id: str) -> str:
+    """The command that shows a Change's events with what they carry, such as the reason a
+    sensor crashed (without `--json`, `event log` prints no payload)."""
+    return keepsail_command("--json", "event", "log", change_id)
+
+
+def _quoted(arg: str) -> str:
+    if os.name != "nt":
+        return shlex.quote(arg)
+    # cmd, PowerShell and Git Bash all take double quotes.
+    return arg if re.fullmatch(r"[\w./:@%+=-]+", arg) else f'"{arg}"'

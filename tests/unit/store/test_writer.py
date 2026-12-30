@@ -27,11 +27,15 @@ def _make_event(change_id: str, event_type: str = "intent_declared") -> Event:
     )
 
 
-def test_writer_creates_parent_dir(tmp_path: Path):
+def test_only_an_accepted_event_creates_the_directory(tmp_path: Path):
     events_file = _layout.change_log(tmp_path, "c1")
+    writer = ChangeWriter(tmp_path, "c1")
+    with pytest.raises(EmitPreconditionError, match="illegal as first event"):
+        writer.emit(_make_event("c1", "plan_ready"))
+    assert writer.recover_completion() is False
     assert not events_file.parent.exists()
-    ChangeWriter(tmp_path, "c1")  # constructor should mkdir parents
-    assert events_file.parent.exists()
+    writer.emit(_make_event("c1"))
+    assert events_file.is_file()
 
 
 def test_writer_appends_one_event(tmp_path: Path):

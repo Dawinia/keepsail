@@ -203,10 +203,9 @@ def build_attestation(root: Path, change: str, *,
                    check_conclusions=conclusions, lifecycle=snapshot)
 
 
-def write_attestation(root: Path, change: str, *, log: ChangeLog | None = None) -> Path:
-    """Write ``.harness/attestations/v4/<change>.jsonl`` (idempotent); `log` is the
-    command's view of the Change (read when absent)."""
-    record = build_attestation(root, change, log=log)
+def write_attestation(root: Path, change: str, record: dict[str, Any]) -> Path:
+    """Write `build_attestation`'s RECORD to ``.harness/attestations/v4/<change>.jsonl``
+    (idempotent)."""
     out_path = root / attestation_path(change)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     content = serialize_v4(record)

@@ -26,6 +26,11 @@ unchanged: an unlocked read sees a complete prefix at one instant (a trailing
 incomplete line is handled as before), an append validates and appends under one
 lock, and the lock order is Change-before-state, never nested.
 
+An event that is refused leaves nothing behind for a Change that had nothing. A disk or lock
+error while writing is one of two things, and the error says which: `NotWritten`, or
+`AppendUncertain` when it is not known whether the event reached the log. The common layer of
+the command line reports both, so a command that writes events needs no handling of its own.
+
 The caches are the store's own business: whoever writes an event has nothing more to do,
 and there is nothing here to do it with. Once the events are written, a cache that cannot
 be updated is no failure of the write: the next reader sees that it is behind.
@@ -34,6 +39,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -59,7 +65,7 @@ from keepsail.store._switch import (
     switch_abandoning,
     switch_recorded,
 )
-from keepsail.store._writer import AppendUncertain, LogChanged, LogUnreadable
+from keepsail.store._writer import AppendUncertain, LogChanged, LogUnreadable, NotWritten
 from keepsail.store.governing import NotEstablished
 from keepsail.store.runtime_area import has_runtime_area, init_runtime_area
 
@@ -76,6 +82,7 @@ __all__ = [
     "LogSwitchError",
     "LogUnreadable",
     "NotEstablished",
+    "NotWritten",
     "append",
     "emit",
     "ensure_switched",
@@ -165,6 +172,18 @@ def knowledge_inputs(root: Path, change_id: str) -> KnowledgeInputs:
     return read_inputs(read(root, change_id))
 
 
+@contextlib.contextmanager
+def _write_errors(change_id: str) -> Iterator[None]:
+    """Give every system error of a write its meaning: the writer names the uncertain ones
+    and a log that cannot be read; at any other nothing has been written."""
+    try:
+        yield
+    except (AppendUncertain, LogUnreadable):
+        raise
+    except OSError as exc:
+        raise NotWritten(change_id, exc) from exc
+
+
 def append(root: Path, events: list[Event], *, skip_validation: bool = False,
            historical_replay: bool = False, based_on: ChangeLog | None = None) -> ChangeLog:
     """Validate and append events of one Change under its lock (one transaction).
@@ -172,7 +191,8 @@ def append(root: Path, events: list[Event], *, skip_validation: bool = False,
     Validation runs against the log as read under the lock; the returned value is
     that read plus exactly the appended bytes. The Change's caches are up to date with it,
     or could not be updated, which nobody needs to know. Raises `EmitPreconditionError`
-    when validation refuses (nothing is written).
+    when validation refuses (nothing is written), `NotWritten` or `AppendUncertain` when the
+    disk or a lock fails, and `LogUnreadable` when the log cannot be read.
 
     `based_on` is for a caller that decided from a log value it read earlier: when
     the log under the lock no longer has that content, `LogChanged` (an
@@ -181,10 +201,12 @@ def append(root: Path, events: list[Event], *, skip_validation: bool = False,
     """
     if not events:
         raise ValueError("append needs at least one event")
-    ensure_switched(root)
-    writer = _writer.ChangeWriter(root, events[0].change_id)
-    log = writer.emit_many(events, skip_validation=skip_validation,
-                           historical_replay=historical_replay, based_on=based_on)
+    change_id = events[0].change_id
+    with _write_errors(change_id):
+        ensure_switched(root)
+        log = _writer.ChangeWriter(root, change_id).emit_many(
+            events, skip_validation=skip_validation, historical_replay=historical_replay,
+            based_on=based_on)
     _index.note(root, log)
     return log
 
@@ -199,8 +221,9 @@ def emit(root: Path, event: Event, *, skip_validation: bool = False,
 def recover_completion(root: Path, change_id: str) -> ChangeLog | None:
     """Resume the Change's interrupted completion transaction, if any; the log value
     after the recovery (None when nothing was pending)."""
-    ensure_switched(root)
-    log = _writer.ChangeWriter(root, change_id).recover_completion_view(change=change_id)
+    with _write_errors(change_id):
+        ensure_switched(root)
+        log = _writer.ChangeWriter(root, change_id).recover_completion_view(change=change_id)
     if log is not None:
         _index.note(root, log)
     return log

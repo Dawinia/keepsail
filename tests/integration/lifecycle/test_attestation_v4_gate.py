@@ -476,4 +476,5 @@ def test_disclosing_attest_write_decides_on_the_value_it_appended(tmp_path):
         disclosed = repo.cli("attest", "write", "delivery", "--disclose-gate-bypass",
                              "daemon was wedged")
     assert disclosed.exit_code == 0, (disclosed.output, repr(disclosed.exception))
-    assert seen and seen[0] == "lock" and "read" not in seen, seen  # append, then its value
+    # One read; the record is decided on it, and the disclosure is appended only to it.
+    assert seen == ["read", "lock"], seen
