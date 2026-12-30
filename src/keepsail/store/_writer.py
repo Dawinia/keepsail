@@ -47,7 +47,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from keepsail.core.approval import authorizing_event
-from keepsail.core.canonical_record import load_json_record
+from keepsail.core.canonical_record import parse_json_record
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.completion_transaction import decode_completion, encode_completion
 from keepsail.core.emit_validation import (
@@ -379,7 +379,8 @@ class ChangeWriter:
             if not file_at(self._completion_journal):
                 return None  # A repeated recovery after success is a no-op.
             try:
-                journal = load_json_record(self._completion_journal)
+                journal = parse_json_record(self._completion_journal.read_bytes(),
+                                            self._completion_journal)
                 if (set(journal) != {"schema_version", "prefix_length", "prefix_sha256",
                                      "append_sha256", "append_base64"}
                         or journal["schema_version"] != "completion-journal/v1"
@@ -397,7 +398,7 @@ class ChangeWriter:
                         or sha256(data).hexdigest() != journal["append_sha256"]
                         or not data.startswith(suffix)):
                     raise ValueError("completion prefix or append does not match the journal")
-            except (ValueError, KeyError, TypeError, OSError) as exc:
+            except (ValueError, KeyError, TypeError) as exc:
                 raise EmitPreconditionError(
                     f"pending completion cannot be recovered: {exc}"
                 ) from exc

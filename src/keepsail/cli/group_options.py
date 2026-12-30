@@ -81,20 +81,6 @@ _UNFOLDABLE_HINT = ("`keepsail state verify` shows which Change log this is abou
                     "completion is resumed by `keepsail change recover-completion <change>`.")
 
 
-def _write_hint(exc: NotWritten | AppendUncertain) -> str:
-    """What to do about an event that was not written, or may not have been."""
-    from keepsail.cli.errors import events_command, keepsail_command
-    from keepsail.store.changes import NotWritten
-
-    if isinstance(exc, NotWritten):
-        return "Remove the cause named above, then run the command again."
-    if exc.pending:
-        return (f"Run `{keepsail_command('change', 'recover-completion', exc.change_id)}`: it "
-                "finishes the completion if it is still open.")
-    return (f"Look at `{events_command(exc.change_id)}` before you try again; an event missing "
-            "there may still be in the log, cut off.")
-
-
 class GroupAwareCommand(click.Command):
     """A `click.Command` that detects mispositioned top-level flags.
 
@@ -121,13 +107,13 @@ class GroupAwareCommand(click.Command):
                 return tuple(getattr(sys.modules[module], name) for module, name in names
                              if module in sys.modules)
 
-            from keepsail.cli.errors import format_error
+            from keepsail.cli.errors import format_error, write_hint
             from keepsail.exit_codes import EXIT_GENERIC, EXIT_VALIDATION
 
             command = ctx.command_path.partition(" ")[2] or "keepsail"
             if isinstance(exc, loaded(("keepsail.store._writer", "NotWritten"),
                                       ("keepsail.store._writer", "AppendUncertain"))):
-                hint = _write_hint(cast("NotWritten | AppendUncertain", exc))
+                hint = write_hint(cast("NotWritten | AppendUncertain", exc))
                 click.echo(format_error(subcommand=command, message=str(exc), hint=hint),
                            err=True)
                 sys.exit(EXIT_GENERIC)

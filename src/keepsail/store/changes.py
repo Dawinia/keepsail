@@ -179,11 +179,13 @@ def _write_errors(change_id: str, *, recovering: bool = False) -> Iterator[None]
     RECOVERING a completion that was begun earlier, every one leaves it open."""
     try:
         yield
-    except (AppendUncertain, LogUnreadable):
+    except AppendUncertain:
         raise
     except OSError as exc:
         if recovering:
             raise AppendUncertain(change_id, exc, pending=True) from exc
+        if isinstance(exc, LogUnreadable):
+            raise
         raise NotWritten(change_id, exc) from exc
 
 

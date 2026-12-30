@@ -202,27 +202,53 @@ def test_a_completion_that_stops_after_its_journal_can_be_recovered(tmp_path: Pa
     assert repo.state("delivery").current_state == "READY_TO_MERGE"
 
 
-@pytest.mark.parametrize("released", [False, True])
-def test_a_recovery_whose_lock_fails_does_not_say_nothing_was_written(
-        tmp_path: Path, released: bool) -> None:
-    """Whether the lock cannot be taken, or not be released after the events were written."""
+@pytest.mark.parametrize("failing", ["lock", "release", "journal", "log", "write"])
+def test_a_recovery_that_fails_leaves_open_what_happened(tmp_path: Path, failing: str) -> None:
     repo = _implemented(tmp_path)
     with mock.patch.object(_writer, "_write_all", side_effect=OSError("the disk went away")):
         _clean(repo.cli("done", "delivery"), 2)
-    real = _writer.exclusive_file_lock
+    denied = PermissionError("access is denied")
+    if failing in ("lock", "release"):
+        real_lock = _writer.exclusive_file_lock
 
-    @contextmanager
-    def failing(path: Path) -> Iterator[None]:
-        if released:
-            with real(path):
-                yield
-        raise PermissionError("the lock is denied")
+        @contextmanager
+        def lock(path: Path) -> Iterator[None]:
+            if failing == "release":  # the events are written by then
+                with real_lock(path):
+                    yield
+            raise denied
 
-    with mock.patch.object(_writer, "exclusive_file_lock", failing):
+        fault: Any = mock.patch.object(_writer, "exclusive_file_lock", lock)
+    elif failing == "write":
+        fault = mock.patch.object(_writer, "_write_all", side_effect=denied)
+    else:
+        real_read = Path.read_bytes
+        target = (_layout.completion_journal if failing == "journal" else _layout.change_log)(
+            repo.root, "delivery")
+
+        def read(path: Path) -> bytes:
+            if path.name == target.name and path.parent.name == target.parent.name:
+                raise denied
+            return real_read(path)
+
+        fault = mock.patch.object(Path, "read_bytes", read)
+    with fault:
         output = _clean(repo.cli("change", "recover-completion", "delivery"), 2)
     _says(output, "uncertain")
-    repo.ok("change", "recover-completion", "delivery")
+    assert "access is denied" in output
+    assert output.count("  Hint: ") == 1
+    assert _follow(output).exit_code == 0  # the command of the hint
     assert repo.state("delivery").current_state == "READY_TO_MERGE"
+
+
+def test_a_journal_that_does_not_fit_is_refused_as_before(tmp_path: Path) -> None:
+    repo = _implemented(tmp_path)
+    with mock.patch.object(_writer, "_write_all", side_effect=OSError("the disk went away")):
+        _clean(repo.cli("done", "delivery"), 2)
+    _layout.completion_journal(repo.root, "delivery").write_text("not JSON", encoding="utf-8")
+    output = _clean(repo.cli("change", "recover-completion", "delivery"), 2)
+    assert "pending completion cannot be recovered: cannot read JSON record" in output
+    assert "is not known" not in output
 
 
 def test_a_completion_whose_journal_is_not_synced_can_be_recovered(tmp_path: Path) -> None:
@@ -396,6 +422,27 @@ def test_a_refused_event_does_not_occupy_a_name(tmp_path: Path) -> None:
     assert _run(tmp_path, "change", "start", "my-feature-one").exit_code == 0
 
 
+def test_a_first_write_between_the_two_judgements(tmp_path: Path) -> None:
+    """The judgement before the directory exists allows an event; the one under the lock sees
+    what another process wrote meanwhile, and decides."""
+    (tmp_path / ".harness").mkdir()
+    real = _writer.ChangeWriter._judge
+    judged: list[bytes] = []
+
+    def judge(self: Any, prefix: Any, *args: Any, **kwargs: Any) -> None:
+        real(self, prefix, *args, **kwargs)
+        judged.append(prefix.content)
+        if len(judged) == 1:
+            for verb in ("start", "abandon"):
+                assert _run(tmp_path, "change", verb, "one").exit_code == 0
+
+    with mock.patch.object(_writer.ChangeWriter, "_judge", judge):
+        assert _run(tmp_path, "change", "start", "one").exit_code != 0
+    assert judged[0] == b""
+    assert [json.loads(line)["type"] for line in value(tmp_path, "one").content.splitlines()] == [
+        "intent_declared", "intent_abandoned"]
+
+
 def test_first_writes_of_two_kinds_at_once(tmp_path: Path) -> None:
     """Processes start and abandon one Change that has no directory yet: what each reports
     is what the log holds, and the log is legal in the order it was written."""
@@ -530,27 +577,50 @@ def test_without_a_workspace_option_the_hint_names_none(
     assert _named(output) == ["--json", "event", "log", "one"]
 
 
-@pytest.mark.parametrize("name", ["plain", "my repo", "my $HOME repo", "it's", "a&b (1)"])
-def test_a_shell_reads_the_printed_command_as_meant(tmp_path: Path, name: str) -> None:
-    """In the shells people use: sh, and on Windows PowerShell and cmd."""
+def _printed_for(root: Path) -> str:
+    """The command of a hint, given to a user who named ROOT."""
     from keepsail.cli.errors import events_command
 
+    with click.Context(main, obj={"workspace": str(root)}):
+        return events_command("one")
+
+
+def _shells(line: str) -> list[Any]:
+    """The shells people use here, each about to run LINE."""
+    if sys.platform != "win32":
+        return [["sh", "-c", line]]
+    core = subprocess.run(["git", "--exec-path"], capture_output=True, check=True,
+                          encoding="utf-8").stdout.strip()
+    bash = next(folder / "bin/bash.exe" for folder in Path(core).parents
+                if (folder / "bin/bash.exe").is_file())  # not the one of WSL on the PATH
+    return [["powershell", "-NoProfile", "-Command", f"& {line}"], f'cmd /d /s /c "{line}"',
+            [str(bash), "-c", line]]
+
+
+@pytest.mark.parametrize("name", ["plain", "my repo", "it's", "a&b (1)", "a;b, [c]=~#@^{d}"])
+def test_a_shell_reads_the_printed_command_as_meant(tmp_path: Path, name: str) -> None:
     root = tmp_path / name
     root.mkdir()
-    with click.Context(main, obj={"workspace": str(root)}):
-        arguments = events_command("one").removeprefix("keepsail ")
     show = tmp_path / "show.py"
     show.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
-    line = f'"{sys.executable}" "{show}" {arguments}'
-    shells: list[Any] = [["sh", "-c", line]]
-    if sys.platform == "win32":
-        shells = [["powershell", "-NoProfile", "-Command", f"& {line}"]]
-        if "$" not in name:  # cmd has no quotes that also keep a `$` elsewhere
-            shells.append(f'cmd /d /s /c "{line}"')
-    for shell in shells:
+    line = (f'"{Path(sys.executable).as_posix()}" "{show.as_posix()}" '
+            + _printed_for(root).removeprefix("keepsail "))
+    for shell in _shells(line):
         said = subprocess.run(shell, capture_output=True, check=True, encoding="utf-8")
         assert json.loads(said.stdout) == [
-            "--workspace", root.resolve().as_posix(), "--json", "event", "log", "one"]
+            "--workspace", root.resolve().as_posix(), "--json", "event", "log", "one"], shell
+
+
+@pytest.mark.parametrize("name", ["my $HOME", "a`b", "%PATH%", "wow!", "“this”"])
+def test_a_path_the_shells_read_differently(tmp_path: Path, name: str) -> None:
+    """Only sh has a quoting for it. On Windows the hint has words in its place."""
+    root = tmp_path / name
+    printed = _printed_for(root)
+    if sys.platform == "win32":
+        assert printed == ("keepsail --workspace <the workspace you gave> "
+                           "--json event log one")
+    else:
+        assert shlex.split(printed)[1:3] == ["--workspace", root.resolve().as_posix()]
 
 
 def test_only_the_switch_names_the_former_log() -> None:

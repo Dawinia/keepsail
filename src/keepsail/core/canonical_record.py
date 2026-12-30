@@ -39,13 +39,23 @@ def load_json_input(source: str | Path, *, input_digest: bool = False) -> dict[s
     """
     try:
         data = sys.stdin.buffer.read() if source == "-" else Path(source).read_bytes()
+    except OSError as exc:
+        raise ApprovalError(f"cannot read JSON record {source}: {exc}") from exc
+    value = parse_json_record(data, source)
+    if input_digest:
+        value["_input_digest"] = sha256(data).hexdigest()
+    return value
+
+
+def parse_json_record(data: bytes, source: str | Path) -> dict[str, Any]:
+    """The JSON object in DATA, read from SOURCE, for a caller to whom failing to read it means
+    something else than reading something else than a record."""
+    try:
         value = json.loads(data.decode("utf-8"), object_pairs_hook=_pairs)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ApprovalError(f"cannot read JSON record {source}: {exc}") from exc
     if not isinstance(value, dict):
         raise ApprovalError(f"JSON record {source} must be an object")
-    if input_digest:
-        value["_input_digest"] = sha256(data).hexdigest()
     return value
 
 

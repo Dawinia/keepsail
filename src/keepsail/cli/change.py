@@ -26,7 +26,7 @@ from typing import Any
 
 import click
 
-from keepsail.cli.errors import format_error
+from keepsail.cli.errors import format_error, write_hint
 from keepsail.cli.output import json_envelope
 from keepsail.cli.resume_renderer import (
     HOOK_OUTPUT_LIMIT,
@@ -84,7 +84,9 @@ def recover_completion(ctx: click.Context, slug: str) -> None:
         elif not ctx.obj.get("quiet"):
             click.echo(f"completion recovery {'finished' if recovered else 'not needed'}: {slug}")
     except (ValueError, OSError, HarnessNotInitialized) as exc:
-        click.echo(format_error(subcommand="change recover-completion", message=str(exc)), err=True)
+        hint = write_hint(exc) if isinstance(exc, changes.AppendUncertain) else None
+        click.echo(format_error(subcommand="change recover-completion", message=str(exc),
+                                hint=hint), err=True)
         raise SystemExit(EXIT_VALIDATION) from exc
 
 
