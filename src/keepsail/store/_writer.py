@@ -267,6 +267,7 @@ class ChangeWriter:
                     if completion:
                         self._prepare_completion(prefix.content, data)
                         writing = True  # from here on a recovery can still write the events
+                        _sync_directory(self._completion_journal.parent)
                         self._finish_completion(data, b"")
                         return prefix.appended(data)
                     fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _BINARY, 0o644)
@@ -351,10 +352,6 @@ class ChangeWriter:
         finally:
             if staged_path is not None:
                 _remove_staged(staged_path)
-        try:
-            _sync_directory(folder)
-        except OSError as exc:  # the journal is in place: a recovery can write the events
-            raise AppendUncertain(self.change_id, exc, pending=True) from exc
 
     def _finish_completion(self, data: bytes, suffix: bytes) -> None:
         if not data.startswith(suffix):
@@ -374,7 +371,8 @@ class ChangeWriter:
 
     def recover_completion_view(self, *, change: str | None = None) -> ChangeLog | None:
         """`recover_completion`, returning the log value after the recovery (None when
-        nothing was pending)."""
+        nothing was pending). A system error on the way leaves open whether the completion is
+        written, still pending or was not there."""
         if not directory_at(self.path.parent):
             return None  # Taking the lock would create it for a Change that has nothing here.
         with self._lock, exclusive_file_lock(self._lock_path):
@@ -406,10 +404,7 @@ class ChangeWriter:
             # The events recompute their Git subject from the journal's original
             # ledger view even if the live file has a torn suffix.
             self._validate_batch(ChangeLog(self.root, self.change_id, prefix), events)
-            try:
-                self._finish_completion(data, suffix)
-            except OSError as exc:
-                raise AppendUncertain(self.change_id, exc, pending=True) from exc
+            self._finish_completion(data, suffix)
             return ChangeLog(self.root, self.change_id, prefix + data)
 
 

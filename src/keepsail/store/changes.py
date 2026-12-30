@@ -173,14 +173,17 @@ def knowledge_inputs(root: Path, change_id: str) -> KnowledgeInputs:
 
 
 @contextlib.contextmanager
-def _write_errors(change_id: str) -> Iterator[None]:
-    """Give every system error of a write its meaning: the writer names the uncertain ones
-    and a log that cannot be read; at any other nothing has been written."""
+def _write_errors(change_id: str, *, recovering: bool = False) -> Iterator[None]:
+    """Give every system error of a write its meaning. For an append the writer names the
+    uncertain ones and a log that cannot be read; at any other nothing has been written. While
+    RECOVERING a completion that was begun earlier, every one leaves it open."""
     try:
         yield
     except (AppendUncertain, LogUnreadable):
         raise
     except OSError as exc:
+        if recovering:
+            raise AppendUncertain(change_id, exc, pending=True) from exc
         raise NotWritten(change_id, exc) from exc
 
 
@@ -221,7 +224,7 @@ def emit(root: Path, event: Event, *, skip_validation: bool = False,
 def recover_completion(root: Path, change_id: str) -> ChangeLog | None:
     """Resume the Change's interrupted completion transaction, if any; the log value
     after the recovery (None when nothing was pending)."""
-    with _write_errors(change_id):
+    with _write_errors(change_id, recovering=True):
         ensure_switched(root)
         log = _writer.ChangeWriter(root, change_id).recover_completion_view(change=change_id)
     if log is not None:

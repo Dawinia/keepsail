@@ -81,5 +81,11 @@ def events_command(change_id: str) -> str:
 def _quoted(arg: str) -> str:
     if os.name != "nt":
         return shlex.quote(arg)
-    # cmd, PowerShell and Git Bash all take double quotes.
-    return arg if re.fullmatch(r"[\w./:@%+=-]+", arg) else f'"{arg}"'
+    if re.fullmatch(r"[\w./:+-]+", arg):
+        return arg
+    # cmd, PowerShell and Git Bash all take double quotes, but the last two expand `$` and a
+    # backtick in them. Single quotes keep those; cmd, which has none, finds no such path. That
+    # cmd expands `%NAME%` cannot be prevented by any quotes.
+    if "$" in arg or "`" in arg:
+        return "'" + arg.replace("'", "''") + "'"
+    return f'"{arg}"'

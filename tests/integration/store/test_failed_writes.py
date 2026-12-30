@@ -13,12 +13,13 @@ import subprocess
 import sys
 import textwrap
 import time
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import click
 import pytest
 from click.testing import CliRunner, Result
 
@@ -197,6 +198,44 @@ def test_a_completion_that_stops_after_its_journal_can_be_recovered(tmp_path: Pa
         output = _clean(repo.cli("done", "delivery"), 2)
     _says(output, "uncertain")
     assert "recover-completion delivery" in output
+    repo.ok("change", "recover-completion", "delivery")
+    assert repo.state("delivery").current_state == "READY_TO_MERGE"
+
+
+@pytest.mark.parametrize("released", [False, True])
+def test_a_recovery_whose_lock_fails_does_not_say_nothing_was_written(
+        tmp_path: Path, released: bool) -> None:
+    """Whether the lock cannot be taken, or not be released after the events were written."""
+    repo = _implemented(tmp_path)
+    with mock.patch.object(_writer, "_write_all", side_effect=OSError("the disk went away")):
+        _clean(repo.cli("done", "delivery"), 2)
+    real = _writer.exclusive_file_lock
+
+    @contextmanager
+    def failing(path: Path) -> Iterator[None]:
+        if released:
+            with real(path):
+                yield
+        raise PermissionError("the lock is denied")
+
+    with mock.patch.object(_writer, "exclusive_file_lock", failing):
+        output = _clean(repo.cli("change", "recover-completion", "delivery"), 2)
+    _says(output, "uncertain")
+    repo.ok("change", "recover-completion", "delivery")
+    assert repo.state("delivery").current_state == "READY_TO_MERGE"
+
+
+def test_a_completion_whose_journal_is_not_synced_can_be_recovered(tmp_path: Path) -> None:
+    repo = _implemented(tmp_path)
+    journal = _layout.completion_journal(repo.root, "delivery")
+
+    def failing(folder: Path) -> None:
+        if journal.is_file():
+            raise OSError("the disk went away")
+
+    with mock.patch.object(_writer, "_sync_directory", failing):
+        _says(_clean(repo.cli("done", "delivery"), 2), "uncertain")
+    assert journal.is_file()
     repo.ok("change", "recover-completion", "delivery")
     assert repo.state("delivery").current_state == "READY_TO_MERGE"
 
@@ -426,7 +465,7 @@ def away(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _late(*_args: object) -> None:
-    time.sleep(0.5)
+    time.sleep(2)
 
 
 @pytest.mark.parametrize("behaviour, kind", [
@@ -489,6 +528,29 @@ def test_without_a_workspace_option_the_hint_names_none(
     with _fault("uncertain"):
         output = _clean(CliRunner().invoke(main, ["change", "abandon", "one"]), 1)
     assert _named(output) == ["--json", "event", "log", "one"]
+
+
+@pytest.mark.parametrize("name", ["plain", "my repo", "my $HOME repo", "it's", "a&b (1)"])
+def test_a_shell_reads_the_printed_command_as_meant(tmp_path: Path, name: str) -> None:
+    """In the shells people use: sh, and on Windows PowerShell and cmd."""
+    from keepsail.cli.errors import events_command
+
+    root = tmp_path / name
+    root.mkdir()
+    with click.Context(main, obj={"workspace": str(root)}):
+        arguments = events_command("one").removeprefix("keepsail ")
+    show = tmp_path / "show.py"
+    show.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+    line = f'"{sys.executable}" "{show}" {arguments}'
+    shells: list[Any] = [["sh", "-c", line]]
+    if sys.platform == "win32":
+        shells = [["powershell", "-NoProfile", "-Command", f"& {line}"]]
+        if "$" not in name:  # cmd has no quotes that also keep a `$` elsewhere
+            shells.append(f'cmd /d /s /c "{line}"')
+    for shell in shells:
+        said = subprocess.run(shell, capture_output=True, check=True, encoding="utf-8")
+        assert json.loads(said.stdout) == [
+            "--workspace", root.resolve().as_posix(), "--json", "event", "log", "one"]
 
 
 def test_only_the_switch_names_the_former_log() -> None:
