@@ -27,10 +27,13 @@ Refs: private/OPEN-ITEMS.md #6 S8-misleading.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import click
 from click.exceptions import NoSuchOption, UsageError
+
+if TYPE_CHECKING:
+    from keepsail.store.changes import AppendUncertain, NotWritten
 
 # Top-level flag tokens of the `cli` group. Includes both long forms and
 # the short aliases declared in `cli/__init__.py::main`. Keep in sync with
@@ -78,11 +81,12 @@ _UNFOLDABLE_HINT = ("`keepsail state verify` shows which Change log this is abou
                     "completion is resumed by `keepsail change recover-completion <change>`.")
 
 
-def _write_hint(exc: Any) -> str:
-    """What to do about a `NotWritten` or `AppendUncertain` of the store."""
+def _write_hint(exc: NotWritten | AppendUncertain) -> str:
+    """What to do about an event that was not written, or may not have been."""
     from keepsail.cli.errors import events_command, keepsail_command
+    from keepsail.store.changes import NotWritten
 
-    if not hasattr(exc, "pending"):
+    if isinstance(exc, NotWritten):
         return "Remove the cause named above, then run the command again."
     if exc.pending:
         return (f"Run `{keepsail_command('change', 'recover-completion', exc.change_id)}`: it "
@@ -123,8 +127,9 @@ class GroupAwareCommand(click.Command):
             command = ctx.command_path.partition(" ")[2] or "keepsail"
             if isinstance(exc, loaded(("keepsail.store._writer", "NotWritten"),
                                       ("keepsail.store._writer", "AppendUncertain"))):
-                click.echo(format_error(subcommand=command, message=str(exc),
-                                        hint=_write_hint(exc)), err=True)
+                hint = _write_hint(cast("NotWritten | AppendUncertain", exc))
+                click.echo(format_error(subcommand=command, message=str(exc), hint=hint),
+                           err=True)
                 sys.exit(EXIT_GENERIC)
             if not isinstance(exc, loaded(
                 ("keepsail.store._switch", "LogSwitchError"),

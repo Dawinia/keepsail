@@ -381,7 +381,8 @@ def test_first_writes_of_two_kinds_at_once(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir()
     kinds = ["intent_declared", "intent_abandoned"] * 4
     running = [subprocess.Popen([sys.executable, "-c", script, str(tmp_path), kind, f"ev-{n}"],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                encoding="utf-8")
                for n, kind in enumerate(kinds)]
     for process in running:
         assert process.stdout is not None and process.stdout.readline() == "up\n"
