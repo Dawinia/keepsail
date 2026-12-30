@@ -6,12 +6,13 @@ Callers name a Change by id and get values:
   (state, events, knowledge inputs, report facts and check conclusions are all
   derived from it without reading again);
 - `append(root, events)` — validates under the Change's lock against what it
-  reads there, appends, and returns the log value after the append; with
-  `based_on`, only if the log is still the value the caller decided on;
+  reads there, appends, brings that Change's caches up to date, and returns the
+  log value after the append; with `based_on`, only if the log is still the value
+  the caller decided on;
 - `governing_change(root)` — which unfinished Change governs the work, and its state
   (`keepsail.store.governing`, which the PreToolUse hook loads on its own);
-- `refresh(root, change, after=...)` — brings that Change's derived caches up to
-  date from the value an append returned;
+- `read_and_note(root, change)` — `read`, for a command that shows this one Change:
+  its caches keep what was read;
 - `load_unfinished(root)` — every unfinished Change, for commands about the current
   work; it leaves the finished ones closed;
 - the one-time switch from the former single log.
@@ -24,6 +25,10 @@ decided only here (and in the private modules of this package). Consistency is
 unchanged: an unlocked read sees a complete prefix at one instant (a trailing
 incomplete line is handled as before), an append validates and appends under one
 lock, and the lock order is Change-before-state, never nested.
+
+The caches are the store's own business: whoever writes an event has nothing more to do,
+and there is nothing here to do it with. Once the events are written, a cache that cannot
+be updated is no failure of the write: the next reader sees that it is behind.
 """
 from __future__ import annotations
 
@@ -37,12 +42,11 @@ from keepsail.core.emit_validation import EmitPreconditionError
 from keepsail.core.events import Event
 from keepsail.core.paths import file_at
 from keepsail.core.state import ChangeState
-from keepsail.store import _layout, _writer, governing
+from keepsail.store import _index, _layout, _writer, governing
 from keepsail.store._index import (
     index_state,
     load_summary,
     load_unfinished,
-    refresh,
     state_record,
 )
 from keepsail.store._summary import SUMMARY_FIELDS
@@ -85,9 +89,9 @@ __all__ = [
     "load_unfinished",
     "open_legacy_changes",
     "read",
+    "read_and_note",
     "read_switch_record",
     "recover_completion",
-    "refresh",
     "state_record",
     "switch_abandoning",
     "switch_recorded",
@@ -107,6 +111,14 @@ def read(root: Path, change_id: str) -> ChangeLog:
     ensure_switched(root)
     content = _writer.read_log_value(path)
     return ChangeLog(root, change_id, content or b"", present=content is not None)
+
+
+def read_and_note(root: Path, change_id: str) -> ChangeLog:
+    """`read`, for a command that shows this one Change: the caches keep what was read."""
+    log = read(root, change_id)
+    if log.exists:
+        _index.note(root, log)
+    return log
 
 
 def governing_change(root: Path) -> ChangeState | None:
@@ -158,7 +170,8 @@ def append(root: Path, events: list[Event], *, skip_validation: bool = False,
     """Validate and append events of one Change under its lock (one transaction).
 
     Validation runs against the log as read under the lock; the returned value is
-    that read plus exactly the appended bytes. Raises `EmitPreconditionError`
+    that read plus exactly the appended bytes. The Change's caches are up to date with it,
+    or could not be updated, which nobody needs to know. Raises `EmitPreconditionError`
     when validation refuses (nothing is written).
 
     `based_on` is for a caller that decided from a log value it read earlier: when
@@ -170,8 +183,10 @@ def append(root: Path, events: list[Event], *, skip_validation: bool = False,
         raise ValueError("append needs at least one event")
     ensure_switched(root)
     writer = _writer.ChangeWriter(root, events[0].change_id)
-    return writer.emit_many(events, skip_validation=skip_validation,
-                            historical_replay=historical_replay, based_on=based_on)
+    log = writer.emit_many(events, skip_validation=skip_validation,
+                           historical_replay=historical_replay, based_on=based_on)
+    _index.note(root, log)
+    return log
 
 
 def emit(root: Path, event: Event, *, skip_validation: bool = False,
@@ -185,4 +200,7 @@ def recover_completion(root: Path, change_id: str) -> ChangeLog | None:
     """Resume the Change's interrupted completion transaction, if any; the log value
     after the recovery (None when nothing was pending)."""
     ensure_switched(root)
-    return _writer.ChangeWriter(root, change_id).recover_completion_view(change=change_id)
+    log = _writer.ChangeWriter(root, change_id).recover_completion_view(change=change_id)
+    if log is not None:
+        _index.note(root, log)
+    return log

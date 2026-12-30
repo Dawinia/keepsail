@@ -408,7 +408,7 @@ def test_dispatcher_with_empty_sensors_list(tmp_path: Path) -> None:
 
 
 def test_dispatcher_refreshes_state_after_emit(tmp_path: Path) -> None:
-    """A successful sensor emit must refresh the Change's caches (B-3 wiring)."""
+    """A successful sensor emit leaves the Change's caches up to date."""
     ctx, _events_file = _setup_harness(tmp_path)
     changes.emit(
         tmp_path,
@@ -437,7 +437,7 @@ def test_dispatcher_refreshes_state_after_emit(tmp_path: Path) -> None:
     d.on_event_emit(_mk_event(etype="plan_ready", change_id="c1"))
 
     summary = _layout.change_summary(tmp_path, "c1")
-    assert summary.exists(), "changes.refresh was not called"
+    assert summary.exists()
     # After plan_approved, state must be PLAN_APPROVED.
     import json
 

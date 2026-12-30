@@ -58,7 +58,6 @@ def submit_logged(root: Path, event_type: str, request: dict[str, Any], *,
                     "knowledge revision conflict", code="knowledge_conflict", exit_code=5
                 ) from exc
             raise
-        changes.refresh(root, event.change_id, after=log)
     return {
         **payload["result"],
         "idempotent_replay": replay,

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import builtins
 import io
+import json
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -18,8 +19,9 @@ import pytest
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.events import Actor, Event, serialize_event
 from keepsail.core.reducer import derive_state
+from keepsail.core.state import TERMINAL_STATES
 from keepsail.core.ulid import new_event_id
-from keepsail.store import _layout, changes, history
+from keepsail.store import _index, _layout, _summary, changes, history
 from keepsail.store._switch import ensure_switched
 
 
@@ -84,13 +86,23 @@ def append_raw(root: Path, change_id: str, text: str) -> Path:
 def seed(root: Path, change_id: str, state: str, *, at: str = "2026-07-02T00:00:00Z",
          plan_artifacts: Iterable[str] = ()) -> Path:
     """A Change whose log folds to STATE, written straight to its log: no derived cache
-    exists yet (`changes.refresh` writes it)."""
+    exists yet (`changes.read_and_note` writes it)."""
     artifacts = list(plan_artifacts)
     return append_raw(root, change_id, "".join(
         event_line(change_id, event_type, at=at,
                    payload={"plan_artifacts": artifacts}
                    if event_type == "plan_ready" and artifacts else None)
         for event_type in EVENTS_TO[state]))
+
+
+def assert_caches_kept(root: Path, change_id: str) -> None:
+    """The Change's stored summary is the fold of its log, and the list of finished Changes
+    names it exactly when it is finished. Nothing is brought up to date by asking."""
+    log = value(root, change_id)
+    expected = json.loads(json.dumps(_index.fold(log)))
+    assert _summary.read_summary(root, change_id) == expected
+    listed = change_id in (_summary.read_finished(root) or ())
+    assert listed == (derive_state(log)[change_id].current_state in TERMINAL_STATES)
 
 
 def write_lines(root: Path, lines: Iterable[str]) -> None:
@@ -100,8 +112,6 @@ def write_lines(root: Path, lines: Iterable[str]) -> None:
     the previous routed line (or `unparsed` when none) so malformed-line tests keep
     the line in the same file as its neighbours.
     """
-    import json
-
     current = "unparsed"
     for line in lines:
         text = line if line.endswith("\n") else line + "\n"

@@ -196,15 +196,15 @@ def status_cmd(ctx: click.Context, slug: str | None, all_changes: bool) -> None:
         target = [index_state(s["state"]) for s in listed.values()
                   if isinstance(s["state"], dict)]
     elif slug:
-        # A command about one Change reads only that Change's log and refreshes
-        # only its index entry (plan C1.2).
+        # A command about one Change reads only that Change's log and updates
+        # only its caches (plan C1.2).
         try:
-            one_log = changes.read(root, slug) if changes.has_log(root, slug) else None
+            one_log = (changes.read_and_note(root, slug) if changes.has_log(root, slug)
+                       else None)
         except ValueError:
             one_log = None
         known = None
         if one_log is not None and one_log.exists:
-            changes.refresh(root, slug, after=one_log)
             known = derive_state(one_log).get(slug) if one_log.begun else None
         # Identifier semantics: a specific slug is an object identifier, NOT a
         # filter. When the user names a specific object that doesn't exist, exit

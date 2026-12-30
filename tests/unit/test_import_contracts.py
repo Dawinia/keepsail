@@ -18,6 +18,13 @@ HISTORY_IMPORTS = {  # file -> an import of the history module it may not have
 }
 
 
+CACHE_IMPORTS = {  # file -> an import of what updates the caches it may not have
+    "cli/done.py": "from keepsail.store._index import note",
+    "daemon/hook_entry.py": "def late():\n    from keepsail.store import _index as caches",
+    "sensors/dispatcher.py": "import keepsail.store._index",
+}
+
+
 def _lint(source: Path, *options: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-c", "from importlinter.cli import lint_imports_command as c; c()",
@@ -58,3 +65,28 @@ def test_history_contract_catches_every_form_of_import(tmp_path):
     for name in HISTORY_IMPORTS:
         module = "keepsail." + name.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
         assert f"{module} -> keepsail.store.history" in run.stdout, run.stdout
+
+
+def test_only_the_store_can_update_the_caches(tmp_path):
+    config = configparser.ConfigParser()
+    config.read(ROOT / ".importlinter", encoding="utf-8")
+    contract = config["importlinter:contract:store-private"]
+    packages, private = contract["source_modules"].split(), contract["forbidden_modules"].split()
+    source = tmp_path / "src"
+    files = {name.replace(".", "/") + "/__init__.py": ""
+             for name in ("keepsail", "keepsail.store", *packages)}
+    files |= {name.replace(".", "/") + ".py": "" for name in private}
+    files["keepsail/store/changes.py"] = "from keepsail.store import _index"
+    files["keepsail/cli/status.py"] = "from keepsail.store import changes"
+    for name, content in files.items():
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
+        (source / name).write_text(content + "\n", encoding="utf-8")
+    kept = _lint(source, "--contract", "store-private")
+    assert kept.returncode == 0, kept.stdout + kept.stderr
+    for name, added in CACHE_IMPORTS.items():
+        (source / "keepsail" / name).write_text(added + "\n", encoding="utf-8")
+    run = _lint(source, "--contract", "store-private")
+    assert run.returncode != 0
+    for name in CACHE_IMPORTS:
+        module = "keepsail." + name.removesuffix(".py").replace("/", ".")
+        assert f"{module} -> keepsail.store._index" in run.stdout, run.stdout

@@ -299,6 +299,39 @@ def test_public_store_modules_bind_no_private_part() -> None:
     assert offenders == {}
 
 
+def _names_of(wanted: object, module: ModuleType) -> list[str]:
+    return sorted(name for name, value in vars(module).items()
+                  if not name.startswith("_") and value is wanted)
+
+
+def test_no_public_name_updates_the_caches() -> None:
+    """Exported names included: the store updates the caches itself, with every event it
+    writes, and offers nobody else a way to do it."""
+    from keepsail.store import _index
+
+    offenders = {}
+    for path in _public_store_modules():
+        try:
+            module = importlib.import_module(f"keepsail.store.{path.stem}")
+        except ModuleNotFoundError as exc:  # POSIX-only owner (daemon files) on Windows
+            if exc.name in _LOCK_MODULES:
+                continue
+            raise
+        if names := _names_of(_index.note, module):
+            offenders[path.name] = names
+    assert offenders == {}
+
+
+def test_a_public_name_for_the_update_is_caught() -> None:
+    from keepsail.store import _index
+
+    module = ModuleType("keepsail.store.example")
+    module.__all__ = ["refresh"]  # type: ignore[attr-defined]
+    module.refresh = _index.note  # type: ignore[attr-defined]
+    module._note = _index.note  # type: ignore[attr-defined]  # private name: allowed
+    assert _names_of(_index.note, module) == ["refresh"]
+
+
 def test_leaked_private_object_is_caught() -> None:
     module = ModuleType("keepsail.store.example")
     module.__all__ = ["read"]  # type: ignore[attr-defined]

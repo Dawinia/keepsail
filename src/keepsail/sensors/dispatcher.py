@@ -15,10 +15,9 @@ Flow per `on_event_emit(event)`:
 4. Stamp `actor=(sensor, name@version)` on any events the sensor returned in
    `SensorResult.emit_events`, then append them to their Change's log
    (`keepsail.store.changes`).
-5. Refresh each touched Change's summary once per successful emit batch (B-3 wiring).
-6. On batch timeout → auto-emit `sensor_timeout_exceeded` for each
+5. On batch timeout → auto-emit `sensor_timeout_exceeded` for each
    not-yet-completed sensor.
-7. On unhandled exception → auto-emit `sensor_crashed` (system event).
+6. On unhandled exception → auto-emit `sensor_crashed` (system event).
 
 `on_activity(activity)` follows the same pipeline but matches against
 `triggers_on_activities` and dispatches `Activity` objects (git hook / file
@@ -30,9 +29,6 @@ Threading model:
   instance can be invoked concurrently if it matches multiple triggers
   rapidly, though v0.1's daemon serializes dispatcher entry points.
 - `changes.emit` is safe across threads and processes (the Change's lock).
-- `changes.refresh` is called from `_handle` which is invoked
-  serially from the `as_completed` loop, so there's no race within one
-  dispatcher invocation.
 
 Caller contract:
 - `on_event_emit` / `on_activity` must be called from a single-writer context.
@@ -68,7 +64,6 @@ from keepsail.sensors import (
     WorkspaceContext,
 )
 from keepsail.store import changes
-from keepsail.store.changes import ChangeLog
 
 __all__ = ["SensorDispatcher"]
 
@@ -125,18 +120,14 @@ class SensorDispatcher:
       spec §3.6 #1.)
     - Sensor raises any exception → emit `sensor_crashed` with `reason=str(e)`.
 
-    After any successful sensor-emitted event the dispatcher refreshes that
-    Change's derived caches (`changes.refresh`) so they never lag the
-    event stream (B-3 wiring).
-
     Return value — both `on_event_emit` and `on_activity` return the
     `list[SensorResult]` collected from every sensor that completed its
     `check()` WITHOUT raising. Crashed sensors (`except Exception` →
     `sensor_crashed`) and timed-out sensors (batch `FuturesTimeout` →
     `sensor_timeout_exceeded`) contribute NO result to the list — they only
     auto-emit their lifecycle event. Results are ordered by sensor COMPLETION
-    (the `as_completed` order), and the auto-emit / actor-stamping / state
-    refresh side effects are unchanged. This lets callers (e.g. Task 8.7's
+    (the `as_completed` order), and the auto-emit / actor-stamping
+    side effects are unchanged. This lets callers (e.g. Task 8.7's
     `verify` / `done` CLI driving the VerificationRunner sensor through the
     dispatcher per spec) read the sensors' verdicts directly.
     """
@@ -193,7 +184,7 @@ class SensorDispatcher:
         that crash (`except Exception`) or exceed the batch timeout
         (`FuturesTimeout`) contribute nothing to the list — they only auto-emit
         their `sensor_crashed` / `sensor_timeout_exceeded` lifecycle event. The
-        emit / actor-stamp / state-refresh side effects live in `_handle` and
+        emit / actor-stamp side effects live in `_handle` and
         are unchanged.
         """
         if not sensors:
@@ -262,7 +253,6 @@ class SensorDispatcher:
         sensor: Sensor,
         trigger: Event | Activity,
     ) -> None:
-        emitted: dict[str, ChangeLog] = {}
         for ev in result.emit_events:
             stamped = Event(
                 event_id=ev.event_id or new_event_id(),
@@ -279,8 +269,7 @@ class SensorDispatcher:
             )
             try:
                 self._require_own(stamped.change_id)
-                emitted[stamped.change_id] = changes.emit(
-                    self.context.workspace_root, stamped)
+                changes.emit(self.context.workspace_root, stamped)
             except EmitPreconditionError as err:
                 # Reject the sensor's bad emit but keep the dispatcher
                 # alive — one misbehaving sensor must not poison the batch.
@@ -289,9 +278,6 @@ class SensorDispatcher:
                     stamped.type,
                     err,
                 )
-        for change_id, after in emitted.items():
-            # B-3 wiring: refresh the derived caches after sensor-emitted events.
-            changes.refresh(self.context.workspace_root, change_id, after=after)
 
     def _require_own(self, change_id: str) -> None:
         if change_id != self.change_id:

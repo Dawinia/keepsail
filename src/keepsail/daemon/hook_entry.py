@@ -552,17 +552,12 @@ def _record_bypass(root: Path, *, session: str | None) -> str | None:
             payload={},
         )
         try:
-            log = changes.emit(root, ev)
+            changes.emit(root, ev)
         except changes.AppendUncertain as exc:
             return ("keepsail: the gate is disabled, and whether this bypass was recorded in "
                     f"Change {change_id!r} cannot be confirmed ({exc}).")
     except Exception as exc:
         return f"keepsail: the gate is disabled, and this bypass was NOT recorded: {exc}"
-    try:
-        # Only a cache: without it the next decision folds the log again.
-        changes.refresh(root, change_id, after=log)
-    except Exception:
-        pass
     return None
 
 

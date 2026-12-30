@@ -66,6 +66,11 @@ Change missing from the list is read like any other; the gate itself writes
 nothing, and the next command that asks adds it to the list (not while
 `KEEPSAIL_CHANGE_ID` names an unfinished Change: then only that one is looked at).
 
+**When the caches cannot be updated:** a command that has written its event succeeds and
+says nothing about the caches, for example when `.harness/.state.lock` cannot be opened.
+Until they can be updated, the gate and the commands read the Change's log again each
+time: slower, with the same answer.
+
 **Replacing a Change by hand:** keepsail has no command that removes a Change. If its
 directory is deleted by hand and a Change of the same name started while another
 command is writing the caches, they can keep what the old one said: a summary, when

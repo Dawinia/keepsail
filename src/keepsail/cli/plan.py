@@ -356,7 +356,6 @@ def ready(
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    changes.refresh(root, ev.change_id, after=after)
     _warn_revoked_plan_artifacts(recorded_artifacts, cs)
     _warn_unmatchable_scope_entries(_unmatchable_scope_entries(root, scope_files or []))
 
@@ -511,7 +510,6 @@ def redeclare(
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    changes.refresh(root, ev.change_id, after=after)
 
     new_cs = derive_state(after).get(slug)
     new_state = new_cs.current_state if new_cs is not None else None
@@ -614,7 +612,6 @@ def withdraw(ctx: click.Context, slug: str, candidate: str, reason: str) -> None
     except EmitPreconditionError as exc:
         click.echo(format_error(subcommand="plan withdraw", message=str(exc)), err=True)
         sys.exit(EXIT_VALIDATION)
-    changes.refresh(root, ev.change_id, after=after)
     new_state = derive_state(after).get(slug)
     state_name = new_state.current_state if new_state is not None else None
     if ctx.obj.get("json"):

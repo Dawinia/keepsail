@@ -21,7 +21,7 @@ modules thanks to the fixture-style ``yield``-and-inject pattern below):
 - ``_events_contain_type`` — scan every per-Change log
 - ``_derive_and_read`` — read a Change's summary directly (no rebuild subprocess)
 - ``_emit_via_writer`` — emit a single event with
-  ``skip_validation=True`` and refresh its caches synchronously
+  ``skip_validation=True`` (the store updates its caches)
 - ``_wait_for_returncode`` — lifted verbatim from
   ``test_pre_tool_use_claude_code.py`` (the existing race-absorbing poll)
 - ``_wait_for_completed_process`` — sibling variant that returns the full
@@ -110,9 +110,8 @@ def _events_contain_type(demo_repo: Path, event_type: str) -> bool:
 def _derive_and_read(demo_repo: Path, slug: str) -> str:
     """The Change's state as its derived ``.harness/changes/<slug>/summary.json`` has it.
 
-    Does NOT spawn ``keepsail state rebuild`` — every shipped emit
-    site already calls ``changes.refresh``, and so does
-    ``_emit_via_writer`` below. A subprocess per assertion would add
+    Does NOT spawn ``keepsail state rebuild`` — the store updates the
+    summary with every event it writes. A subprocess per assertion would add
     ~100-200 ms each (Phase 14 cold-start measurement).
     """
     summary_file = demo_repo / ".harness" / "changes" / slug / "summary.json"
@@ -133,7 +132,7 @@ def _emit_via_writer(
     actor_type: str = "human",
     actor_identifier: str = "e2e-seed",
 ) -> str:
-    """Append one event with ``skip_validation=True`` and refresh the caches.
+    """Append one event with ``skip_validation=True``.
 
     Used to bridge the three v0.1 lifecycle gaps (``plan_approved`` /
     ``implementation_started`` / ``code_review_passed``) that have no
@@ -161,13 +160,12 @@ def _emit_via_writer(
         framework_state=None,
         payload={},
     )
-    after = changes.emit(
+    changes.emit(
         demo_repo,
         event,
         skip_validation=True,
         historical_replay=True,
     )
-    changes.refresh(demo_repo, change_id, after=after)
     return event_id
 
 

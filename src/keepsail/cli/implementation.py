@@ -122,7 +122,6 @@ def start(ctx: click.Context, slug: str, first_commit: str | None) -> None:
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    changes.refresh(root, ev.change_id, after=after)
 
     new_cs = derive_state(after).get(slug)
     new_state = new_cs.current_state if new_cs is not None else None
@@ -258,7 +257,6 @@ def reopen(ctx: click.Context, slug: str, reason: str) -> None:
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    changes.refresh(root, ev.change_id, after=after)
 
     new_cs = derive_state(after).get(slug)
     new_state = new_cs.current_state if new_cs is not None else None
@@ -400,11 +398,10 @@ def record(ctx: click.Context, slug: str, assessment: str, include_paths: tuple[
         payload=payload,
     )
     try:
-        after = changes.emit(root, ev)
+        changes.emit(root, ev)
     except EmitPreconditionError as exc:
         click.echo(format_error(subcommand=subcommand, message=str(exc)), err=True)
         sys.exit(EXIT_VALIDATION)
-    changes.refresh(root, ev.change_id, after=after)
     if ctx.obj.get("json"):
         click.echo(
             json_envelope(

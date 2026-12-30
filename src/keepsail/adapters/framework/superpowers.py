@@ -214,7 +214,7 @@ class SuperpowersAdapter(FrameworkAdapter):
     def observe(self, workspace: Path) -> Iterator[Event]:
         """One-shot scan: yield unseen lifecycle events for `workspace`.
 
-        Read-only — only YIELDS events; the append + state refresh
+        Read-only — only YIELDS events; the append
         happens at callers (mirrors OpenSpecAdapter / PlainAdapter).
         """
         yield from scan_artifacts(workspace, _seen_from_events(workspace))

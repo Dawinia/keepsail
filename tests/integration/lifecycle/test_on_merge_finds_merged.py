@@ -18,8 +18,14 @@ import yaml
 
 from keepsail.cli import on_merge
 from keepsail.core.change_log import ChangeLog
-from keepsail.store import _writer, changes, governing
-from tests.change_logs import append_raw, event_line, refuse_to_open, seed
+from keepsail.store import _index, _writer, changes, governing
+from tests.change_logs import (
+    append_raw,
+    assert_caches_kept,
+    event_line,
+    refuse_to_open,
+    seed,
+)
 from tests.integration.lifecycle.policy_repo import OWNER_PROCESS, PolicyRepo, git, v2_policy
 from tests.integration.lifecycle.test_knowledge_gate import (
     build_gate_workspace,
@@ -415,7 +421,7 @@ def test_the_list_of_finished_changes_decides_nothing(
     repo, first, second = both_merged
     for change, state in (("old-1", "ARCHIVED"), ("old-2", "ABANDONED")):
         seed(repo.root, change, state)
-        changes.refresh(repo.root, change)
+        changes.read_and_note(repo.root, change)
     broken = append_raw(repo.root, "broken", event_line("broken", "intent_declared"))
     broken.write_bytes(broken.read_bytes() + bytes([255, 10]))
     finished = repo.root / ".harness/changes/.finished.json"
@@ -426,6 +432,7 @@ def test_the_list_of_finished_changes_decides_nothing(
         "broken": ("refused", None), SLUG: ("archived", first), OTHER: ("archived", second)}
     for change, commit in ((SLUG, first), (OTHER, second)):
         _assert_archived(repo.root, change, commit)
+        assert_caches_kept(repo.root, change)
     listed = json.loads(finished.read_text(encoding="utf-8"))["changes"]
     assert listed == sorted([SLUG, OTHER, "old-1", "old-2"])
 
@@ -437,7 +444,7 @@ def test_a_current_summary_does_not_hide_a_log_that_cannot_be_opened(
     """The gate blocks because of it, before and after."""
     repo, first, second = both_merged
     log = seed(repo.root, "broken", state)
-    changes.refresh(repo.root, "broken")
+    changes.read_and_note(repo.root, "broken")
     finished = repo.root / ".harness/changes/.finished.json"
     finished.unlink(missing_ok=True)
     refuse_to_open(monkeypatch).add(str(log))
@@ -504,7 +511,7 @@ def test_a_cache_that_cannot_be_refreshed_hides_nothing(
     def unavailable(*_args: object, **_kwargs: object) -> int:
         raise PermissionError("the cache is locked")
 
-    monkeypatch.setattr(on_merge.changes, "refresh", unavailable)
+    monkeypatch.setattr(_index, "exclusive_file_lock", unavailable)
     rows = _on_merge_here(repo, 0)
     assert {row["result"] for row in rows.values()} == {"archived"} and len(rows) == 2
     _assert_archived(repo.root, SLUG, first)

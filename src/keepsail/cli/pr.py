@@ -11,7 +11,7 @@ the lifecycle checks; a missing `.harness/` is EXIT_NO_CONFIG, same as verify/do
 Phase 13 Task 13.7 adds `pr emit-opened` — the CI-side `pr_opened` emitter.
 The bundled workflow on `pull_request: opened` calls
 ``keepsail pr emit-opened --pr <num> --change <slug> --bootstrap-metadata``. Where the
-Change has a log: emit ``pr_opened`` → refresh state → one-shot
+Change has a log: emit ``pr_opened`` → one-shot
 `SensorDispatcher([PRDecorator()])` injects the §2.5 metadata block into the PR body.
 Without one (a fresh checkout) only the block is written. Internal / CI-only; humans use
 `pr create`.
@@ -348,14 +348,13 @@ def pr_validate(
 # 1. find_harness_root → exit 3 if absent (NO --json envelope on 3).
 # 2. Append `pr_opened{change_id, pr_number}` via strict `changes.emit`; on
 #    EmitPreconditionError → exit 1 + format_error (NO envelope).
-# 3. changes.refresh with the appended log (mirror on-merge so dispatcher sees fresh state).
-# 4. One-shot SensorDispatcher([PRDecorator()]).on_event_emit(pr_opened_event)
+# 3. One-shot SensorDispatcher([PRDecorator()]).on_event_emit(pr_opened_event)
 #    — PR-decorator synchronously calls gh.view_pr + gh.edit_pr_body to inject
 #    the §2.5 metadata block.
-# 5. If PR-decorator crashed (empty results — the dispatcher's `_safe_run`
+# 4. If PR-decorator crashed (empty results — the dispatcher's `_safe_run`
 #    catches `GhError` and emits `sensor_crashed`), the CLI translates that to
 #    exit 4 + format_error (NO envelope, matches verify/pr-validate's 3/4).
-# 6. Otherwise exit 0; under --json emit the (v0.1 non-frozen) data envelope.
+# 5. Otherwise exit 0; under --json emit the (v0.1 non-frozen) data envelope.
 
 
 @pr_group.command("emit-opened")
@@ -463,7 +462,6 @@ def pr_emit_opened(
             err=True,
         )
         sys.exit(EXIT_GENERIC)
-    changes.refresh(root, change, after=after)
 
     # The decorator derives the metadata from the value this command appended.
     ctx_ws = WorkspaceContext(

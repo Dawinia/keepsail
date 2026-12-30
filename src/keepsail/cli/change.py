@@ -4,7 +4,7 @@ Per cli-command-surface §3.2:
 - `change start <slug>` — emits `intent_declared` (the very first event in any
   change's history). Like every emit it refreshes that Change's derived caches,
   so the next reader need not fold the log again.
-- `change abandon <slug>` — emits `intent_abandoned`. Same post-emit refresh.
+- `change abandon <slug>` — emits `intent_abandoned`.
 - `change list` — prints per-change current_state from the derived summaries. Asked only
   for unfinished Changes, it leaves the finished ones closed. Supports `--state`,
   `--active`, `--archived`, `--abandoned` filters (mutually compatible — the `--active`
@@ -76,10 +76,7 @@ def recover_completion(ctx: click.Context, slug: str) -> None:
     try:
         validate_slug(slug)
         root = find_harness_root(Path(ctx.obj.get("workspace") or "."))
-        after = changes.recover_completion(root, slug)
-        recovered = after is not None
-        if after is not None:
-            changes.refresh(root, slug, after=after)
+        recovered = changes.recover_completion(root, slug) is not None
         data = {"change_id": slug, "recovered": recovered}
         if ctx.obj.get("json"):
             click.echo(json_envelope(command="change recover-completion", status="pass",
@@ -145,16 +142,13 @@ def start(
         payload={"description": description or slug},
     )
     try:
-        after = changes.emit(root, ev)
+        changes.emit(root, ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(subcommand="change start", message=str(e)),
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    # B-3 wiring (Task 1.9): keep the derived caches current after every emit so
-    # downstream gate decisions don't read a lagged cache.
-    changes.refresh(root, slug, after=after)
     click.echo(f"started change {slug}")
     sys.exit(EXIT_OK)
 
@@ -198,15 +192,13 @@ def abandon(ctx: click.Context, slug: str, reason: str) -> None:
         payload={"reason": reason},
     )
     try:
-        after = changes.emit(root, ev)
+        changes.emit(root, ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(subcommand="change abandon", message=str(e)),
             err=True,
         )
         sys.exit(EXIT_VALIDATION)
-    # B-3 wiring (Task 1.9): same rationale as `change start`.
-    changes.refresh(root, slug, after=after)
     click.echo(f"abandoned {slug}")
     sys.exit(EXIT_OK)
 
