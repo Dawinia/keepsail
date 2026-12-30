@@ -107,7 +107,7 @@ def test_observe_and_emit_writes_intent_and_refreshes_state(tmp_path: Path) -> N
     assert len(intents) == 1, events
     assert intents[0]["framework"] == "openspec"
 
-    # The derived caches were refreshed after the emit (changes.refresh ran).
+    # The store updated the caches with the emit.
     summary = json.loads((tmp_path / ".harness" / "changes" / "foo" / "summary.json").read_text(
         encoding="utf-8"))
     assert summary["state"]["current_state"] == "INTENT_DECLARED"

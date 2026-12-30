@@ -384,7 +384,7 @@ def import_evidence(ctx: click.Context, change: str, evidence_path: str) -> None
                 "a new conclusion for this subject must explicitly supersede the current conclusion"
             )
         actor = Actor(type="human", identifier=resolve_identity(root, None))
-        after = _emit_imported_conclusion(
+        _emit_imported_conclusion(
             root,
             log=log,
             change=change,
@@ -404,7 +404,6 @@ def import_evidence(ctx: click.Context, change: str, evidence_path: str) -> None
     except (ApprovalError, EmitPreconditionError, GitScopeError) as exc:
         click.echo(format_error(subcommand=subcommand, message=str(exc)), err=True)
         sys.exit(EXIT_VALIDATION)
-    changes.refresh(root, change, after=after)
     data = {
         "change": change,
         "evidence_id": evidence["evidence_id"],

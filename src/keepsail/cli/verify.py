@@ -9,8 +9,8 @@ underlying VerificationRunner sensor DOES emit a `verification_passed` /
 
 Wiring: `verify` builds a one-shot `SensorDispatcher` holding only the builtin
 `VerificationRunner`, injects a `cli_verify` `Activity`, and reads the single
-`SensorResult` back. The dispatcher emits the verification event + refreshes
-the derived caches internally, so `verify` itself neither emits nor refreshes.
+`SensorResult` back. The dispatcher emits the verification event, so `verify`
+itself emits nothing.
 
 Slug resolution (cli-command-surface convention, NOT git-branch parsing):
 explicit `<slug>` argument wins; else `--pr <num>` fetches the PR body, parses
@@ -315,8 +315,7 @@ def verify_cmd(
             if spec.ci is not None:
                 click.echo(f"keepsail: check {spec.id!r} comes from CI: run "
                            f"`keepsail checks import {resolved}`", err=True)
-    # The dispatcher emits verification_passed/failed + refreshes the caches
-    # internally; verify neither emits nor refreshes.
+    # The dispatcher emits verification_passed/failed; verify emits nothing.
     results = dispatcher.on_activity(activity)
 
     if not results:

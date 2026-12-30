@@ -210,7 +210,6 @@ def _logs_opened_while_working_on(root: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(Path, "open", tracking_path_open)
     try:
         changes.emit(root, _make_event("x", "plan_ready"))
-        changes.refresh(root, "x")
     finally:
         monkeypatch.setattr(io, "open", real_open)
         monkeypatch.setattr(Path, "open", real_path_open)

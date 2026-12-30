@@ -15,7 +15,7 @@ import pytest
 
 from keepsail.daemon import hook_entry
 from keepsail.gates.decisions import SUGGESTIONS
-from keepsail.store import _layout, changes, history
+from keepsail.store import _index, _layout, changes, history
 from tests.change_logs import append_raw, seed, value
 
 ISSUE_179_SOURCE = "src/x.py"
@@ -453,7 +453,7 @@ def test_a_recorded_bypass_whose_cache_refresh_fails_is_recorded(
     def boom(*_a: object, **_k: object) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(changes, "refresh", boom)
+    monkeypatch.setattr(_index, "exclusive_file_lock", boom)
     assert _told("claude-code", _run(monkeypatch, capsys, "claude-code")) == ""
     assert _bypasses(in_workspace, "c1") == 1
 

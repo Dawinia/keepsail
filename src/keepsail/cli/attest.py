@@ -120,8 +120,7 @@ def attest_write(ctx: click.Context, slug: str, disclose_reason: str | None) -> 
         from keepsail.core.identity import resolve_identity
         from keepsail.core.ulid import new_event_id
 
-        # Informational event through the strict writer (it changes no lifecycle
-        # state); derived state is not refreshed here.
+        # Informational event through the strict writer (it changes no lifecycle state).
         ev = Event(
             event_id=new_event_id(),
             type="gate_bypass_disclosed",

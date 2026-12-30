@@ -15,8 +15,8 @@ Atomicity guarantees (per lifecycle-event-model §2 + §3.9 #1):
   is illegal on replay (which the must_pass `lifecycle-ordering` baseline flags
   as tamper on an append-only log with no repair path). The flock closes that
   TOCTOU. Mirrors `_index.py`'s `.state.lock` idiom; lock order is
-  events-before-state (emit releases `.events.lock` before the caller's
-  `changes.refresh` takes `.state.lock`; never nested).
+  events-before-state (emit releases `.events.lock` before `changes.append`
+  updates the caches under `.state.lock`; never nested).
 - threading.Lock is a PER-INSTANCE thread guard (serializes threads sharing ONE
   ChangeWriter). It is NOT process-wide: two ChangeWriter instances in one process
   are serialized by the flock, not this lock (kept as cheap defense-in-depth).

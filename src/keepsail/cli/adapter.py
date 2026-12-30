@@ -269,8 +269,8 @@ def adapter_scan_once(ctx: click.Context, name: str) -> None:
     lifecycle event for every UNSEEN artifact the FrameworkAdapter observes.
 
     Only FrameworkAdapters define ``observe`` — an AgentAdapter has none, so
-    passing one is a user error (EXIT_GENERIC). Each yielded event is emitted +
-    state-refreshed in yielded order (the adapter yields ``intent_declared``
+    passing one is a user error (EXIT_GENERIC). Each yielded event is emitted
+    in yielded order (the adapter yields ``intent_declared``
     before ``plan_ready`` so the plan_ready precondition is satisfied). A
     precondition violation on emit (e.g. a malformed change with ``tasks.md`` but
     no ``proposal.md``) surfaces as EXIT_VALIDATION naming the failing event —
@@ -296,21 +296,19 @@ def adapter_scan_once(ctx: click.Context, name: str) -> None:
         )
         sys.exit(EXIT_GENERIC)
 
-    # MIRROR cli/change.py's emit pattern: append each event to its Change's log,
-    # then refresh that Change's derived caches. We
-    # emit in YIELDED order (observe yields intent_declared before plan_ready, so
+    # Append each event to its Change's log. We emit
+    # in YIELDED order (observe yields intent_declared before plan_ready, so
     # the plan_ready emit-time precondition — a preceding intent_declared — holds).
     from keepsail.store import changes  # function-local: resolving `adapter` stays light
 
     emitted = 0
     for ev in adapter.observe(root):
         try:
-            after = changes.emit(root, ev)
+            changes.emit(root, ev)
         except EmitPreconditionError as e:
             # A precondition violation mid-loop (e.g. a lone plan_ready) must not
-            # escape as a traceback or tear state. We've already emitted +
-            # refreshed `emitted` events; report which change/event failed and
-            # exit cleanly — the already-emitted events stay (each was refreshed).
+            # escape as a traceback. Report which change/event failed and exit
+            # cleanly; the `emitted` events before it stay.
             click.echo(
                 format_error(
                     subcommand="adapter scan-once",
@@ -323,8 +321,6 @@ def adapter_scan_once(ctx: click.Context, name: str) -> None:
                 err=True,
             )
             sys.exit(EXIT_VALIDATION)
-        # B-3 wiring: keep the derived caches current after every emit (mirrors change.py).
-        changes.refresh(root, ev.change_id, after=after)
         emitted += 1
 
     if not ctx.obj.get("quiet"):

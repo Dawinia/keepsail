@@ -22,8 +22,8 @@ Flow with `--commit`:
    parse of the merge-commit subject (`Merge pull request #N from owner/branch`)
    → unresolved → exit 1 (actionable). NOT ``governing_change``: the Change that was
    merged need not be the one being worked on now.
-3. Emit `merged{change_id, merge_commit_sha}` via the strict append +
-   `changes.refresh`. ``merged`` transitions the change directly
+3. Emit `merged{change_id, merge_commit_sha}` via the strict append.
+   ``merged`` transitions the change directly
    to ARCHIVED (the L1 write-back step has been retired — there is no post-merge
    sensor dispatch).
 4. Output the **frozen** `data` schema per cli-surface §on-merge data:
@@ -40,7 +40,6 @@ Exit codes (cli-command-surface §`on-merge`):
 
 from __future__ import annotations
 
-import contextlib
 import re
 import subprocess
 import sys
@@ -193,7 +192,7 @@ def _archive_merged(ctx: click.Context, root: Path, change: str | None) -> None:
                    f"`keepsail on-merge --commit <sha> --change {change_id}`")
             continue
         try:
-            after = _emit_merged(root, change_id, commit, Actor(
+            _emit_merged(root, change_id, commit, Actor(
                 type="human", identifier=resolve_identity(root, None)), based_on=log)
         except changes.LogChanged:
             report(change_id, "refused",
@@ -209,9 +208,6 @@ def _archive_merged(ctx: click.Context, root: Path, change: str | None) -> None:
                    commit)
             continue
         report(change_id, "archived", commit=commit)
-        # Only caches: without them the next command folds the log again.
-        with contextlib.suppress(OSError, ValueError):
-            changes.refresh(root, change_id, after=after)
 
     failed = [row for row in rows if row["result"] in ("refused", "uncertain")]
     code = EXIT_GENERIC if failed else EXIT_OK
@@ -315,7 +311,7 @@ def on_merge_cli(ctx: click.Context, commit: str | None, change: str | None) -> 
     _require_slug(change_id)
 
     try:
-        after = _emit_merged(root, change_id, commit, Actor(type="ci", identifier="on-merge"))
+        _emit_merged(root, change_id, commit, Actor(type="ci", identifier="on-merge"))
     except EmitPreconditionError as e:
         # State, authority and knowledge failures share this exception.
         click.echo(
@@ -327,7 +323,6 @@ def on_merge_cli(ctx: click.Context, commit: str | None, change: str | None) -> 
             err=True,
         )
         sys.exit(EXIT_GENERIC)
-    changes.refresh(root, change_id, after=after)
 
     # Frozen output `data` per cli-command-surface §on-merge data.
     # `events_emitted` is the on-merge-command's own emit (`merged`).

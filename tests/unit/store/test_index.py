@@ -1,9 +1,7 @@
-"""Tests for the store's cache refresh (`keepsail.store.changes.refresh`): each Change's
-summary and the list of finished Changes.
+"""Tests for the store's caches: each Change's summary and the list of finished Changes.
 
-Every emit site (CLI commands, dispatcher result handler, adapter observe loop) calls
-it after writing to a Change's log, so the next reader need not fold that log again.
-Listing commands bring every Change's caches up to date.
+The store updates them when it appends to a Change's log, so the next reader need not fold
+that log again. Listing commands bring every Change's caches up to date.
 """
 
 import builtins
@@ -17,7 +15,7 @@ from click.testing import CliRunner
 
 from keepsail.cli import main
 from keepsail.store import _layout, changes, history
-from tests.change_logs import seed
+from tests.change_logs import append_raw, event_line, seed
 from tests.unit.store.test_writer import _make_event
 
 finished_path = _layout.finished_changes
@@ -43,16 +41,16 @@ def test_refresh_writes_the_summary(tmp_path: Path):
 
 
 def test_refresh_without_any_change(tmp_path: Path):
-    """A refresh must not fail when no Change log exists yet (a refused first emit)."""
+    """Nothing fails, and no summary appears, when no Change log exists yet."""
     (tmp_path / ".harness").mkdir()
     history.load_summaries(tmp_path)
-    changes.refresh(tmp_path, "c1")
+    changes.read_and_note(tmp_path, "c1")
     assert _finished(tmp_path) == []
     assert not summary_path(tmp_path, "c1").exists()
 
 
 @pytest.mark.parametrize("nothing", [None, ""])
-@pytest.mark.parametrize("ask", [changes.read, changes.refresh, changes.load_summary,
+@pytest.mark.parametrize("ask", [changes.read, changes.read_and_note, changes.load_summary,
                                  changes.has_log])
 def test_a_question_about_one_change_needs_that_change(
         tmp_path: Path, ask: Callable[..., object], nothing: str | None) -> None:
@@ -83,9 +81,7 @@ def test_finishing_a_change_adds_it_to_the_list(tmp_path: Path) -> None:
     (tmp_path / ".harness").mkdir()
     for cid in ("a", "b"):
         changes.emit(tmp_path, _make_event(cid))
-        changes.refresh(tmp_path, cid)
     changes.emit(tmp_path, _make_event("a", "intent_abandoned"))
-    changes.refresh(tmp_path, "a")
     assert _finished(tmp_path) == ["a"]
 
 
@@ -108,7 +104,7 @@ def test_a_command_about_one_change_notes_only_that_change(tmp_path: Path) -> No
     others; what it does not name is simply looked at."""
     _workspace(tmp_path, 3)
     finished_path(tmp_path).unlink()
-    changes.refresh(tmp_path, "old-1")
+    changes.read_and_note(tmp_path, "old-1")
     assert _finished(tmp_path) == ["old-1"]
 
 
@@ -162,7 +158,6 @@ def _work_on_x(root: Path, monkeypatch: pytest.MonkeyPatch) -> set[str]:
     opened, stop = _track_opens(root, monkeypatch)
     try:
         changes.emit(root, _make_event("x", "plan_ready"))
-        changes.refresh(root, "x")
         result = CliRunner().invoke(main, ["--workspace", str(root), "status", "x"])
     finally:
         stop()  # type: ignore[operator]
@@ -173,7 +168,7 @@ def _work_on_x(root: Path, monkeypatch: pytest.MonkeyPatch) -> set[str]:
 def test_emit_and_status_of_one_change_do_not_grow_with_terminal_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Plan C1.2: with 0 or 50 terminal Changes, emit + refresh + `status x` open
+    """Plan C1.2: with 0 or 50 terminal Changes, emit + `status x` open
     the same files: x's log and summary, and the list of finished Changes."""
     _workspace(tmp_path / "zero", 0)
     _workspace(tmp_path / "fifty", 50)
@@ -230,7 +225,6 @@ def test_listing_commands_read_no_change_log_while_summaries_are_current(
     _workspace(tmp_path, 3)
     changes.emit(tmp_path, _make_event("y"))
     changes.emit(tmp_path, _make_event("y", "plan_ready"))
-    changes.refresh(tmp_path, "y")
     opened, outputs = _listing(tmp_path, monkeypatch)
     assert opened == set()
     # No-argument status shows the active Change's full stored state.
@@ -246,8 +240,8 @@ def test_a_deleted_or_stale_summary_is_rebuilt_from_its_log_once(
     _workspace(tmp_path, 3)
     _, before = _listing(tmp_path, monkeypatch)
     summary_path(tmp_path, "old-1").unlink()
-    # Appended without a refresh: x's summary is stale.
-    changes.emit(tmp_path, _make_event("x", "plan_ready"))
+    # Appended without the store: x's summary is stale.
+    append_raw(tmp_path, "x", event_line("x", "plan_ready"))
     opened, _ = _listing(tmp_path, monkeypatch)
     assert opened == {"old-1", "x"}
     assert summary_path(tmp_path, "old-1").is_file()

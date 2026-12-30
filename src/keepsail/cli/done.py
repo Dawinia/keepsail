@@ -14,9 +14,6 @@ sources) and `keepsail checks import` (CI sources), in any order relative to
 rejected code review freezes the corrected candidate CODE_REVIEW_REJECTED →
 AWAITING_CODE_REVIEW (the old review does not apply to the new candidate).
 
-Every CLI-issued append here is followed by `changes.refresh` (B-3 wiring) with
-the log value the append returned, so the derived caches never lag.
-
 Slug resolution mirrors `verify`: explicit `<slug>` wins; else `--pr <num>`
 fetches the PR body and parses the §2.5 metadata block's ``Change`` field
 (Phase 14 Task 14.3); else ``changes.governing_change``. Neither → EXIT_VALIDATION.
@@ -447,7 +444,7 @@ def _emit_implementation_complete(
     pr: str | None,
     log: ChangeLog,
 ) -> bool:
-    """Emit `implementation_complete` (strict) + refresh state.
+    """Emit `implementation_complete` (strict).
 
     `log` is the command's one view of the Change; the append validates again
     under the Change's lock. Returns True on success. On EmitPreconditionError
@@ -505,9 +502,9 @@ def _emit_implementation_complete(
                     "trusted_base": basis["trusted_base"], "policy_digest": basis["policy_digest"],
                     "reason": basis["code_review_reason"]},
             )
-            after = changes.append(root, [ev, no_review])
+            changes.append(root, [ev, no_review])
         else:
-            after = changes.emit(root, ev)
+            changes.emit(root, ev)
     except EmitPreconditionError as e:
         click.echo(
             format_error(subcommand="done", message=str(e)),
@@ -519,7 +516,6 @@ def _emit_implementation_complete(
                                 hint=f"If an append was interrupted, run `keepsail change "
                                      f"recover-completion {slug}`."), err=True)
         sys.exit(EXIT_VALIDATION)
-    changes.refresh(root, slug, after=after)
     return True
 
 

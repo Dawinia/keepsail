@@ -78,7 +78,7 @@ def test_a_summary_of_another_version_is_folded_again(
     for stored in (other, _summary.sealed(other)):
         path.write_text(json.dumps(stored), encoding="utf-8")
         assert _summary.read_summary(tmp_path, "c1") is None
-        assert changes.refresh(tmp_path, "c1") == 1
+        changes.read_and_note(tmp_path, "c1")
         assert json.loads(path.read_text(encoding="utf-8")) == data
 
 
@@ -147,7 +147,7 @@ def test_a_summary_with_another_malformed_part_is_refused(
     data = json.loads(path.read_text(encoding="utf-8"))
     _store(path, {**data, field: bad})
     assert _summary.read_summary(tmp_path, "c1") is None
-    changes.refresh(tmp_path, "c1")  # and replaced by the next refresh
+    changes.read_and_note(tmp_path, "c1")  # and replaced by the next one
     assert json.loads(path.read_text(encoding="utf-8")) == data
 
 

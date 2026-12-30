@@ -352,7 +352,7 @@ def test_a_change_removed_while_its_summary_is_made_is_not_brought_back(
 
     _layout.change_summary(root, "second").unlink()
     monkeypatch.setattr(_index, "fold", slow)
-    changes.refresh(root, "second")
+    changes.read_and_note(root, "second")
     assert not folder.exists()
 
 

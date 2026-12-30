@@ -2,8 +2,8 @@
 
 Counts reads of `.harness/changes/<id>/events.jsonl` through `Path.read_bytes` /
 `Path.read_text` (every log read in keepsail goes through one of them): derivations
-share one log value, and an append returns the log value after it, so the refresh
-that follows an append does not read the log again.
+share one log value, and an append updates the caches from the log value it leaves,
+so the log is not read again for them.
 """
 from __future__ import annotations
 

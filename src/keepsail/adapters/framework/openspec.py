@@ -227,7 +227,7 @@ class OpenSpecAdapter(FrameworkAdapter):
         Mirrors PlainAdapter.observe's iterator contract — this is a one-shot
         scan, NOT a long-running loop. Computes `seen` from events.jsonl (absent
         -> empty) and delegates to the pure `scan_changes`. Read-only: it only
-        YIELDS events; writing (changes.emit + refresh) happens at callers.
+        YIELDS events; writing (changes.emit) happens at callers.
         """
         seen = _seen_from_events(workspace)
         yield from scan_changes(workspace, seen)

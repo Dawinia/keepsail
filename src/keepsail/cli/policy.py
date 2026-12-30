@@ -99,8 +99,7 @@ def accept_policy_change(ctx: click.Context, change: str,
                           timestamp=utc_now_iso(),
                           actor=Actor(type="human", identifier=resolve_identity(root, None)),
                           framework=state.framework, payload=payload)
-            after = changes.emit(root, event)
-            changes.refresh(root, event.change_id, after=after)
+            changes.emit(root, event)
     except HarnessNotInitialized as exc:
         click.echo(format_error(subcommand=command, message=exc.message, hint=exc.hint), err=True)
         sys.exit(EXIT_NO_CONFIG)

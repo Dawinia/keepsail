@@ -11,7 +11,7 @@ Design contract (mirrors `cli/adapter.py::adapter_scan_once`'s emit idiom):
 - `_observe_and_emit(adapter, workspace_root)` is the shared scan-and-emit core:
   append each yielded event to its Change's log in YIELDED order (observe yields
   `intent_declared` before `plan_ready` so the plan_ready emit precondition —
-  a preceding intent_declared — holds), then refresh that Change's derived caches
+  a preceding intent_declared — holds)
   (the gate decides in-process from the Change records — no shared memory needed;
   the two planes meet only through the files on disk).
 - CRITICAL difference from `scan-once`: `scan-once` is a one-shot CLI that EXITS
@@ -62,7 +62,7 @@ def _observe_and_emit(adapter: FrameworkAdapter, workspace_root: Path) -> None:
     """Run ONE read-only `observe()` pass for `adapter`, emitting unseen events.
 
     Shared scan-and-emit core for every watcher thread. Mirrors
-    `cli/adapter.py::adapter_scan_once`'s append + refresh idiom, with ONE behavioural
+    `cli/adapter.py::adapter_scan_once`'s append idiom, with ONE behavioural
     difference (see module docstring): a per-event
     `EmitPreconditionError` is LOGGED and swallowed (the daemon is long-running)
     instead of exiting. Emits in YIELDED order so `plan_ready`'s precondition
@@ -83,7 +83,7 @@ def _observe_and_emit(adapter: FrameworkAdapter, workspace_root: Path) -> None:
 def _observe_and_emit_once(adapter: FrameworkAdapter, workspace_root: Path) -> None:
     for ev in adapter.observe(workspace_root):
         try:
-            after = changes.emit(workspace_root, ev)
+            changes.emit(workspace_root, ev)
         except EmitPreconditionError as exc:
             # Long-running daemon: a malformed change (e.g. a lone plan_ready) must
             # NOT take the watcher thread down. Log (JSON-line) + continue scanning.
@@ -97,10 +97,6 @@ def _observe_and_emit_once(adapter: FrameworkAdapter, workspace_root: Path) -> N
                     "detail": str(exc),
                 },
             )
-            continue
-        # Keep the derived caches current after every emit, so the decision plane's
-        # next read need not fold the log (mirrors scan-once).
-        changes.refresh(workspace_root, ev.change_id, after=after)
 
 
 class _ObserveHandler(FileSystemEventHandler):
@@ -111,7 +107,7 @@ class _ObserveHandler(FileSystemEventHandler):
     event — created / modified / moved / deleted — is both correct and simplest.
     A per-handler `threading.Lock` serializes concurrent dispatches from the same
     Observer's worker so two near-simultaneous FSEvents don't race the
-    scan-and-emit (append + refresh are themselves locked, but serializing
+    scan-and-emit (an append is itself locked, but serializing
     here avoids redundant duplicate scans interleaving).
     """
 

@@ -16,20 +16,19 @@ The list of finished Changes lets the PreToolUse hook and the active-Change pick
 what cannot stop being true, so losing it or missing an entry costs time, never an
 answer. How both are read is `_summary`'s.
 
-A command about one Change (every emit path, `status <change>`) reads and writes
-only that Change's log, its summary and its entry in the list; after an append the
-caller hands over the log value the append returned, so the log is not read again
-when its size still matches. A command about the current work (`load_unfinished`,
-also before the governing Change is asked for) leaves every Change on the list closed and
-does the same for the others; a finished one the list lacks is added, so it is read once.
-A command about past Changes
+Writing an event, and `status <change>`, look only at that Change's log, its summary and
+its entry in the list (`note`): the store hands over the log value it just wrote or read,
+so the log is not read again when its size still matches. A command about the current work
+(`load_unfinished`, also before the governing Change is asked for) leaves every Change on
+the list closed and does the same for the others; a finished one the list lacks is added,
+so it is read once. A command about past Changes
 (`status --all`, `report`, `change list` when it shows finished ones) reads every
 Change's summary, re-folds only a missing or stale one, and completes the list.
 `state rebuild` rebuilds every summary and the list.
 
-Concurrency: an exclusive lock on the state lock serializes refreshes. Lock order
-is Change-before-state (an append releases its Change lock before the caller
-refreshes); never nested.
+Concurrency: an exclusive lock on the state lock serializes updates. Lock order
+is Change-before-state (an append releases its Change lock before the caches are
+updated); never nested.
 """
 from __future__ import annotations
 
@@ -198,19 +197,17 @@ def _refresh_all(root: Path, *, full: bool) -> tuple[dict[str, dict[str, Any]], 
     return summaries, refolded
 
 
-def refresh(root: Path, change_id: str, *, after: ChangeLog | None = None) -> int:
-    """Bring one Change's derived caches up to date; returns how many logs were re-folded.
+def note(root: Path, log: ChangeLog) -> None:
+    """Bring the caches of LOG's Change up to date: its summary and its entry in the list
+    of finished Changes. LOG is what an append left or a read found; the log is read again
+    only when another append came after it.
 
-    Only that Change's log, summary and list entry are looked at; `after` is the log
-    value its append returned.
-    """
-    ensure_switched(root)
-    with exclusive_file_lock(_layout.state_lock(root)):
-        current = _current_summary(root, change_id, after=after)
-        if current is None:
-            return 0
-        _note_finished(root, change_id, _finished(current[0]["state"]))
-        return int(current[1])
+    A cache left behind makes the next reader slower and nothing else, so no failure here
+    reaches the caller: the append is done, and the read has its answer."""
+    with contextlib.suppress(Exception), exclusive_file_lock(_layout.state_lock(root)):
+        current = _current_summary(root, log.change_id, after=log)
+        if current is not None:
+            _note_finished(root, log.change_id, _finished(current[0]["state"]))
 
 
 @contextlib.contextmanager

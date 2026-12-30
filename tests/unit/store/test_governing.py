@@ -254,7 +254,7 @@ def test_a_finishing_event_not_yet_in_the_list(tmp_path: Path, summary_written: 
     before = _layout.finished_changes(tmp_path).read_bytes()
     append_raw(tmp_path, "c1", event_line("c1", "intent_abandoned"))
     if summary_written:
-        changes.refresh(tmp_path, "c1")
+        changes.read_and_note(tmp_path, "c1")
         _layout.finished_changes(tmp_path).write_bytes(before)
     assert governing_change(tmp_path) is None
 
@@ -311,7 +311,7 @@ def test_a_log_two_changes_share(tmp_path: Path, cached: bool) -> None:
                + event_line("foo", "intent_declared") + event_line("foo", "intent_abandoned"))
     if cached:
         history.load_summaries(tmp_path)
-        changes.refresh(tmp_path, "foo")
+        changes.read_and_note(tmp_path, "foo")
     with pytest.raises(NotEstablished, match="also holds events of 'Foo'"):
         governing_change(tmp_path)
 
@@ -327,7 +327,7 @@ def test_a_summary_an_older_release_wrote_for_a_shared_log(tmp_path: Path) -> No
     assert old["current_state"] == "ABANDONED"
     _write_summary(tmp_path, {**_summary(tmp_path, "foo"), "state": old}, "foo")
     history.load_summaries(tmp_path)
-    changes.refresh(tmp_path, "foo")
+    changes.read_and_note(tmp_path, "foo")
     with pytest.raises(NotEstablished, match="also holds events of 'Foo'"):
         governing_change(tmp_path)
 
