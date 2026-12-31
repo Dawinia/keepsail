@@ -500,7 +500,30 @@ def test_a_write_that_failed_halfway_is_uncertain(
     row = _on_merge_here(repo, 1)[SLUG]
     assert row["result"] == "uncertain" and row["commit_sha"] == first
     assert f"`keepsail status {SLUG}` before trying again" in str(row["reason"])
+    assert "nothing was written" not in str(row["reason"])
     assert _state(repo.root, SLUG) == "READY_TO_MERGE"
+    _assert_archived(repo.root, OTHER, second)
+
+
+@pytest.mark.parametrize("name, error", [
+    ("exclusive_file_lock", PermissionError("the lock is denied")),
+    ("_write_all", _writer._NothingWritten("no space left"))], ids=["lock", "nothing"])
+def test_a_write_that_did_not_happen_is_refused(
+        both_merged: tuple[PolicyRepo, str, str], monkeypatch: pytest.MonkeyPatch,
+        name: str, error: OSError) -> None:
+    repo, first, second = both_merged
+    before, real = _log(repo.root, SLUG), getattr(_writer, name)
+
+    def fail_once(*_args: object) -> None:
+        monkeypatch.setattr(_writer, name, real)
+        raise error
+
+    monkeypatch.setattr(_writer, name, fail_once)
+    row = _on_merge_here(repo, 1)[SLUG]
+    assert row["result"] == "refused" and row["commit_sha"] == first
+    assert "nothing was written to the log" in str(row["reason"])
+    assert str(error) in str(row["reason"])
+    assert _log(repo.root, SLUG) == before
     _assert_archived(repo.root, OTHER, second)
 
 

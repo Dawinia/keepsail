@@ -47,7 +47,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from keepsail.core.approval import authorizing_event
-from keepsail.core.canonical_record import load_json_record
+from keepsail.core.canonical_record import parse_json_record
 from keepsail.core.change_log import ChangeLog
 from keepsail.core.completion_transaction import decode_completion, encode_completion
 from keepsail.core.emit_validation import (
@@ -65,12 +65,31 @@ from keepsail.store import _layout
 from keepsail.store._lock import exclusive_file_lock
 
 __all__ = ["AppendUncertain", "ChangeWriter", "EmitPreconditionError", "LogChanged",
-           "LogUnreadable", "read_log_bytes"]
+           "LogUnreadable", "NotWritten", "read_log_bytes"]
 _BINARY = getattr(os, "O_BINARY", 0)
 
 
+class NotWritten(OSError):
+    """An event could not be written, and no part of it reached the Change's log."""
+
+    def __init__(self, change_id: str, why: OSError) -> None:
+        super().__init__(f"nothing was written to the log of Change {change_id!r} ({why})")
+        self.change_id = change_id
+
+
 class AppendUncertain(OSError):
-    """Writing an event failed after it began: whether it reached the log is not known."""
+    """Writing an event failed after it began: whether it reached the log is not known.
+
+    PENDING: it is a completion transaction, whose journal may be left to recover from."""
+
+    def __init__(self, change_id: str, why: OSError, *, pending: bool = False) -> None:
+        super().__init__(
+            f"whether the completion of Change {change_id!r} was written to its log is not known, "
+            f"and it may be left to recover ({why})" if pending else
+            f"whether the event was written to the log of Change {change_id!r} is not known "
+            f"({why})")
+        self.change_id = change_id
+        self.pending = pending
 
 
 class _NothingWritten(OSError):
@@ -131,8 +150,6 @@ class ChangeWriter:
         # Cross-process critical-section lock sentinel, next to the log.
         self._lock_path = _layout.change_lock(root, change_id)
         self._completion_journal = _layout.completion_journal(root, change_id)
-        # The Change's directory is created on its first append.
-        self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def emit(
         self,
@@ -223,6 +240,15 @@ class ChangeWriter:
                     b"".join((serialize_event(event) + "\n").encode("utf-8") for event in events))
         except EventSchemaError as exc:
             raise EmitPreconditionError(str(exc)) from exc
+        def judge(prefix: ChangeLog) -> None:
+            self._judge(prefix, events, skip_validation=skip_validation,
+                        historical_replay=historical_replay, based_on=based_on)
+
+        # The lock file lives in the Change's directory, so taking the lock creates it. A
+        # Change without one has no log: events its empty log refuses are refused before
+        # anything is created. What is written is decided under the lock, below.
+        if not directory_at(self.path.parent):
+            judge(ChangeLog(self.root, self.change_id))
         writing = False
         try:
             with self._lock:  # per-instance thread guard (see class docstring)
@@ -233,32 +259,15 @@ class ChangeWriter:
                         raise EmitPreconditionError(
                             "completion transaction pending; recover it first")
                     prefix = ChangeLog(self.root, self.change_id, read_log_bytes(self.path))
-                    if based_on is not None and based_on.content != prefix.content:
-                        raise LogChanged(
-                            f"the log of Change {self.change_id!r} changed after it was read")
-                    if prefix.content and not prefix.content.endswith(b"\n"):
-                        raise EmitPreconditionError("event log has an incomplete trailing line")
                     if not prefix.content or events[0].type == "intent_declared":
                         self._refuse_alias()
                     # This write's one in-lock read; its lines are expanded at most once
                     # and only if needed (the value caches them).
-                    guarded = [
-                        event
-                        for event in events
-                        if authorizing_event(event.type)
-                        or is_new_contract_event(prefix, event)
-                    ]
-                    if skip_validation and guarded and not historical_replay:
-                        event = guarded[0]
-                        raise EmitPreconditionError(
-                            f"skip_validation cannot write authorizing or new-contract "
-                            f"event {event.type!r}; use the strict writer or explicit "
-                            "historical_replay"
-                        )
-                    if not skip_validation:
-                        self._validate_batch(prefix, events)
+                    judge(prefix)
                     if completion:
                         self._prepare_completion(prefix.content, data)
+                        writing = True  # from here on a recovery can still write the events
+                        _sync_directory(self._completion_journal.parent)
                         self._finish_completion(data, b"")
                         return prefix.appended(data)
                     fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _BINARY, 0o644)
@@ -273,9 +282,28 @@ class ChangeWriter:
                     return prefix.appended(data)
         except OSError as exc:
             # From the first byte on, also while the file or the lock is released.
-            if writing and not isinstance(exc, _NothingWritten):
-                raise AppendUncertain(str(exc)) from exc
+            # A completion's journal stays when its append fails, even before the first byte.
+            if writing and (completion or not isinstance(exc, _NothingWritten)):
+                raise AppendUncertain(self.change_id, exc, pending=completion) from exc
             raise
+
+    def _judge(self, prefix: ChangeLog, events: list[Event], *, skip_validation: bool,
+               historical_replay: bool, based_on: ChangeLog | None) -> None:
+        """Raise unless EVENTS may be appended to a log whose content is PREFIX."""
+        if based_on is not None and based_on.content != prefix.content:
+            raise LogChanged(f"the log of Change {self.change_id!r} changed after it was read")
+        if prefix.content and not prefix.content.endswith(b"\n"):
+            raise EmitPreconditionError("event log has an incomplete trailing line")
+        guarded = [event for event in events
+                   if authorizing_event(event.type) or is_new_contract_event(prefix, event)]
+        if skip_validation and guarded and not historical_replay:
+            raise EmitPreconditionError(
+                f"skip_validation cannot write authorizing or new-contract "
+                f"event {guarded[0].type!r}; use the strict writer or explicit "
+                "historical_replay"
+            )
+        if not skip_validation:
+            self._validate_batch(prefix, events)
 
     def _refuse_alias(self) -> None:
         """Refuse a first event when the file system shows this Change's directory under
@@ -324,7 +352,6 @@ class ChangeWriter:
         finally:
             if staged_path is not None:
                 _remove_staged(staged_path)
-        _sync_directory(folder)
 
     def _finish_completion(self, data: bytes, suffix: bytes) -> None:
         if not data.startswith(suffix):
@@ -344,12 +371,16 @@ class ChangeWriter:
 
     def recover_completion_view(self, *, change: str | None = None) -> ChangeLog | None:
         """`recover_completion`, returning the log value after the recovery (None when
-        nothing was pending)."""
+        nothing was pending). A system error on the way leaves open whether the completion is
+        written, still pending or was not there."""
+        if not directory_at(self.path.parent):
+            return None  # Taking the lock would create it for a Change that has nothing here.
         with self._lock, exclusive_file_lock(self._lock_path):
             if not file_at(self._completion_journal):
                 return None  # A repeated recovery after success is a no-op.
             try:
-                journal = load_json_record(self._completion_journal)
+                journal = parse_json_record(self._completion_journal.read_bytes(),
+                                            self._completion_journal)
                 if (set(journal) != {"schema_version", "prefix_length", "prefix_sha256",
                                      "append_sha256", "append_base64"}
                         or journal["schema_version"] != "completion-journal/v1"
@@ -367,7 +398,7 @@ class ChangeWriter:
                         or sha256(data).hexdigest() != journal["append_sha256"]
                         or not data.startswith(suffix)):
                     raise ValueError("completion prefix or append does not match the journal")
-            except (ValueError, KeyError, TypeError, OSError) as exc:
+            except (ValueError, KeyError, TypeError) as exc:
                 raise EmitPreconditionError(
                     f"pending completion cannot be recovered: {exc}"
                 ) from exc

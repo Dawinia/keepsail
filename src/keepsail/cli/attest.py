@@ -18,18 +18,23 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import click
 
-from keepsail.cli.errors import format_error
+from keepsail.cli.errors import events_command, format_error, keepsail_command
 from keepsail.cli.output import json_envelope
+from keepsail.core.clock import utc_now_iso
+from keepsail.core.events import Actor, Event, EventSchemaError, serialize_event
+from keepsail.core.identity import resolve_identity
 from keepsail.core.paths import (
     HarnessNotInitialized,
     find_harness_root,
 )
 from keepsail.core.scope_match import GitScopeError
+from keepsail.core.ulid import new_event_id
 from keepsail.engineering.attestation import (
+    build_attestation,
     parse_name_status,
     verify_attestations,
     write_attestation,
@@ -93,6 +98,28 @@ def attest_group() -> None:
     """Lifecycle attestation: snapshot evidence + verify it covers a diff."""
 
 
+def _disclosure(root: Path, slug: str, reason: str) -> Event:
+    """The event that discloses a gate bypass (it changes no lifecycle state)."""
+    return Event(
+        event_id=new_event_id(),
+        type="gate_bypass_disclosed",
+        change_id=slug,
+        timestamp=utc_now_iso(),
+        actor=Actor(type="human", identifier=resolve_identity(root, None)),
+        framework="plain",
+        payload={"reason": reason},
+    )
+
+
+def _refuse(slug: str, message: str, hint: str | None = None) -> NoReturn:
+    """End `attest write` with one error; by default the delivery is what is missing."""
+    click.echo(format_error(subcommand="attest write", message=message, hint=hint or (
+        "Complete the lifecycle first (plan approval, done, code review or the "
+        "no-review decision, and passing check conclusions for the frozen code): "
+        f"see `keepsail status {slug}`.")), err=True)
+    sys.exit(EXIT_GENERIC)
+
+
 @attest_group.command("write")
 @click.argument("slug")
 @click.option(
@@ -100,7 +127,7 @@ def attest_group() -> None:
     "disclose_reason",
     default=None,
     help="Disclose+justify that the gate was bypassed during this change "
-    "(clears the merge-gate blocker).",
+    "(clears the merge-gate blocker). Recorded only when the delivery record can be written.",
 )
 @click.pass_context
 def attest_write(ctx: click.Context, slug: str, disclose_reason: str | None) -> None:
@@ -113,40 +140,42 @@ def attest_write(ctx: click.Context, slug: str, disclose_reason: str | None) -> 
             err=True,
         )
         sys.exit(EXIT_NO_CONFIG)
-    view = None  # the value the disclosure appended, when there is one
-    if disclose_reason:
-        from keepsail.core.clock import utc_now_iso
-        from keepsail.core.events import Actor, Event
-        from keepsail.core.identity import resolve_identity
-        from keepsail.core.ulid import new_event_id
-
-        # Informational event through the strict writer (it changes no lifecycle state).
-        ev = Event(
-            event_id=new_event_id(),
-            type="gate_bypass_disclosed",
-            change_id=slug,
-            timestamp=utc_now_iso(),
-            actor=Actor(type="human", identifier=resolve_identity(root, None)),
-            framework="plain",
-            payload={"reason": disclose_reason},
-        )
-        view = changes.emit(root, ev)
     try:
-        out = write_attestation(root, slug, log=view)
+        log = changes.read(root, slug)
+        if disclose_reason:
+            _ = log.lines  # a log that is not text cannot be written to
+    except (ValueError, OSError) as e:
+        if disclose_reason and isinstance(e, (changes.LogUnreadable, EventSchemaError)):
+            raise  # reported like for every command that writes events
+        _refuse(slug, str(e))
+    after, event = log, None
+    if disclose_reason:
+        # The record is made with the disclosure in it before the disclosure is written, so a
+        # delivery that cannot be recorded leaves no disclosure behind. A log that is absent or
+        # cut off is taken as it is: the record or the writer refuses it.
+        event = _disclosure(root, slug, disclose_reason)
+        if log.content.endswith(b"\n"):
+            after = log.appended((serialize_event(event) + "\n").encode("utf-8"))
+    try:
+        record = build_attestation(root, slug, log=after)
     except (ValueError, GitScopeError, OSError) as e:
-        click.echo(
-            format_error(
-                subcommand="attest write",
-                message=str(e),
-                hint=(
-                    "Complete the lifecycle first (plan approval, done, code review or the "
-                    "no-review decision, and passing check conclusions for the frozen code): "
-                    f"see `keepsail status {slug}`."
-                ),
-            ),
-            err=True,
-        )
-        sys.exit(EXIT_GENERIC)
+        _refuse(slug, str(e))
+    if event is not None:
+        try:
+            changes.emit(root, event, based_on=log)
+        except changes.LogChanged as e:
+            _refuse(slug, str(e), "Run the command again.")
+        except changes.EmitPreconditionError as e:
+            _refuse(slug, str(e), f"Look at `{events_command(slug)}`: this log does not take "
+                                  "the disclosure.")
+    try:
+        out = write_attestation(root, slug, record)
+    except (ValueError, OSError) as e:
+        if event is None:
+            _refuse(slug, str(e))
+        _refuse(slug, f"the disclosure is recorded, but the delivery record is not written: {e}",
+                f"Remove the cause, then run `{keepsail_command('attest', 'write', slug)}` "
+                "without the disclosure.")
     rel = out.relative_to(root).as_posix()
     if ctx.obj.get("json"):
         click.echo(

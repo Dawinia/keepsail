@@ -53,7 +53,7 @@ from pathlib import Path
 import click
 import yaml
 
-from keepsail.cli.errors import format_error
+from keepsail.cli.errors import events_command, format_error
 from keepsail.cli.output import json_envelope
 from keepsail.cli.verify_render import render_failure_summary
 from keepsail.core.paths import (
@@ -326,7 +326,8 @@ def verify_cmd(
             format_error(
                 subcommand="verify",
                 message="verification did not complete (sensor crashed or timed out)",
-                hint="Check `.harness/events.jsonl` for a sensor_crashed event.",
+                hint=f"Run `{events_command(resolved)}` and read its last sensor_crashed or "
+                     "sensor_timeout_exceeded event.",
             ),
             err=True,
         )

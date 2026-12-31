@@ -27,10 +27,13 @@ Refs: private/OPEN-ITEMS.md #6 S8-misleading.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import click
 from click.exceptions import NoSuchOption, UsageError
+
+if TYPE_CHECKING:
+    from keepsail.store.changes import AppendUncertain, NotWritten
 
 # Top-level flag tokens of the `cli` group. Includes both long forms and
 # the short aliases declared in `cli/__init__.py::main`. Keep in sync with
@@ -88,9 +91,10 @@ class GroupAwareCommand(click.Command):
     """
 
     def invoke(self, ctx: click.Context) -> Any:
-        """Refusals any command that reads a Change can meet get one message each: the
-        workspace has not switched to per-Change logs, which unfinished Change
-        governs cannot be established, and a Change's log cannot be read or interpreted."""
+        """Refusals any command that reads or writes a Change can meet get one message each:
+        the workspace has not switched to per-Change logs, which unfinished Change governs
+        cannot be established, a Change's log cannot be read or interpreted, and an event was
+        not written to it, or may not have been."""
         import sys
 
         try:
@@ -99,19 +103,28 @@ class GroupAwareCommand(click.Command):
             # Not imported eagerly: the store pulls in the file lock (fcntl), which
             # the lazy root/init path must not load. Each error can only have been
             # raised if its module was imported.
-            kinds = [getattr(sys.modules[module], name) for module, name in (
+            def loaded(*names: tuple[str, str]) -> tuple[type[Exception], ...]:
+                return tuple(getattr(sys.modules[module], name) for module, name in names
+                             if module in sys.modules)
+
+            from keepsail.cli.errors import format_error, write_hint
+            from keepsail.exit_codes import EXIT_GENERIC, EXIT_VALIDATION
+
+            command = ctx.command_path.partition(" ")[2] or "keepsail"
+            if isinstance(exc, loaded(("keepsail.store._writer", "NotWritten"),
+                                      ("keepsail.store._writer", "AppendUncertain"))):
+                hint = write_hint(cast("NotWritten | AppendUncertain", exc))
+                click.echo(format_error(subcommand=command, message=str(exc), hint=hint),
+                           err=True)
+                sys.exit(EXIT_GENERIC)
+            if not isinstance(exc, loaded(
                 ("keepsail.store._switch", "LogSwitchError"),
                 ("keepsail.store.governing", "NotEstablished"),
                 ("keepsail.store._writer", "LogUnreadable"),
                 ("keepsail.core.events", "EventSchemaError"),
-            ) if module in sys.modules]
-            if not isinstance(exc, tuple(kinds)):
+            )):
                 raise
-
-            from keepsail.cli.errors import format_error
-            from keepsail.exit_codes import EXIT_VALIDATION
-
-            click.echo(format_error(subcommand=ctx.command_path.partition(" ")[2] or "keepsail",
+            click.echo(format_error(subcommand=command,
                                     message=getattr(exc, "message", str(exc)),
                                     hint=getattr(exc, "hint", _UNFOLDABLE_HINT)), err=True)
             sys.exit(EXIT_VALIDATION)

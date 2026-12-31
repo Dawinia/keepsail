@@ -44,7 +44,7 @@ from typing import Any
 
 import click
 
-from keepsail.cli.errors import format_error
+from keepsail.cli.errors import events_command, format_error
 from keepsail.cli.output import json_envelope
 from keepsail.core.attestation_v4 import attestation_path
 from keepsail.core.canonical_record import ApprovalError
@@ -455,8 +455,11 @@ def pr_emit_opened(
                 subcommand="pr emit-opened",
                 message=str(e),
                 hint=(
-                    "Inspect `.harness/events.jsonl` — a change must have at "
-                    "least an `intent_declared` event before `pr_opened` is legal."
+                    f"Run `{events_command(change)}` to see its events — a change must have "
+                    "at least an `intent_declared` event before `pr_opened` is legal."
+                    if changes.has_log(root, change) else
+                    "Run this where the change was started: it has no log in this workspace. "
+                    "`--bootstrap-metadata` writes only the PR metadata."
                 ),
             ),
             err=True,
@@ -484,13 +487,10 @@ def pr_emit_opened(
         click.echo(
             format_error(
                 subcommand="pr emit-opened",
-                message=(
-                    f"PR-decorator failed for PR #{pr_number} "
-                    "(see `sensor_crashed` event in .harness/events.jsonl for "
-                    "the underlying error)"
-                ),
+                message=f"PR-decorator failed for PR #{pr_number}",
                 hint=(
-                    "Inspect the `sensor_crashed` event for the root cause — "
+                    f"Run `{events_command(change)}` and read its last sensor_crashed or "
+                    "sensor_timeout_exceeded event for the root cause — "
                     "common causes: gh auth/network, PR body has multiple or "
                     "malformed `keepsail:metadata` markers, or change_id "
                     "resolution. Rerun `keepsail pr emit-opened` after fixing."

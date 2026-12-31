@@ -82,7 +82,7 @@ markers manually; re-run `adapter install openspec` if it drifts.
   offending sections of `proposal.md` / `tasks.md` / `specs/`).
 - **`adapter scan-once openspec` reports `0 events emitted` after editing
   `proposal.md`.** The adapter only emits each `(change_id, event_type)` pair
-  once — re-emits are deduped against `.harness/events.jsonl`. Inspect with
+  once — re-emits are deduped against the change's own log. Inspect with
   `keepsail event log <slug>` to confirm `intent_declared` already
   exists.
 - **`emit failed for change <slug> event 'plan_ready'`.** OpenSpec lets you

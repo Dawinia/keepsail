@@ -923,8 +923,8 @@ recorded, the hook tells you so.
 **Verify is failing but I don't see why**
 
 `keepsail --json verify` prints the structured verdict including
-per-check details. For full debug traces, also check `.harness/events.jsonl`
-for any `sensor_crashed` or `verification_failed` events.
+per-check details. If the run did not finish, `keepsail --json event log <slug>`
+shows why: look for its last `sensor_crashed` or `sensor_timeout_exceeded` event.
 
 **Multiple active changes**
 
@@ -936,5 +936,5 @@ non-terminal change. Pass an explicit `<slug>` argument to override.
 
 Done. You now have a fully wired-up repo. The whole lifecycle from
 `change start` to `archived` is event-sourced — every decision is in
-`.harness/events.jsonl`, and you can reproduce any state by replaying the
-log.
+that change's own log, `.harness/changes/<slug>/events.jsonl`, and you can
+reproduce any state by replaying the log.
